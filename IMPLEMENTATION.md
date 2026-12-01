@@ -20,7 +20,7 @@ reporting to the CDC and scale work. **69 automated tests plus a three-process e
 | Queue | Leased jobs, retries, cancellation, priority ordering, depth limit, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
 | Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
 | Schema policy | Pre-sync discovery, manual approval, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
-| Relational connectors | Postgres and MySQL sources with discovery, paged full refresh, and keyset incremental reads; Postgres typed/raw/history destination with additive DDL and row error capture | `src/connectors/` |
+| Relational connectors | Postgres and MySQL sources with discovery, paged full refresh, and keyset incremental reads; Postgres typed/raw/history destination with additive DDL and row error capture; BigQuery destination with additive schema updates and key-based upserts | `src/connectors/` |
 | Change data capture | Native logical replication, consistent snapshot handoff, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
 | PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
 | Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |
@@ -145,7 +145,7 @@ provider integration.
 | Post-run job degradation | Separate run status | Data is committed before transforms and quality; failures are recorded and alerted while the data-load job remains successful |
 | Identity federation, declarative reconciliation, agent integration, reverse load, streaming destinations, data contracts, edge packaging | Deferred | These require external providers, services, or packaging not available in this environment |
 | Warehouse credit costing | Usage plus flat rate | Records, bytes, and runtime are attributed per connection; provider credit pricing is not implemented |
-| Object-storage and additional warehouse destinations | Future additions | Relational destination is the only implemented destination |
+| Object-storage and additional warehouse destinations | Postgres and BigQuery destinations | Object storage and other warehouses remain future additions |
 | Binary columnar transport | Deferred | Requires process/container connector transport; in-process runtime has no wire to optimize |
 | Cluster-native runner | Deferred | No cluster or container daemon to verify lifecycle |
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |

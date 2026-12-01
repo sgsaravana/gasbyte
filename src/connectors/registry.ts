@@ -4,6 +4,7 @@ import { ConnectorError } from "../core/errors.ts";
 import { parseManifest } from "../cdk/manifest.ts";
 import { buildDeclarativeSource } from "../cdk/declarative.ts";
 import { destinationPostgres } from "./destination-postgres.ts";
+import { destinationBigQuery } from "./destination-bigquery.ts";
 import { sourceHttp } from "./source-http.ts";
 import { sourceMysql } from "./source-mysql.ts";
 import { sourcePostgres } from "./source-postgres.ts";
@@ -16,6 +17,7 @@ const CONNECTORS: Record<string, Connector> = {
   [sourceHttp.spec.name]: sourceHttp,
   [sourceSinger.spec.name]: sourceSinger,
   [destinationPostgres.spec.name]: destinationPostgres,
+  [destinationBigQuery.spec.name]: destinationBigQuery,
 };
 
 const customCache = new Map<string, { key: string; connector: SourceConnector }>();

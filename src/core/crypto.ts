@@ -89,7 +89,7 @@ export function resolveSecretRefs(value: JsonValue, lookup: SecretLookup): JsonV
     const name = value.slice(SECRET_PREFIX.length);
     const resolved = lookup(name);
     if (resolved === null) {
-      throw new ConnectorError("config", `missing secret "${name}"; create it with: mr secret set ${name} --value ...`);
+      throw new ConnectorError("config", `missing secret "${name}"; create it with: gb secret set ${name} --value ...`);
     }
     return resolved;
   }
