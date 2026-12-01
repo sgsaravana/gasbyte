@@ -1,7 +1,13 @@
 import type { Db } from "../db/client.ts";
 import { listEnabledAlertChannels } from "../db/repo.ts";
 
-export type AlertEvent = "job_failed" | "schema_change" | "connection_paused" | "sync_succeeded";
+export type AlertEvent =
+  | "job_failed"
+  | "schema_change"
+  | "connection_paused"
+  | "sync_succeeded"
+  | "quality_failed"
+  | "transform_failed";
 
 /**
  * Fire-and-forget webhook delivery. Alerts are operational metadata, never part of the

@@ -20,7 +20,7 @@ reporting to the CDC and scale work. **69 automated tests plus a three-process e
 | Queue | Leased jobs, retries, cancellation, priority ordering, depth limit, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
 | Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
 | Schema policy | Pre-sync discovery, manual approval, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
-| Relational connectors | Paged full refresh, keyset incremental reads, typed/raw/history tables, additive DDL, row error capture | `src/connectors/` |
+| Relational connectors | Postgres and MySQL sources with discovery, paged full refresh, and keyset incremental reads; Postgres typed/raw/history destination with additive DDL and row error capture | `src/connectors/` |
 | Change data capture | Native logical replication, consistent snapshot handoff, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
 | PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
 | Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |

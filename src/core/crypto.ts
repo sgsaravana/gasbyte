@@ -1,7 +1,7 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { JsonValue } from "./types.ts";
+import type { JsonObject, JsonValue } from "./types.ts";
 import { ConnectorError } from "./errors.ts";
 
 export interface EncryptedValue {
@@ -128,4 +128,14 @@ export function redact(text: string, secrets: string[]): string {
     out = out.split(secret).join("[REDACTED]");
   }
   return out.replace(/(password|token|secret|api[_-]?key)"?\s*[:=]\s*"[^"]+"/gi, '$1: "[REDACTED]"');
+}
+
+/** Replace configured fields with a stable HMAC so joins remain possible without storing the value. */
+export function hashRecordFields(data: JsonObject, fields: string[], salt: string): void {
+  for (const field of fields) {
+    const value = data[field];
+    if (value === null || value === undefined) continue;
+    const text = typeof value === "string" ? value : JSON.stringify(value);
+    data[field] = createHmac("sha256", salt).update(text).digest("hex");
+  }
 }

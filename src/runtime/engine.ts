@@ -170,6 +170,7 @@ export async function runSync(
           batchSize: deps.batchSize ?? 1000,
         };
         const piiSalt = deps.piiSalt ?? process.env.GASBYTE_PII_SALT ?? bundle.connection.workspace_id;
+        const hashedFields = stream.hashedFields ?? [];
 
         // Overwrite truncates at beginStream, so a resumed full refresh would leave a hole.
         // Restart such streams from the beginning on every attempt.
@@ -203,9 +204,9 @@ export async function runSync(
               send("INFO", `stream ${label}: schema evolved`);
             }
             if (batch.records.length > 0) {
-              if (stream.hashedFields.length > 0) {
+              if (hashedFields.length > 0) {
                 for (const record of batch.records) {
-                  hashRecordFields(record.data, stream.hashedFields, piiSalt);
+                  hashRecordFields(record.data, hashedFields, piiSalt);
                 }
               }
               await destination.writeBatch(resolved.destinationConfig, stream, batch.records, ctx);

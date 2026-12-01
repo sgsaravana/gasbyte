@@ -100,12 +100,14 @@ source
   .requiredOption("--name <name>")
   .option("--connector <name>", "connector definition", "source-postgres")
   .option("--config <json|@file>", "connector config JSON")
-  .option("--url <url>", "Postgres URL shortcut")
-  .option("--schemas <list>", "Postgres schemas", "public")
+  .option("--url <url>", "Database connection URL shortcut")
+  .option("--schemas <list>", "Postgres schemas or MySQL databases")
   .action(async (options) => {
+    const schemas =
+      splitList(options.schemas) ?? (options.connector === "source-mysql" ? undefined : ["public"]);
     const config =
       parseJsonOption(options.config, "config") ??
-      (options.url ? { url: options.url, schemas: splitList(options.schemas) ?? ["public"] } : null);
+      (options.url ? { url: options.url, ...(schemas ? { schemas } : {}) } : null);
     if (!config) throw new Error("provide --config or --url");
     const response = await client().request<{ source: Record<string, unknown> }>("POST", "/sources", {
       name: options.name,

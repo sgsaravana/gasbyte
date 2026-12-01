@@ -5,12 +5,14 @@ import { parseManifest } from "../cdk/manifest.ts";
 import { buildDeclarativeSource } from "../cdk/declarative.ts";
 import { destinationPostgres } from "./destination-postgres.ts";
 import { sourceHttp } from "./source-http.ts";
+import { sourceMysql } from "./source-mysql.ts";
 import { sourcePostgres } from "./source-postgres.ts";
 import { sourceSinger } from "./source-singer.ts";
 import { listCustomConnectorDefs, type ConnectorDefRow } from "./custom.ts";
 
 const CONNECTORS: Record<string, Connector> = {
   [sourcePostgres.spec.name]: sourcePostgres,
+  [sourceMysql.spec.name]: sourceMysql,
   [sourceHttp.spec.name]: sourceHttp,
   [sourceSinger.spec.name]: sourceSinger,
   [destinationPostgres.spec.name]: destinationPostgres,

@@ -12,7 +12,8 @@ import type {
 import { streamKey } from "./types.ts";
 import { ConnectorError } from "./errors.ts";
 
-const READ_MODES: ReadMode[] = ["full_refresh", "incremental"];
+const READ_MODES: ReadMode[] = ["full_refresh", "incremental", "cdc"];
+const DEFAULT_READ_MODES: ReadMode[] = ["full_refresh", "incremental"];
 const WRITE_MODES: WriteMode[] = ["append", "overwrite", "append_deduped", "overwrite_deduped"];
 
 export function isReadMode(value: string): value is ReadMode {
@@ -82,6 +83,9 @@ export function validateConfiguredStream(stream: ConfiguredStream): void {
   if (read === "incremental" && !stream.cursor) {
     throw new ConnectorError("config", `stream ${stream.name}: incremental sync requires a cursor field`);
   }
+  if (read === "cdc" && stream.primaryKey.length === 0) {
+    throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
+  }
   if (stream.cursor && !(stream.jsonSchema.properties ?? {})[stream.cursor]) {
     const names = fieldNames(stream.jsonSchema);
     throw new ConnectorError(
@@ -122,7 +126,7 @@ export function validateConfiguredStream(stream: ConfiguredStream): void {
 }
 
 export function capabilitiesFor(discovered: StreamSchema): { readModes: ReadMode[]; writeModes: WriteMode[] } {
-  const readModes = discovered.supportedReadModes.length > 0 ? discovered.supportedReadModes : READ_MODES;
+  const readModes = discovered.supportedReadModes.length > 0 ? discovered.supportedReadModes : DEFAULT_READ_MODES;
   return { readModes, writeModes: WRITE_MODES };
 }
 

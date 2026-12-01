@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+ARG GASBYTE_VERSION=0.1.0-mvp
+
 FROM oven/bun:1 AS build
 WORKDIR /app
 COPY package.json bun.lock ./
@@ -9,6 +11,9 @@ COPY web ./web
 RUN bun run web:build
 
 FROM oven/bun:1-slim AS runtime
+ARG GASBYTE_VERSION
+LABEL org.opencontainers.image.version="${GASBYTE_VERSION}"
+ENV GASBYTE_VERSION="${GASBYTE_VERSION}"
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json bun.lock ./
