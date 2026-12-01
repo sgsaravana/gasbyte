@@ -1,0 +1,41 @@
+{
+  "name": "gasbyte",
+  "version": "0.1.0-mvp",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted ELT/CDC data-movement platform",
+  "license": "Apache-2.0",
+  "scripts": {
+    "api": "bun run src/api/main.ts",
+    "worker": "bun run src/worker/main.ts",
+    "cli": "bun run src/cli/main.ts",
+    "dev:db": "bun run scripts/dev-db.ts",
+    "test": "bun test",
+    "test:unit": "bun test tests/unit",
+    "test:integration": "bun test tests/integration",
+    "typecheck": "tsc --noEmit",
+    "web:dev": "vite --config web/vite.config.ts",
+    "web:build": "vite build --config web/vite.config.ts",
+    "build": "bun build src/api/main.ts src/worker/main.ts --outdir dist --target bun && npm run web:build"
+  },
+  "dependencies": {
+    "@fastify/static": "^8.2.0",
+    "@fastify/swagger": "^9.4.2",
+    "commander": "^14.0.0",
+    "fastify": "^5.6.1",
+    "pg": "^8.16.3",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "@types/pg": "^8.15.6",
+    "@types/react": "^19.2.2",
+    "@types/react-dom": "^19.2.2",
+    "@vitejs/plugin-react": "^5.0.4",
+    "embedded-postgres": "19.0.0-beta.20",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.2"
+  }
+}

@@ -1,0 +1,177 @@
+const errorSchema = {
+  type: "object",
+  properties: { error: { type: "string" }, class: { type: "string" } },
+  required: ["error"],
+};
+
+const streamConfigSchema = {
+  type: "object",
+  properties: {
+    namespace: { type: "string" },
+    stream: { type: "string" },
+    read: { type: "string", enum: ["full_refresh", "incremental", "cdc"] },
+    write: { type: "string", enum: ["append", "overwrite", "append_deduped", "overwrite_deduped"] },
+    cursor: { type: ["string", "null"] },
+    primaryKeys: { type: ["array", "null"], items: { type: "string" } },
+    selectedFields: { type: ["array", "null"], items: { type: "string" } },
+    hashedFields: { type: "array", items: { type: "string" } },
+    deleteMode: { type: "string", enum: ["soft", "hard", "ignore"] },
+  },
+  required: ["stream"],
+};
+
+export const openApiDocument = {
+  openapi: "3.1.0",
+  info: {
+    title: "Gasbyte API",
+    version: "0.5.0-mvp",
+    description: "Self-hosted ELT control plane. Bearer token auth via GASBYTE_API_TOKEN.",
+  },
+  servers: [{ url: "/api" }],
+  components: {
+    securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },
+    schemas: { Error: errorSchema, StreamConfig: streamConfigSchema },
+  },
+  security: [{ bearerAuth: [] }],
+  paths: {
+    "/health": { get: { summary: "Health check", responses: { "200": { description: "ok" } } } },
+    "/metrics": { get: { summary: "Prometheus metrics", responses: { "200": { description: "text exposition format" } } } },
+    "/connectors": {
+      get: { summary: "List connector definitions", responses: { "200": { description: "connector specs" } } },
+    },
+    "/sources": {
+      get: { summary: "List sources", responses: { "200": { description: "sources" } } },
+      post: {
+        summary: "Create a source",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  connector: { type: "string" },
+                  config: { type: "object" },
+                },
+                required: ["name", "connector", "config"],
+              },
+            },
+          },
+        },
+        responses: { "201": { description: "created" }, "400": { description: "invalid", content: { "application/json": { schema: errorSchema } } } },
+      },
+    },
+    "/sources/{id}": {
+      get: { summary: "Get a source", responses: { "200": { description: "source" } } },
+      delete: { summary: "Delete a source", responses: { "204": { description: "deleted" }, "404": { description: "not found" } } },
+    },
+    "/sources/{id}/discover": {
+      post: { summary: "Discover a source catalog", responses: { "200": { description: "catalog" } } },
+    },
+    "/destinations": {
+      get: { summary: "List destinations", responses: { "200": { description: "destinations" } } },
+      post: { summary: "Create a destination", responses: { "201": { description: "created" } } },
+    },
+    "/connections": {
+      get: { summary: "List connections", responses: { "200": { description: "connections" } } },
+      post: {
+        summary: "Create a connection (runs destination check and source discovery)",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  source: { type: "string" },
+                  destination: { type: "string" },
+                  streams: { type: "array", items: streamConfigSchema },
+                },
+                required: ["name", "source", "destination", "streams"],
+              },
+            },
+          },
+        },
+        responses: { "201": { description: "created" }, "400": { description: "invalid" } },
+      },
+    },
+    "/connections/{id}": {
+      get: { summary: "Connection with source, destination and streams", responses: { "200": { description: "bundle" } } },
+      patch: { summary: "Update name, status, schema policy or schedule", responses: { "200": { description: "updated" } } },
+      delete: { summary: "Delete a connection", responses: { "204": { description: "deleted" } } },
+    },
+    "/connections/{id}/check": {
+      post: { summary: "Check source and destination connectivity", responses: { "200": { description: "checks" } } },
+    },
+    "/connections/{id}/discover": {
+      post: { summary: "Refresh catalog and return the schema diff", responses: { "200": { description: "catalog and diff" } } },
+    },
+    "/connections/{id}/sync": {
+      post: { summary: "Enqueue a manual sync", responses: { "200": { description: "existing job" }, "202": { description: "queued" } } },
+    },
+    "/jobs": { get: { summary: "List jobs", responses: { "200": { description: "jobs" } } } },
+    "/jobs/{id}": { get: { summary: "Get a job", responses: { "200": { description: "job" } } } },
+    "/jobs/{id}/logs": { get: { summary: "Job logs (after id)", responses: { "200": { description: "logs" } } } },
+    "/jobs/{id}/events": { get: { summary: "Server-sent events stream of logs and terminal status", responses: { "200": { description: "event stream" } } } },
+    "/jobs/{id}/cancel": { post: { summary: "Cancel a pending or running job", responses: { "200": { description: "result" } } } },
+    "/secrets": {
+      get: { summary: "List secret names", responses: { "200": { description: "names" } } },
+      post: { summary: "Create or replace a secret", responses: { "201": { description: "created" } } },
+    },
+    "/secrets/{name}": { delete: { summary: "Delete a secret", responses: { "204": { description: "deleted" } } } },
+    "/tokens": {
+      get: { summary: "List API tokens (admin)", responses: { "200": { description: "tokens" } } },
+      post: { summary: "Create an API token (admin); plaintext returned once", responses: { "201": { description: "created" } } },
+    },
+    "/tokens/{id}": { delete: { summary: "Delete an API token (admin)", responses: { "204": { description: "deleted" } } } },
+    "/alerts": {
+      get: { summary: "List alert webhooks", responses: { "200": { description: "channels" } } },
+      post: { summary: "Create an alert webhook", responses: { "201": { description: "created" } } },
+    },
+    "/alerts/{id}": { delete: { summary: "Delete an alert webhook", responses: { "204": { description: "deleted" } } } },
+    "/audit": { get: { summary: "Recent audit events (admin)", responses: { "200": { description: "events" } } } },
+    "/connections/{id}/streams/{namespace}/{stream}": {
+      patch: { summary: "Update stream mode, cursor, keys, PII hashing or delete policy", responses: { "200": { description: "updated" } } },
+    },
+    "/connections/{id}/streams/{namespace}/{stream}/refresh": {
+      post: { summary: "Clear a stream and re-enqueue a full snapshot", responses: { "200": { description: "queued" } } },
+    },
+    "/connections/{id}/schema/apply": {
+      post: { summary: "Approve the pending schema diff", responses: { "200": { description: "applied" } } },
+    },
+    "/connections/{id}/quality": {
+      get: { summary: "List data quality checks and their latest results", responses: { "200": { description: "checks" } } },
+      post: { summary: "Create a data quality check", responses: { "201": { description: "created" } } },
+    },
+    "/connections/{id}/quality/run": {
+      post: { summary: "Run all enabled quality checks for a connection", responses: { "200": { description: "results" } } },
+    },
+    "/quality/{id}": {
+      patch: { summary: "Update a quality check", responses: { "200": { description: "updated" } } },
+      delete: { summary: "Delete a quality check", responses: { "204": { description: "deleted" } } },
+    },
+    "/quality/results": {
+      get: { summary: "Recent quality results", responses: { "200": { description: "results" } } },
+    },
+    "/connections/{id}/transforms": {
+      get: { summary: "List SQL transform models and recent runs", responses: { "200": { description: "models and runs" } } },
+      post: { summary: "Create a SQL transform model", responses: { "201": { description: "created" } } },
+    },
+    "/connections/{id}/transforms/run": {
+      post: { summary: "Run the transform DAG in dependency order", responses: { "200": { description: "run summary" } } },
+    },
+    "/transforms/{id}": {
+      patch: { summary: "Update a transform model", responses: { "200": { description: "updated" } } },
+      delete: { summary: "Delete a transform model", responses: { "204": { description: "deleted" } } },
+    },
+    "/lineage": {
+      get: { summary: "Derived source/stream/dataset/transform graph", responses: { "200": { description: "nodes and edges" } } },
+    },
+    "/usage": {
+      get: { summary: "Records, bytes, runtime and optional cost per connection", responses: { "200": { description: "usage report" } } },
+    },
+    "/jobs/{id}/logs/download": { get: { summary: "Download job logs as text", responses: { "200": { description: "log file" } } } },
+  },
+} as const;

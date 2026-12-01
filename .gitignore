@@ -1,0 +1,12 @@
+node_modules/
+dist/
+web/dist/
+data/
+.pgdata/
+*.log
+.env
+.DS_Store
+
+# The docs/ folder contains vendor-specific research and design notes; keep it local-only.
+# Tracked product docs are vendor-neutral: README.md, IMPLEMENTATION.md, PRD.md, PLAN.md.
+/docs/

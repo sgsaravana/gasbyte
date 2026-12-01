@@ -1,0 +1,253 @@
+import type { Db } from "../db/client.ts";
+import type { QualityCheckRow, QualityResultRow } from "../db/quality-repo.ts";
+import { insertQualityResult, lastPassedAt, listEnabledQualityChecks } from "../db/quality-repo.ts";
+import type { JsonObject } from "../core/types.ts";
+import { CancelledError, publicError } from "../core/errors.ts";
+import { connectPg, qualified, quoteIdent } from "../connectors/postgres/common.ts";
+import { destinationTableName } from "../connectors/destination-postgres.ts";
+import { sendAlert } from "./alerts.ts";
+
+export interface QualityRunSummary {
+  checks: number;
+  passed: number;
+  failed: number;
+  errors: number;
+  results: QualityResultRow[];
+}
+
+export interface QualityRunInput {
+  workspaceId: string;
+  connectionId: string;
+  jobId: string | null;
+  destinationConfig: JsonObject;
+  streams: Array<{ namespace: string; stream: string }>;
+  signal?: AbortSignal;
+}
+
+export interface QualityDeps {
+  db: Db;
+  log?: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string) => void;
+}
+
+function numberConfig(config: JsonObject, key: string): number | null {
+  const value = config[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function columnsConfig(check: QualityCheckRow): string[] {
+  const value = check.config.columns;
+  if (Array.isArray(value)) {
+    return value.filter((column): column is string => typeof column === "string" && column.length > 0);
+  }
+  return check.column_name ? [check.column_name] : [];
+}
+
+function activeClause(): string {
+  return `not ${quoteIdent("_deleted")}`;
+}
+
+function checkMessage(check: QualityCheckRow, observed: number | null): string {
+  switch (check.kind) {
+    case "row_count": {
+      const min = numberConfig(check.config, "min");
+      const max = numberConfig(check.config, "max");
+      return `row_count ${observed ?? 0} outside configured range (${min ?? "-∞"}, ${max ?? "∞"})`;
+    }
+    case "freshness":
+      return `freshness ${observed === null ? "no rows" : `${observed.toFixed(1)}s`} exceeds ${numberConfig(check.config, "max_age_seconds")}s`;
+    case "null_fraction":
+      return `null_fraction ${observed === null ? "no rows" : (observed * 100).toFixed(2)}% exceeds ${(
+        (numberConfig(check.config, "max_fraction") ?? 0) * 100
+      ).toFixed(2)}%`;
+    case "duplicate_count":
+      return `duplicate_count ${observed ?? 0} exceeds ${numberConfig(check.config, "max_duplicates") ?? 0}`;
+  }
+}
+
+function passes(check: QualityCheckRow, observed: number | null): boolean {
+  if (observed === null) return false;
+  switch (check.kind) {
+    case "row_count": {
+      const min = numberConfig(check.config, "min");
+      const max = numberConfig(check.config, "max");
+      if (min !== null && observed < min) return false;
+      if (max !== null && observed > max) return false;
+      return true;
+    }
+    case "freshness": {
+      const maxAge = numberConfig(check.config, "max_age_seconds");
+      return maxAge !== null && observed <= maxAge;
+    }
+    case "null_fraction": {
+      const max = numberConfig(check.config, "max_fraction") ?? 0;
+      return observed <= max;
+    }
+    case "duplicate_count": {
+      const max = numberConfig(check.config, "max_duplicates") ?? 0;
+      return observed <= max;
+    }
+  }
+}
+
+async function evaluate(
+  client: Awaited<ReturnType<typeof connectPg>>,
+  check: QualityCheckRow,
+  table: string,
+): Promise<{ status: "passed" | "failed"; observed: number | null; message: string; sample: unknown }> {
+  const active = activeClause();
+  if (check.kind === "row_count") {
+    const result = await client.query<{ value: number }>(`select count(*)::float8 as value from ${table} where ${active}`);
+    const observed = Number(result.rows[0]?.value ?? 0);
+    return {
+      status: passes(check, observed) ? "passed" : "failed",
+      observed,
+      message: passes(check, observed) ? `row_count ${observed}` : checkMessage(check, observed),
+      sample: null,
+    };
+  }
+
+  if (check.kind === "freshness") {
+    const column = check.column_name;
+    if (!column) throw new Error("freshness check requires a column");
+    const result = await client.query<{ value: number | null }>(
+      `select extract(epoch from (now() - max(${quoteIdent(column)})))::float8 as value
+       from ${table} where ${active}`,
+    );
+    const observed = result.rows[0]?.value === null || result.rows[0]?.value === undefined ? null : Number(result.rows[0].value);
+    return {
+      status: passes(check, observed) ? "passed" : "failed",
+      observed,
+      message: passes(check, observed) ? `freshness ${observed?.toFixed(1)}s` : checkMessage(check, observed),
+      sample: null,
+    };
+  }
+
+  if (check.kind === "null_fraction") {
+    const column = check.column_name;
+    if (!column) throw new Error("null_fraction check requires a column");
+    const result = await client.query<{ value: number | null }>(
+      `select avg(case when ${quoteIdent(column)} is null then 1.0 else 0 end)::float8 as value
+       from ${table} where ${active}`,
+    );
+    const observed = result.rows[0]?.value === null || result.rows[0]?.value === undefined ? null : Number(result.rows[0].value);
+    const passed = passes(check, observed);
+    const sample = passed
+      ? null
+      : (
+          await client.query(
+            `select to_jsonb(t) as row from ${table} t
+             where ${active} and ${quoteIdent(column)} is null limit 5`,
+          )
+        ).rows.map((row) => row.row);
+    return {
+      status: passed ? "passed" : "failed",
+      observed,
+      message: passed ? `null_fraction ${(observed! * 100).toFixed(2)}%` : checkMessage(check, observed),
+      sample,
+    };
+  }
+
+  const columns = columnsConfig(check);
+  if (columns.length === 0) throw new Error("duplicate_count check requires at least one column");
+  const key = columns.map(quoteIdent).join(", ");
+  const allowed = numberConfig(check.config, "max_duplicates") ?? 0;
+  const result = await client.query<{ value: number }>(
+    `select coalesce(sum(n - 1), 0)::float8 as value from (
+       select count(*)::int as n from ${table} where ${active}
+       group by ${key} having count(*) > $1 + 1
+     ) duplicates`,
+    [allowed],
+  );
+  const observed = Number(result.rows[0]?.value ?? 0);
+  const passed = passes(check, observed);
+  const sample = passed
+    ? null
+    : (
+        await client.query(
+          `select jsonb_build_object(
+             'columns', jsonb_build_array(${columns.map((column) => quoteIdent(column)).join(", ")}),
+             'count', count(*)
+           ) as row
+           from ${table} where ${active}
+           group by ${key}
+           having count(*) > $1 + 1
+           order by count(*) desc limit 5`,
+          [allowed],
+        )
+      ).rows.map((row) => row.row);
+  return {
+    status: passed ? "passed" : "failed",
+    observed,
+    message: passed ? `duplicate_count ${observed}` : checkMessage(check, observed),
+    sample,
+  };
+}
+
+export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput): Promise<QualityRunSummary> {
+  const checks = await listEnabledQualityChecks(deps.db, input.connectionId);
+  const summary: QualityRunSummary = { checks: checks.length, passed: 0, failed: 0, errors: 0, results: [] };
+  if (checks.length === 0) return summary;
+
+  const client = await connectPg(input.destinationConfig);
+  try {
+    for (const check of checks) {
+      if (input.signal?.aborted) throw new CancelledError();
+      let status: "passed" | "failed" | "error" = "error";
+      let observed: number | null = null;
+      let message = "";
+      let sample: unknown = null;
+      let previousGood: Date | null = null;
+      try {
+        previousGood = await lastPassedAt(deps.db, check.id);
+        const table = destinationTableName(input.destinationConfig, check.stream);
+        const result = await evaluate(client, check, qualified(table.schema, table.table));
+        status = result.status;
+        observed = result.observed;
+        message = result.message;
+        sample = result.sample;
+      } catch (error) {
+        message = publicError(error);
+      }
+
+      const lastGoodAt = status === "passed" ? new Date() : previousGood;
+      const row = await insertQualityResult(deps.db, {
+        workspaceId: input.workspaceId,
+        checkId: check.id,
+        jobId: input.jobId,
+        status,
+        observed,
+        message,
+        sample,
+        lastGoodAt,
+      });
+      summary.results.push(row);
+      if (status === "passed") summary.passed += 1;
+      else if (status === "failed") summary.failed += 1;
+      else summary.errors += 1;
+      deps.log?.(
+        status === "passed" ? "INFO" : "WARN",
+        `quality ${check.stream}.${check.name}: ${status}${message ? ` (${message})` : ""}`,
+      );
+
+      if (status !== "passed") {
+        await sendAlert(deps.db, input.workspaceId, "quality_failed", {
+          check: {
+            id: check.id,
+            name: check.name,
+            kind: check.kind,
+            stream: check.stream,
+            namespace: check.namespace,
+          },
+          status,
+          observed,
+          message,
+          last_good_at: lastGoodAt,
+          sample,
+        });
+      }
+    }
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+  return summary;
+}

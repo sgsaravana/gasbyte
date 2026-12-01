@@ -1,0 +1,33 @@
+image:
+  repository: ghcr.io/gasbyte/gasbyte
+  tag: "0.2.0-mvp"
+  pullPolicy: IfNotPresent
+
+api:
+  replicas: 1
+  port: 3000
+
+worker:
+  replicas: 1
+  concurrency: 2
+  pollMs: 1000
+  logRetentionDays: 14
+
+scheduler:
+  replicas: 1
+  intervalMs: 15000
+  graceSeconds: 300
+
+# Required. Example: postgres://gasbyte:secret@postgres:5432/gasbyte
+databaseUrl: ""
+# Required. Any long random string; clients send it as a Bearer token.
+apiToken: ""
+# Required and shared by all pods. Generate with: openssl rand -base64 32
+secretKey: ""
+
+schemaCheckSeconds: 86400
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

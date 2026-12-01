@@ -1,0 +1,326 @@
+import type { Db } from "../db/client.ts";
+import type { ConnectionBundle, JobRow, StreamConfigRow } from "../db/repo.ts";
+import {
+  getConnectionBundle,
+  loadSecrets,
+  loadStates,
+  saveCdcStatus,
+  saveState,
+  updateStreamSchema,
+} from "../db/repo.ts";
+import type { ConfiguredStream, ConnectorContext, JsonObject, JsonValue, StreamState } from "../core/types.ts";
+import { ConnectorError, CancelledError, classifyError, isCancelled, publicError } from "../core/errors.ts";
+import {
+  buildConfiguredStream,
+  findStream,
+  normalizeSchema,
+  streamDisplayName,
+  validateConfiguredStream,
+} from "../core/catalog.ts";
+import { jsonByteLength, toJsonObject } from "../core/json.ts";
+import { streamKey } from "../core/types.ts";
+import {
+  collectSecretValues,
+  hashRecordFields,
+  redact,
+  resolveSecretRefs,
+  type SecretLookup,
+} from "../core/crypto.ts";
+import type { SecretBox } from "../core/crypto.ts";
+import { getDestinationConnector, resolveSourceConnector } from "../connectors/registry.ts";
+import { maybeCheckSchema } from "./schema.ts";
+import { mapLimit } from "./concurrency.ts";
+import type { BlobStore } from "./blob-store.ts";
+import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
+import { runTransforms, type TransformRunSummary } from "./transforms.ts";
+
+export interface EngineDeps {
+  db: Db;
+  secretBox: SecretBox;
+  logger?: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string) => void;
+  batchSize?: number;
+  streamConcurrency?: number;
+  blobs?: BlobStore;
+  stateBlobThreshold?: number;
+  piiSalt?: string;
+  hooks?: {
+    afterBatch?: (info: { stream: string; records: number; state: StreamState | null }) => Promise<void>;
+  };
+}
+
+export interface AttemptResult {
+  status: "succeeded" | "failed" | "cancelled";
+  records: number;
+  bytes: number;
+  batches: number;
+  errorClass?: string;
+  retryable?: boolean;
+  message?: string;
+  transformations?: TransformRunSummary;
+  quality?: QualityRunSummary;
+}
+
+export async function resolveConnectionConfigs(
+  deps: EngineDeps,
+  bundle: ConnectionBundle,
+): Promise<{
+  sourceConfig: JsonObject;
+  destinationConfig: JsonObject;
+  lookup: SecretLookup;
+  secretValues: string[];
+}> {
+  const secrets = await loadSecrets(deps.db, bundle.connection.workspace_id);
+  const decrypted = new Map<string, string>();
+  for (const [name, encrypted] of secrets) {
+    try {
+      decrypted.set(name, deps.secretBox.decrypt(encrypted));
+    } catch {
+      throw new ConnectorError("config", `secret "${name}" cannot be decrypted with the current key`);
+    }
+  }
+  const lookup: SecretLookup = (name) => decrypted.get(name) ?? null;
+  const sourceConfig = toJsonObject(resolveSecretRefs(bundle.source.config as JsonValue, lookup));
+  const destinationConfig = toJsonObject(resolveSecretRefs(bundle.destination.config as JsonValue, lookup));
+  const secretValues = [
+    ...collectSecretValues(sourceConfig),
+    ...collectSecretValues(destinationConfig),
+    ...decrypted.values(),
+  ];
+  return { sourceConfig, destinationConfig, lookup, secretValues };
+}
+
+export function streamFromRow(row: StreamConfigRow): ConfiguredStream {
+  return {
+    name: row.stream,
+    namespace: row.namespace,
+    jsonSchema: row.schema,
+    primaryKey: row.primary_keys.length > 0 ? [row.primary_keys] : [],
+    cursor: row.cursor_field,
+    selectedFields: row.selected_fields,
+    isResumable: row.is_resumable,
+    hashedFields: row.hashed_fields,
+    deleteMode: row.delete_mode,
+    syncMode: { read: row.read_mode, write: row.write_mode },
+  };
+}
+
+export async function runSync(
+  deps: EngineDeps,
+  job: JobRow,
+  signal: AbortSignal,
+): Promise<AttemptResult> {
+  const started = Date.now();
+  let records = 0;
+  let bytes = 0;
+  let batches = 0;
+  let streamCount = 0;
+  let failedStream: string | undefined;
+  let secretValues: string[] = [];
+
+  const send = (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string): void => {
+    deps.logger?.(level, redact(message, secretValues));
+  };
+
+  try {
+    let bundle = await getConnectionBundle(deps.db, job.workspace_id, job.connection_id);
+    if (!bundle) throw new ConnectorError("config", "connection no longer exists");
+    if (bundle.connection.status !== "active") throw new ConnectorError("config", "connection is paused");
+
+    const resolved = await resolveConnectionConfigs(deps, bundle);
+    secretValues = resolved.secretValues;
+    const source = await resolveSourceConnector(deps.db, bundle.source.connector);
+    const destination = getDestinationConnector(bundle.destination.connector);
+
+    const checked = await maybeCheckSchema({ db: deps.db }, bundle, () => source.discover(resolved.sourceConfig));
+    bundle = checked.bundle;
+    if (checked.evaluation?.status === "applied") {
+      send("INFO", `schema applied automatically: ${checked.evaluation.diff.changes.length} changes`);
+    }
+    send("INFO", `starting sync ${bundle.connection.name}: ${bundle.source.name} -> ${bundle.destination.name}`);
+
+    const states = await loadStates(deps.db, bundle.connection.id, deps.blobs);
+    const selected = bundle.streams.filter((row) => row.selected);
+    if (selected.length === 0) throw new ConnectorError("config", "connection has no selected streams");
+
+    const streamConcurrency = Math.max(
+      1,
+      Math.min(deps.streamConcurrency ?? Number(process.env.GASBYTE_STREAM_CONCURRENCY ?? 1), 32),
+    );
+    const streamAbort = new AbortController();
+    const streamSignal = AbortSignal.any([signal, streamAbort.signal]);
+    let failedError: unknown;
+
+    const syncStream = async (row: StreamConfigRow): Promise<void> => {
+      const label = streamKey(row.namespace, row.stream);
+      try {
+        if (streamSignal.aborted) throw new CancelledError();
+        const stream = streamFromRow(row);
+        validateConfiguredStream(stream);
+        const discovered = bundle.connection.discovered_catalog
+          ? findStream(bundle.connection.discovered_catalog, stream.namespace, stream.name)
+          : undefined;
+        if (discovered && !discovered.supportedReadModes.includes(stream.syncMode.read)) {
+          throw new ConnectorError("config", `source does not support ${stream.syncMode.read} for ${label}`);
+        }
+
+        const ctx: ConnectorContext = {
+          signal: streamSignal,
+          logger: (level, message, extra) =>
+            send(level, extra ? `${message} ${JSON.stringify(extra)}` : message),
+          batchSize: deps.batchSize ?? 1000,
+        };
+        const piiSalt = deps.piiSalt ?? process.env.GASBYTE_PII_SALT ?? bundle.connection.workspace_id;
+
+        // Overwrite truncates at beginStream, so a resumed full refresh would leave a hole.
+        // Restart such streams from the beginning on every attempt.
+        const streamStates = new Map(states);
+        if (
+          stream.syncMode.read === "full_refresh" &&
+          (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped")
+        ) {
+          streamStates.delete(streamDisplayName(stream));
+        }
+
+        send("INFO", `stream ${label}: starting ${stream.syncMode.read}/${stream.syncMode.write}`);
+        await destination.beginStream(resolved.destinationConfig, stream, ctx);
+        try {
+          for await (const batch of source.read(resolved.sourceConfig, [stream], streamStates, ctx)) {
+            if (streamSignal.aborted) throw new CancelledError();
+            if (batch.schema) {
+              const nextSchema = normalizeSchema(batch.schema);
+              stream.jsonSchema = nextSchema;
+              validateConfiguredStream(stream);
+              await updateStreamSchema(
+                deps.db,
+                bundle.connection.id,
+                stream.namespace,
+                stream.name,
+                nextSchema,
+                stream.isResumable,
+              );
+              // Re-run DDL so new columns exist before this transaction's records land.
+              await destination.beginStream(resolved.destinationConfig, stream, ctx);
+              send("INFO", `stream ${label}: schema evolved`);
+            }
+            if (batch.records.length > 0) {
+              if (stream.hashedFields.length > 0) {
+                for (const record of batch.records) {
+                  hashRecordFields(record.data, stream.hashedFields, piiSalt);
+                }
+              }
+              await destination.writeBatch(resolved.destinationConfig, stream, batch.records, ctx);
+              batches += 1;
+              records += batch.records.length;
+              for (const record of batch.records) bytes += jsonByteLength(record.data);
+              send("INFO", `stream ${label}: committed ${batch.records.length} records`);
+            }
+            if (batch.state) {
+              await saveState(deps.db, bundle.connection.id, stream.namespace, stream.name, batch.state, {
+                blobs: deps.blobs,
+                thresholdBytes: deps.stateBlobThreshold,
+              });
+              states.set(streamDisplayName(stream), batch.state);
+              await ctx.onStateCommitted?.(batch.state);
+            }
+            if (batch.stats) {
+              await saveCdcStatus(deps.db, bundle.connection.id, stream.namespace, stream.name, {
+                slot: batch.stats.slot,
+                lastLsn: batch.stats.lsn,
+                lagSeconds: batch.stats.lagSeconds,
+              });
+            }
+            await deps.hooks?.afterBatch?.({
+              stream: label,
+              records: batch.records.length,
+              state: batch.state,
+            });
+          }
+        } finally {
+          await destination.finishStream?.(resolved.destinationConfig, stream, ctx);
+        }
+        streamCount += 1;
+        send("INFO", `stream ${label}: complete`);
+      } catch (error) {
+        if (!failedError) {
+          failedError = error;
+          failedStream = label;
+          streamAbort.abort();
+        }
+      }
+    };
+
+    await mapLimit(selected, streamConcurrency, syncStream);
+    if (failedError) throw failedError;
+
+    let transformations: TransformRunSummary | undefined;
+    try {
+      transformations = await runTransforms(
+        { db: deps.db },
+        {
+          workspaceId: job.workspace_id,
+          connectionId: bundle.connection.id,
+          jobId: job.id,
+          destinationConfig: resolved.destinationConfig,
+          log: send,
+        },
+      );
+      if (transformations.run) {
+        send(
+          transformations.run.status === "succeeded" ? "INFO" : "WARN",
+          `transforms ${transformations.run.status}: ${transformations.succeeded} succeeded, ${transformations.failed} failed, ${transformations.skipped} skipped`,
+        );
+      }
+    } catch (error) {
+      // Transform failures are reported separately and never fail the data load.
+      send("WARN", `transform execution failed: ${publicError(error)}`);
+    }
+
+    let quality: QualityRunSummary | undefined;
+    try {
+      quality = await runQualityChecks(
+        { db: deps.db, log: send },
+        {
+          workspaceId: job.workspace_id,
+          connectionId: bundle.connection.id,
+          jobId: job.id,
+          destinationConfig: resolved.destinationConfig,
+          streams: selected.map((row) => ({ namespace: row.namespace, stream: row.stream })),
+          signal,
+        },
+      );
+      if (quality.checks > 0) {
+        send(
+          quality.failed > 0 || quality.errors > 0 ? "WARN" : "INFO",
+          `quality checks: ${quality.passed} passed, ${quality.failed} failed, ${quality.errors} errors`,
+        );
+      }
+    } catch (error) {
+      send("WARN", `quality checks failed to run: ${publicError(error)}`);
+    }
+
+    send(
+      "INFO",
+      `sync finished: ${records} records, ${bytes} bytes, ${streamCount} streams in ${Math.round((Date.now() - started) / 1000)}s`,
+    );
+    return { status: "succeeded", records, bytes, batches, transformations, quality };
+  } catch (error) {
+    const classified = classifyError(error);
+    if (isCancelled(error)) {
+      send("WARN", "sync cancelled");
+      return { status: "cancelled", records, bytes, batches, errorClass: "cancelled", message: "cancelled" };
+    }
+    send(
+      "ERROR",
+      `attempt failed (${classified.errorClass}${failedStream ? `, stream ${failedStream}` : ""}): ${publicError(error)}`,
+    );
+    return {
+      status: "failed",
+      records,
+      bytes,
+      batches,
+      errorClass: classified.errorClass,
+      retryable: classified.retryable,
+      message: publicError(error),
+    };
+  }
+}

@@ -1,0 +1,221 @@
+const TOKEN_KEY = "gasbyte.token";
+
+export class Unauthorized extends Error {
+  constructor() {
+    super("unauthorized");
+  }
+}
+
+export function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? "";
+}
+
+export function setToken(token: string): void {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = getToken();
+  const response = await fetch(`/api${path}`, {
+    ...init,
+    headers: {
+      accept: "application/json",
+      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...init.headers,
+    },
+  });
+  if (response.status === 401) throw new Unauthorized();
+  const text = await response.text();
+  if (!response.ok) {
+    let message = text || `HTTP ${response.status}`;
+    try {
+      const parsed = JSON.parse(text) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      // keep raw
+    }
+    throw new Error(message);
+  }
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export interface ConnectorSpec {
+  name: string;
+  actorType: "source" | "destination";
+  version: string;
+  description?: string;
+  supportLevel?: "certified" | "community" | "custom";
+  connectionSpecification: unknown;
+  capabilities: { readModes?: string[]; writeModes?: string[] };
+}
+
+export interface SourceRow {
+  id: string;
+  name: string;
+  connector: string;
+  config: Record<string, unknown>;
+}
+
+export interface DestinationRow extends SourceRow {}
+
+export interface StreamSchema {
+  name: string;
+  namespace: string;
+  jsonSchema: { properties?: Record<string, { type?: string; format?: string }> };
+  primaryKey: string[][];
+  cursorFields: string[];
+  supportedReadModes: string[];
+}
+
+export interface Catalog {
+  streams: StreamSchema[];
+}
+
+export interface ConnectionSummary {
+  id: string;
+  name: string;
+  source_name: string;
+  destination_name: string;
+  stream_count: number;
+  status: "active" | "paused";
+}
+
+export interface StreamConfig {
+  namespace: string;
+  stream: string;
+  read_mode: string;
+  write_mode: string;
+  cursor_field: string | null;
+  primary_keys: string[];
+}
+
+export interface Job {
+  id: string;
+  connection_name?: string;
+  status: "pending" | "claimed" | "running" | "succeeded" | "failed" | "cancelled";
+  attempts: number;
+  error_class?: string | null;
+  error_message?: string | null;
+  created_at: string;
+}
+
+export interface LogLine {
+  id: number;
+  ts: string;
+  level: string;
+  message: string;
+}
+
+export type Schedule =
+  | { type: "manual" }
+  | { type: "interval"; minutes: number }
+  | { type: "cron"; expression: string; timezone: string };
+
+export interface ConnectionDetailRow extends ConnectionSummary {
+  schedule: Schedule;
+  schema_policy: "propagate_fields" | "propagate_all" | "manual" | "pause";
+  auto_backfill: boolean;
+  next_run_at: string | null;
+  last_schema_check_at: string | null;
+  pending_catalog: unknown | null;
+}
+
+export interface StreamConfigRow {
+  namespace: string;
+  stream: string;
+  selected: boolean;
+  read_mode: "full_refresh" | "incremental" | "cdc";
+  hashed_fields: string[];
+  delete_mode: "soft" | "hard" | "ignore";
+  write_mode: "append" | "overwrite" | "append_deduped" | "overwrite_deduped";
+  cursor_field: string | null;
+  primary_keys: string[];
+  selected_fields: string[] | null;
+  schema: { properties?: Record<string, { type?: string; format?: string }> };
+  is_resumable: boolean;
+}
+
+export interface QualityCheckRow {
+  id: string;
+  namespace: string;
+  stream: string;
+  name: string;
+  kind: "row_count" | "freshness" | "null_fraction" | "duplicate_count";
+  column_name: string | null;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  last_status: "passed" | "failed" | "error" | null;
+  last_observed: number | null;
+  last_message: string | null;
+  last_checked_at: string | null;
+  last_good_at: string | null;
+}
+
+export interface TransformModelRow {
+  id: string;
+  name: string;
+  sql: string;
+  depends_on: string[];
+  enabled: boolean;
+}
+
+export interface TransformRunRow {
+  id: string;
+  status: "succeeded" | "partial" | "failed";
+  results: Array<{ name: string; status: string; duration_ms: number; error?: string }>;
+  started_at: string;
+  duration_ms: number;
+}
+
+export interface UsageReport {
+  window_days: number;
+  rate_per_gb: number | null;
+  connections: Array<{
+    id: string;
+    name: string;
+    jobs: number;
+    succeeded: number;
+    failed: number;
+    active: number;
+    records: number;
+    bytes: number;
+    runtime_seconds: number;
+    estimated_cost: number | null;
+  }>;
+  totals: { jobs: number; records: number; bytes: number; runtime_seconds: number; estimated_cost: number };
+}
+
+export interface ConnectionBundle {
+  connection: ConnectionDetailRow;
+  source: SourceRow;
+  destination: DestinationRow;
+  streams: StreamConfigRow[];
+}
+
+export interface SchemaChange {
+  kind: string;
+  stream: string;
+  field?: string;
+  breaking: boolean;
+}
+
+export interface SchemaEvaluation {
+  status: "clean" | "applied" | "pending" | "paused";
+  diff: { changes: SchemaChange[]; breaking: boolean };
+  catalog: Catalog;
+  connection: ConnectionDetailRow;
+}
+
+export interface CertifyCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface CertifyResult {
+  name: string;
+  ok: boolean;
+  checks: CertifyCheck[];
+}

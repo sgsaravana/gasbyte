@@ -1,0 +1,172 @@
+# Implementation Status
+
+What exists, how it is verified, and where it diverges from the product plan.
+
+**Status:** `0.6.0-mvp`. The current release adds data quality checks, dependency-ordered SQL
+transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
+reporting to the CDC and scale work. **69 automated tests plus a three-process end-to-end smoke pass.**
+
+---
+
+## 1. Implemented
+
+| Area | What works | Key locations |
+|---|---|---|
+| Protocol | Versioned record/state messages, line-delimited codec, conformance tests | `src/protocol/` |
+| Domain | Catalogs, stream configuration, mode validation, primary keys, cursors | `src/core/` |
+| Schedules | Manual, interval, and calendar schedules; timezones; missed-run policy | `src/core/schedule.ts` |
+| Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms | `src/db/migrations/` |
+| Sync engine | Batch commit, checkpointing, overwrite restart, parallel streams, fail-fast abort, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
+| Queue | Leased jobs, retries, cancellation, priority ordering, depth limit, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
+| Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
+| Schema policy | Pre-sync discovery, manual approval, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
+| Relational connectors | Paged full refresh, keyset incremental reads, typed/raw/history tables, additive DDL, row error capture | `src/connectors/` |
+| Change data capture | Native logical replication, consistent snapshot handoff, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
+| PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
+| Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |
+| Custom connectors | Manifest storage, resolution cache, semantic-version and breaking-change gates | `src/connectors/` |
+| External protocol adapter | Starts external processes, parses schema/record/state messages, resumes from state, aborts children | `src/connectors/` |
+| Certification | Specification, connectivity, discovery, read, pagination termination, state-resume checks | `src/cdk/` |
+| State storage | Inline JSON under threshold; file-backed offload above it; backups include offloaded state | `src/db/repo.ts`, `src/runtime/blob-store.ts`, `src/runtime/backup.ts` |
+| Metrics | Prometheus-style exposition derived from jobs, attempts, and connections | `src/runtime/metrics.ts`, `src/api/server.ts` |
+| Data quality | Row count, freshness, null fraction, and duplicate count; thresholds, samples, last-good time, alerts | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
+| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
+| Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
+| API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
+| Deployment | Multi-process package and cluster manifests | `deploy/` |
+| Benchmark | Embedded-database throughput harness with peak memory sampling | `scripts/bench.ts` |
+
+### Semantics
+
+- **Parallel streams.** Stream concurrency is bounded by configuration. A stream failure records the
+  first error, aborts the shared signal, and stops other streams; the job then fails with that error.
+  Per-stream state keys keep checkpoints independent.
+- **Resumable full refresh.** Declarative page/offset/cursor/link streams persist their position after
+  each batch. Append runs resume; overwrite runs restart because the destination truncates first.
+- **Large state.** State above the configured threshold is written to file-backed storage and
+  referenced by URI; loading requires a blob store. Backups embed offloaded state.
+- **Queue fairness.** Manual and retry jobs outrank scheduled jobs. Claim order is priority,
+  visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly.
+- **Destination DDL safety.** Stream setup takes a transaction-level advisory lock per destination
+  schema, preventing concurrent schema creation. A unique primary-key index exists only for
+  deduplicated modes, so repeated append full refreshes remain legal.
+- **Metrics are metadata-derived**, so an API replica reports the whole fleet rather than only its
+  own process.
+- **CDC snapshot handoff.** With no stream checkpoint, the source opens a repeatable-read read-only
+  transaction, records the current log position, pages the table by primary key, commits, and advances
+  the replication slot to that position before streaming. Destination dedupe makes a restarted
+  snapshot idempotent; CDC streams require a primary key and a deduplicated write mode.
+- **Bounded CDC runs.** Each sync captures a target log position and streams until a commit reaches it,
+  then stops after an idle interval. This keeps CDC inside the durable job model without a
+  permanently running sidecar. One active CDC stream per connection is enforced because a logical
+  replication slot has a single consumer.
+- **Commit ordering.** The engine persists commit state before invoking the connector's
+  post-commit hook; the connector acknowledges the position only then. A crash re-delivers the last
+  transaction and the destination merge deduplicates it.
+- **Schema evolution.** A relation message whose column set differs triggers discovery and a schema
+  batch before the transaction records; the engine updates stream schema and applies additive
+  destination columns in the same run.
+- **Deletes and PII.** Deletes emit metadata consumed by the destination's soft, hard, or ignore
+  policy. Configured fields are HMAC-SHA256 hashed before raw and typed writes.
+- **Refresh.** A per-stream refresh truncates destination stream tables, deletes state, and enqueues a
+  job; the next CDC run re-snapshots.
+- **Post-load order.** A successful sync runs enabled transform models in dependency order, then
+  enabled quality checks. A transform or quality failure is recorded and alerted but does not roll
+  back loaded data or change the job from successful.
+- **Transforms.** Models are connection-scoped SQL executed one statement per model under a
+  per-connection advisory lock. Missing dependencies and cycles produce a failed run; a failed model
+  skips its dependents while independent models continue. Runs are manual or post-sync; no separate
+  transform scheduler exists yet.
+- **Quality.** Checks query the destination typed table, excluding soft-deleted rows by default.
+  Thresholds are minimum/maximum row count, maximum age, maximum null fraction, and maximum extra
+  duplicate rows. Failures store up to five samples and the previous passing timestamp. Samples can
+  contain data; access is workspace-scoped read.
+- **Lineage and usage.** Lineage is derived from sources, connections, stream configuration,
+  destination table names, and transform models; root transforms are inferred to read all connection
+  datasets. Lineage event delivery is best-effort when configured. Usage aggregates jobs and attempts
+  in a day window; cost is a flat per-gigabyte estimate when configured.
+
+---
+
+## 2. Verification
+
+The project's package scripts run:
+
+- static type checking;
+- the full test suite;
+- the real-database, multi-process end-to-end smoke path;
+- the production UI build;
+- the throughput benchmark.
+
+Last run: **type check clean, 69/69 tests pass, end-to-end smoke pass, UI build passes.**
+
+### Test coverage
+
+- Unit tests cover cryptography and redaction, catalog diffing and validation, protocol encoding, and
+  JSON normalization.
+- Integration tests cover full and incremental syncs, overwrite, crash resume, deduplicated replay,
+  schema refresh, row isolation, HTTP pagination, authentication/CRUD, secrets, cancellation,
+  scheduling, role checks, alert delivery, backup/restore, state offload, queue priority, metrics,
+  declarative connector lifecycle, external protocol adapters, CDC, quality, transforms, lineage, and
+  usage.
+- CDC tests run against a real database with logical replication enabled: snapshot, insert, update,
+  soft delete, hard delete, schema evolution, PII hashing, lag metric, refresh, and re-snapshot.
+- Phase 6 tests cover post-sync transform DAG execution, dependent skipping after failure, quality
+  samples, lineage graph, usage totals, and lineage event payloads.
+
+Benchmark results in this validation environment:
+
+| Rows | Batch | Sync time | Throughput | Peak memory |
+|---|---|---|---|---|
+| 100,000 | 5,000 | 3.90 s | 25,655 rows/s | 106 MB |
+| 100,000 | 10,000 | 3.67 s | 27,234 rows/s | 113 MB |
+
+The v1 target was 100k rows/s; measured throughput is roughly 26k. The bottleneck is per-batch row
+insertion, not memory. Batched or binary transport is the next optimization path.
+
+Not executed here: browser interaction, container orchestration, cluster rendering, and identity
+provider integration.
+
+---
+
+## 3. Deviations from the plan
+
+| Plan item | Built | Why |
+|---|---|---|
+| External CDC engines and additional relational engines | One native relational engine | No external runtime or container daemon in this environment; native logical replication is implemented and verified for one engine |
+| Additional document-store CDC | Deferred | Requires an engine-specific change stream and resume model |
+| Replay from an arbitrary position or timestamp | Deferred | Requires a historical diff and dry-run surface; resume uses the last committed position |
+| Multiple CDC streams per connection | One active stream per connection | A logical replication slot has a single consumer |
+| Log-retention preflight | Partial | Preflight checks privileges, replication level, and slot availability; retention-window estimation is future work |
+| Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames appear as drop plus add and require review |
+| PII column exclusion and encryption | Field hashing only | HMAC hashing is implemented; exclusion and column encryption are future work |
+| External transform runner | Native SQL transforms | No external transform runtime is available; native models cover the tested post-load path |
+| Independent transform scheduling | Post-sync and manual | There is no standalone transform scheduler yet |
+| Post-run job degradation | Separate run status | Data is committed before transforms and quality; failures are recorded and alerted while the data-load job remains successful |
+| Identity federation, declarative reconciliation, agent integration, reverse load, streaming destinations, data contracts, edge packaging | Deferred | These require external providers, services, or packaging not available in this environment |
+| Warehouse credit costing | Usage plus flat rate | Records, bytes, and runtime are attributed per connection; provider credit pricing is not implemented |
+| Object-storage and additional warehouse destinations | Future additions | Relational destination is the only implemented destination |
+| Binary columnar transport | Deferred | Requires process/container connector transport; in-process runtime has no wire to optimize |
+| Cluster-native runner | Deferred | No cluster or container daemon to verify lifecycle |
+| Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
+| Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
+| High-availability drain/failover | Partial | Stateless API, elected scheduler, and leased workers exist; no drain/failover test |
+| 100k rows/s | ~26k rows/s | Measured honestly; batched or binary transport is the optimization path |
+| Container-isolated connectors | Deferred | No sandbox runtime in this environment |
+
+---
+
+## 4. Next
+
+1. Add process/container connector transport with bounded binary transport.
+2. Batch destination writes to close the throughput gap.
+3. Add multi-workspace scoping and billing-grade usage reconciliation.
+4. Add high-availability drain and failover tests; add distributed tracing alongside metrics.
+5. Add CDC engines for additional data stores, replay from a chosen position, multiple active CDC
+   streams per connection, and retention preflight.
+6. Add additional warehouse and object-storage destinations.
+7. Add independent transform schedules, an isolated external transform runtime, declarative
+   reconciliation, agent integration, identity federation, and browser-driven UI tests.
+
+See [`PLAN.md`](PLAN.md) for sequencing, risks, and the release checklist. See [`PRD.md`](PRD.md) for
+requirements and acceptance criteria.

@@ -1,0 +1,145 @@
+export type JsonPrimitive = string | number | boolean | null;
+export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+export type JsonObject = { [key: string]: JsonValue };
+
+export interface JsonSchema {
+  type?: string | string[];
+  format?: string;
+  title?: string;
+  description?: string;
+  properties?: Record<string, JsonSchema>;
+  required?: string[];
+  items?: JsonSchema;
+  enum?: JsonValue[];
+  additionalProperties?: boolean | JsonSchema;
+  [key: string]: unknown;
+}
+
+export type ReadMode = "full_refresh" | "incremental";
+export type WriteMode = "append" | "overwrite" | "append_deduped" | "overwrite_deduped";
+
+export interface SyncMode {
+  read: ReadMode;
+  write: WriteMode;
+}
+
+export interface StreamSchema {
+  /** Stream name, e.g. a table name. */
+  name: string;
+  /** Destination-side namespace, e.g. a schema. */
+  namespace: string;
+  jsonSchema: JsonSchema;
+  /** Each entry is one primary-key column set. Composite keys are a single entry. */
+  primaryKey: string[][];
+  /** Candidate cursor fields advertised by the source. */
+  cursorFields: string[];
+  supportedReadModes: ReadMode[];
+  isResumable: boolean;
+}
+
+export interface Catalog {
+  streams: StreamSchema[];
+}
+
+/** A stream selection bound to a connection. */
+export interface ConfiguredStream {
+  name: string;
+  namespace: string;
+  jsonSchema: JsonSchema;
+  primaryKey: string[][];
+  cursor: string | null;
+  selectedFields: string[] | null;
+  isResumable: boolean;
+  syncMode: SyncMode;
+}
+
+export interface RecordMessage {
+  stream: string;
+  namespace: string;
+  data: JsonObject;
+  emittedAt: string;
+  meta?: Record<string, JsonValue>;
+}
+
+export interface StreamState {
+  version: number;
+  data: JsonValue;
+}
+
+/** One atomic unit of source output: records plus the state that covers exactly them. */
+export interface ReadBatch {
+  records: RecordMessage[];
+  state: StreamState | null;
+}
+
+export interface CheckResult {
+  status: "SUCCEEDED" | "FAILED";
+  message: string;
+}
+
+export interface ConnectorSpec {
+  name: string;
+  actorType: "source" | "destination";
+  version: string;
+  protocolVersion: string;
+  documentationUrl?: string;
+  connectionSpecification: JsonSchema;
+  capabilities: {
+    readModes?: ReadMode[];
+    writeModes?: WriteMode[];
+    cdc?: boolean;
+    transport?: Array<"stdio" | "socket">;
+  };
+}
+
+export interface ConnectorContext {
+  signal: AbortSignal;
+  logger: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string, extra?: JsonObject) => void;
+  batchSize: number;
+}
+
+export interface SourceConnector {
+  spec: ConnectorSpec;
+  check(config: JsonObject): Promise<CheckResult>;
+  discover(config: JsonObject): Promise<Catalog>;
+  read(
+    config: JsonObject,
+    streams: ConfiguredStream[],
+    states: Map<string, StreamState>,
+    ctx: ConnectorContext,
+  ): AsyncIterable<ReadBatch>;
+}
+
+export interface DestinationConnector {
+  spec: ConnectorSpec;
+  check(config: JsonObject): Promise<CheckResult>;
+  /** Called once per stream before the first batch. Handles overwrite truncation and DDL. */
+  beginStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void>;
+  /** Must durably commit all records before resolving. */
+  writeBatch(
+    config: JsonObject,
+    stream: ConfiguredStream,
+    records: RecordMessage[],
+    ctx: ConnectorContext,
+  ): Promise<void>;
+  finishStream?(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void>;
+}
+
+export type Connector = SourceConnector | DestinationConnector;
+
+export function isSource(c: Connector): c is SourceConnector {
+  return c.spec.actorType === "source";
+}
+
+export function streamKey(namespace: string, name: string): string {
+  return `${namespace}.${name}`;
+}
+
+export interface SyncMetrics {
+  records: number;
+  batches: number;
+  streams: number;
+  bytes: number;
+  startedAt: string;
+  finishedAt?: string;
+}

@@ -1,0 +1,12 @@
+Gasbyte is installed.
+
+API service:
+  {{ include "gasbyte.fullname" . }}:{{ .Values.api.port }}
+
+Port-forward:
+  kubectl port-forward svc/{{ include "gasbyte.fullname" . }} {{ .Values.api.port }}:{{ .Values.api.port }}
+
+Open http://localhost:{{ .Values.api.port }} and use the configured GASBYTE_API_TOKEN.
+
+Scheduler and worker run as separate Deployments. The scheduler elects a leader with a
+Postgres advisory lock, so replica counts above one are safe.

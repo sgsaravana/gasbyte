@@ -1,0 +1,1136 @@
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import fastifyStatic from "@fastify/static";
+import { z, ZodError } from "zod";
+import type { Db } from "../db/client.ts";
+import {
+  audit,
+  createDestination,
+  createSource,
+  deleteConnection,
+  deleteDestination,
+  deleteSecret,
+  deleteSource,
+  getConnectionBundle,
+  getDestination,
+  getSource,
+  listConnections,
+  listDestinations,
+  listLogs,
+  listSecretNames,
+  listSources,
+  createAlertChannel,
+  createApiToken,
+  deleteAlertChannel,
+  deleteApiToken,
+  listAlertChannels,
+  listApiTokens,
+  listAudit,
+  updateConnectionSettings,
+  updateStreamConfigRow,
+  deleteState,
+  setNextRunAt,
+  putSecret,
+  type JobLogRow,
+} from "../db/repo.ts";
+import { enqueueJob, getJob, listJobs as listJobRows, requestCancel } from "../db/queue.ts";
+import {
+  createQualityCheck,
+  deleteQualityCheck,
+  getQualityCheck,
+  listQualityChecks,
+  listQualityResults,
+  updateQualityCheck,
+} from "../db/quality-repo.ts";
+import {
+  createTransformModel,
+  deleteTransformModel,
+  getTransformModel,
+  listTransformModels,
+  listTransformRuns,
+  updateTransformModel,
+} from "../db/transform-repo.ts";
+import { runQualityChecks } from "../runtime/quality.ts";
+import { runTransforms } from "../runtime/transforms.ts";
+import { buildLineageGraph } from "../runtime/lineage.ts";
+import type { SecretBox } from "../core/crypto.ts";
+import { ConnectorError, publicError } from "../core/errors.ts";
+import type { JsonObject } from "../core/types.ts";
+import { findConnectorSpec, getDestinationConnector, listAllConnectorSpecs, resolveSourceConnector } from "../connectors/registry.ts";
+import { deleteCustomConnector, getConnectorDef, upsertCustomConnector } from "../connectors/custom.ts";
+import { resolveConnectionConfigs } from "../runtime/engine.ts";
+import { streamFromRow } from "../runtime/engine.ts";
+import { certifySource } from "../cdk/certify.ts";
+import { metrics } from "../runtime/metrics.ts";
+import { checkConnection, createConnectionFromSelection, discoverSource, refreshCatalog } from "../runtime/connections.ts";
+import { applyPendingSchema } from "../runtime/schema.ts";
+import { authenticate, can, hashToken, requiredRole } from "./auth.ts";
+import { nextRunAt, parseSchedule } from "../core/schedule.ts";
+import { validateConfiguredStream } from "../core/catalog.ts";
+import { openApiDocument } from "./openapi.ts";
+
+export interface ServerOptions {
+  db: Db;
+  secretBox: SecretBox;
+  workspaceId: string;
+  apiToken?: string;
+  webRoot?: string;
+  logger?: boolean;
+}
+
+const sourceBody = z.object({
+  name: z.string().min(1).max(120),
+  connector: z.string().min(1),
+  config: z.record(z.string(), z.unknown()),
+});
+
+const destinationBody = sourceBody;
+
+const connectionBody = z.object({
+  name: z.string().min(1).max(120),
+  source: z.string().min(1),
+  destination: z.string().min(1),
+  streams: z
+    .array(
+      z.object({
+        namespace: z.string().optional(),
+        stream: z.string().min(1),
+        read: z.enum(["full_refresh", "incremental", "cdc"]).optional(),
+        write: z.enum(["append", "overwrite", "append_deduped", "overwrite_deduped"]).optional(),
+        cursor: z.string().nullable().optional(),
+        primaryKeys: z.array(z.string()).nullable().optional(),
+        selectedFields: z.array(z.string()).nullable().optional(),
+        hashedFields: z.array(z.string()).optional(),
+        deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
+        selected: z.boolean().optional(),
+      }),
+    )
+    .min(1),
+  schedule: z.unknown().optional(),
+  schemaPolicy: z.enum(["propagate_fields", "propagate_all", "manual", "pause"]).optional(),
+  autoBackfill: z.boolean().optional(),
+});
+
+const qualityKindSchema = z.enum(["row_count", "freshness", "null_fraction", "duplicate_count"]);
+const qualityBody = z.object({
+  name: z.string().min(1).max(120),
+  namespace: z.string().optional(),
+  stream: z.string().min(1),
+  kind: qualityKindSchema,
+  column: z.string().min(1).nullable().optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+});
+
+type QualityBody = z.infer<typeof qualityBody>;
+
+function normalizeQuality(
+  body: QualityBody,
+  stream: { schema: { properties?: Record<string, unknown> } },
+): { columnName: string | null; config: JsonObject } {
+  const properties = stream.schema.properties ?? {};
+  const ensureColumn = (column: string): void => {
+    if (!(column in properties)) {
+      throw new ConnectorError("config", `column "${column}" does not exist on the stream schema`);
+    }
+  };
+  const raw = body.config ?? {};
+  let columnName = body.column ?? null;
+
+  if (body.kind === "row_count") {
+    const parsed = z
+      .object({ min: z.number().nonnegative().optional(), max: z.number().nonnegative().optional() })
+      .refine((value) => value.min !== undefined || value.max !== undefined, "provide min or max")
+      .refine((value) => value.min === undefined || value.max === undefined || value.min <= value.max, "min must be <= max")
+      .parse(raw);
+    return { columnName: null, config: parsed };
+  }
+
+  if (body.kind === "freshness") {
+    if (!columnName) throw new ConnectorError("config", "freshness checks require a column");
+    ensureColumn(columnName);
+    const parsed = z.object({ max_age_seconds: z.number().positive() }).parse(raw);
+    return { columnName, config: parsed };
+  }
+
+  if (body.kind === "null_fraction") {
+    if (!columnName) throw new ConnectorError("config", "null_fraction checks require a column");
+    ensureColumn(columnName);
+    const parsed = z.object({ max_fraction: z.number().min(0).max(1).default(0) }).parse(raw);
+    return { columnName, config: parsed };
+  }
+
+  const columns = Array.isArray(raw.columns)
+    ? raw.columns.filter((value): value is string => typeof value === "string" && value.length > 0)
+    : columnName
+      ? [columnName]
+      : [];
+  if (columns.length === 0) throw new ConnectorError("config", "duplicate_count checks require at least one column");
+  for (const column of columns) ensureColumn(column);
+  const parsed = z
+    .object({ max_duplicates: z.number().int().nonnegative().default(0) })
+    .parse({ ...raw, columns });
+  return { columnName: columns[0] ?? null, config: { ...parsed, columns } };
+}
+
+function safeError(error: unknown): { status: number; body: { error: string; class?: string } } {
+  if (error instanceof ZodError) {
+    return {
+      status: 400,
+      body: { error: error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "), class: "config" },
+    };
+  }
+  if (error instanceof ConnectorError) {
+    return { status: error.errorClass === "config" || error.errorClass === "schema" ? 400 : 500, body: { error: publicError(error), class: error.errorClass } };
+  }
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  if (code === "23505") return { status: 409, body: { error: "a resource with that name already exists" } };
+  if (code === "23503") return { status: 409, body: { error: "resource is still referenced" } };
+  return { status: 500, body: { error: publicError(error) } };
+}
+
+export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
+  const app = Fastify({
+    logger: options.logger === false ? false : { level: "warn" },
+    bodyLimit: 2 * 1024 * 1024,
+    disableRequestLogging: true,
+  });
+
+  app.decorateRequest("auth", null);
+  app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
+    if (!request.url.startsWith("/api/")) return;
+    if (request.url === "/api/health") return;
+    if (!options.apiToken) {
+      // Local/dev mode: no token configured means full access. Never set this in production.
+      request.auth = { role: "admin", actor: "dev" };
+      return;
+    }
+    const header = request.headers.authorization;
+    const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+    const auth = await authenticate(options.db, options.apiToken, token);
+    if (!auth) {
+      await reply.code(401).send({ error: "invalid or missing API token" });
+      return reply;
+    }
+    request.auth = auth;
+    const required = requiredRole(request.method, request.url);
+    if (!can(auth.role, required)) {
+      await reply.code(403).send({ error: `requires ${required} role` });
+      return reply;
+    }
+  });
+
+  app.setErrorHandler(async (error, _request, reply) => {
+    const { status, body } = safeError(error);
+    await reply.code(status).send(body);
+  });
+
+  app.get("/api/health", async () => ({ status: "ok", version: "0.5.0-mvp" }));
+
+  app.get("/api/metrics", async (_request, reply) => {
+    const [jobRows, attemptRow, scheduleRow, connectionRows, cdcRows] = await Promise.all([
+      options.db.query<{ status: string; n: number }>("select status, count(*)::int as n from jobs group by status"),
+      options.db.query<{ records: string; bytes: string; seconds: string }>(
+        `select coalesce(sum(records), 0)::text as records,
+                coalesce(sum(bytes), 0)::text as bytes,
+                coalesce(sum(extract(epoch from (finished_at - started_at))), 0)::text as seconds
+         from attempts where finished_at is not null`,
+      ),
+      options.db.query<{ scheduled: number; missed: number }>(
+        `select (select count(*)::int from jobs where trigger = 'schedule') as scheduled,
+                (select count(*)::int from audit_log where action = 'schedule.missed') as missed`,
+      ),
+      options.db.query<{ status: string; n: number }>(
+        "select status, count(*)::int as n from connections group by status",
+      ),
+      options.db.query<{ namespace: string; stream: string; lag_seconds: number | null }>(
+        `select s.namespace, s.stream, s.lag_seconds
+         from cdc_status s join connections c on c.id = s.connection_id
+         where c.workspace_id = $1`,
+        [options.workspaceId],
+      ),
+    ]);
+
+    let pending = 0;
+    let active = 0;
+    for (const row of jobRows.rows) {
+      metrics.gauge("gasbyte_jobs", "Jobs by current status").set({ status: row.status }, row.n);
+      if (row.status === "pending") pending = row.n;
+      if (row.status === "claimed" || row.status === "running") active += row.n;
+    }
+    metrics.gauge("gasbyte_queue_depth", "Pending jobs").set({}, pending);
+    metrics.gauge("gasbyte_active_jobs", "Claimed or running jobs").set({}, active);
+    metrics
+      .gauge("gasbyte_records_total", "Records written across attempts")
+      .set({}, Number(attemptRow.rows[0]?.records ?? 0));
+    metrics
+      .gauge("gasbyte_bytes_total", "Bytes written across attempts")
+      .set({}, Number(attemptRow.rows[0]?.bytes ?? 0));
+    metrics
+      .gauge("gasbyte_job_duration_seconds_total", "Attempt duration sum in seconds")
+      .set({}, Number(attemptRow.rows[0]?.seconds ?? 0));
+    metrics
+      .gauge("gasbyte_scheduled_jobs_total", "Jobs enqueued by the scheduler")
+      .set({}, scheduleRow.rows[0]?.scheduled ?? 0);
+    metrics
+      .gauge("gasbyte_missed_schedules_total", "Scheduled runs skipped as stale")
+      .set({}, scheduleRow.rows[0]?.missed ?? 0);
+    for (const row of connectionRows.rows) {
+      metrics.gauge("gasbyte_connections", "Connections by status").set({ status: row.status }, row.n);
+    }
+    for (const row of cdcRows.rows) {
+      metrics
+        .gauge("gasbyte_cdc_lag_seconds", "Seconds between commit and sync for CDC streams")
+        .set({ stream: `${row.namespace}.${row.stream}` }, Number(row.lag_seconds ?? 0));
+    }
+    reply.header("content-type", "text/plain; version=0.0.4; charset=utf-8");
+    return reply.send(metrics.render());
+  });
+
+  app.get("/api/connectors", async () => ({
+    connectors: await listAllConnectorSpecs(options.db),
+  }));
+
+  app.get("/api/connectors/:name", async (request) => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    const spec = await findConnectorSpec(options.db, name);
+    if (!spec) throw new ConnectorError("config", `connector "${name}" not found`);
+    const definition = await getConnectorDef(options.db, name);
+    return {
+      spec,
+      manifest: definition?.builtin ? null : (definition?.manifest ?? null),
+      builtin: definition?.builtin ?? true,
+    };
+  });
+
+  app.post("/api/connectors", async (request, reply) => {
+    const body = z
+      .object({
+        manifest: z.union([z.string(), z.record(z.string(), z.unknown())]),
+        force: z.boolean().default(false),
+      })
+      .parse(request.body);
+    let manifest: unknown = body.manifest;
+    if (typeof manifest === "string") {
+      try {
+        manifest = Bun.YAML.parse(manifest);
+      } catch (error) {
+        throw new ConnectorError(
+          "config",
+          `invalid YAML manifest: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    const result = await upsertCustomConnector(options.db, { manifest, force: body.force });
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: result.created ? "connector.create" : "connector.update",
+      objectType: "connector",
+      objectId: result.spec.name,
+      detail: { version: result.spec.version, breaking: result.breaking },
+    });
+    await reply.code(result.created ? 201 : 200).send({
+      connector: result.spec,
+      breaking: result.breaking,
+    });
+  });
+
+  app.delete("/api/connectors/:name", async (request, reply) => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    const definition = await getConnectorDef(options.db, name);
+    if (!definition) {
+      await reply.code(404).send({ error: "connector not found" });
+      return;
+    }
+    if (definition.builtin) throw new ConnectorError("config", "built-in connectors cannot be deleted");
+    await deleteCustomConnector(options.db, name);
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "connector.delete",
+      objectType: "connector",
+      objectId: name,
+    });
+    await reply.code(204).send();
+  });
+
+  app.post("/api/connectors/:name/test", async (request) => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    const body = z.object({ config: z.record(z.string(), z.unknown()) }).parse(request.body ?? {});
+    const connector = await resolveSourceConnector(options.db, name);
+    const result = await certifySource(connector, body.config as JsonObject);
+    return { name, ...result };
+  });
+
+  app.get("/api/openapi.json", async () => openApiDocument);
+
+  app.get("/api/sources", async () => ({ sources: await listSources(options.db, options.workspaceId) }));
+  app.post("/api/sources", async (request, reply) => {
+    const body = sourceBody.parse(request.body);
+    const row = await createSource(options.db, options.workspaceId, {
+      connector: body.connector,
+      name: body.name,
+      config: body.config as JsonObject,
+    });
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "source.create",
+      objectType: "source",
+      objectId: row.id,
+      detail: { name: row.name, connector: row.connector },
+    });
+    await reply.code(201).send({ source: row });
+  });
+  app.get("/api/sources/:id", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const row = await getSource(options.db, options.workspaceId, id);
+    if (!row) throw new ConnectorError("config", "source not found");
+    return { source: row };
+  });
+  app.delete("/api/sources/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const deleted = await deleteSource(options.db, options.workspaceId, id);
+    await reply.code(deleted ? 204 : 404).send();
+  });
+  app.post("/api/sources/:id/discover", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    return discoverSource(options, options.workspaceId, id);
+  });
+
+  app.get("/api/destinations", async () => ({
+    destinations: await listDestinations(options.db, options.workspaceId),
+  }));
+  app.post("/api/destinations", async (request, reply) => {
+    const body = destinationBody.parse(request.body);
+    const row = await createDestination(options.db, options.workspaceId, {
+      connector: body.connector,
+      name: body.name,
+      config: body.config as JsonObject,
+    });
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "destination.create",
+      objectType: "destination",
+      objectId: row.id,
+      detail: { name: row.name, connector: row.connector },
+    });
+    await reply.code(201).send({ destination: row });
+  });
+  app.get("/api/destinations/:id", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const row = await getDestination(options.db, options.workspaceId, id);
+    if (!row) throw new ConnectorError("config", "destination not found");
+    return { destination: row };
+  });
+  app.delete("/api/destinations/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const deleted = await deleteDestination(options.db, options.workspaceId, id);
+    await reply.code(deleted ? 204 : 404).send();
+  });
+
+  app.get("/api/connections", async () => ({ connections: await listConnections(options.db, options.workspaceId) }));
+  app.post("/api/connections", async (request, reply) => {
+    const body = connectionBody.parse(request.body);
+    const bundle = await createConnectionFromSelection(options, options.workspaceId, body);
+    await reply.code(201).send({ connection: bundle.connection, streams: bundle.streams });
+  });
+  app.get("/api/connections/:id", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    return bundle;
+  });
+  app.delete("/api/connections/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const connection = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!connection) throw new ConnectorError("config", "connection not found");
+    await deleteConnection(options.db, options.workspaceId, connection.connection.id);
+    await reply.code(204).send();
+  });
+  app.post("/api/connections/:id/check", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    return checkConnection(options, options.workspaceId, id);
+  });
+  app.post("/api/connections/:id/discover", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    return refreshCatalog(options, options.workspaceId, id);
+  });
+  app.post("/api/connections/:id/sync", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    if (bundle.connection.status !== "active") throw new ConnectorError("config", "connection is paused");
+    const { job, existing } = await enqueueJob(
+      options.db,
+      options.workspaceId,
+      bundle.connection.id,
+      "manual",
+    );
+    await reply.code(existing ? 200 : 202).send({ job, existing });
+  });
+
+  app.patch("/api/connections/:id", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = z
+      .object({
+        name: z.string().min(1).max(120).optional(),
+        status: z.enum(["active", "paused"]).optional(),
+        schemaPolicy: z.enum(["propagate_fields", "propagate_all", "manual", "pause"]).optional(),
+        schedule: z.unknown().optional(),
+        autoBackfill: z.boolean().optional(),
+      })
+      .parse(request.body ?? {});
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const schedule = body.schedule === undefined ? undefined : parseSchedule(body.schedule);
+    const updated = await updateConnectionSettings(options.db, bundle.connection.id, {
+      ...(body.name ? { name: body.name } : {}),
+      ...(body.status ? { status: body.status } : {}),
+      ...(body.schemaPolicy ? { schemaPolicy: body.schemaPolicy } : {}),
+      ...(schedule ? { schedule } : {}),
+      ...(body.autoBackfill !== undefined ? { autoBackfill: body.autoBackfill } : {}),
+    });
+    if (!updated) throw new ConnectorError("config", "connection not found");
+
+    if (schedule) {
+      await setNextRunAt(options.db, updated.id, updated.status === "active" ? nextRunAt(schedule) : null);
+    } else if (body.status === "paused") {
+      await setNextRunAt(options.db, updated.id, null);
+    } else if (body.status === "active") {
+      await setNextRunAt(options.db, updated.id, nextRunAt(updated.schedule));
+    }
+
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "connection.update",
+      objectType: "connection",
+      objectId: updated.id,
+      detail: { fields: Object.keys(body) },
+    });
+    const fresh = await getConnectionBundle(options.db, options.workspaceId, updated.id);
+    return { connection: fresh?.connection ?? updated };
+  });
+
+  app.patch("/api/connections/:id/streams/:namespace/:stream", async (request) => {
+    const params = z
+      .object({ id: z.string(), namespace: z.string(), stream: z.string() })
+      .parse(request.params);
+    const body = z
+      .object({
+        selected: z.boolean().optional(),
+        read: z.enum(["full_refresh", "incremental", "cdc"]).optional(),
+        write: z.enum(["append", "overwrite", "append_deduped", "overwrite_deduped"]).optional(),
+        cursor: z.string().nullable().optional(),
+        primaryKeys: z.array(z.string()).optional(),
+        selectedFields: z.array(z.string()).nullable().optional(),
+        hashedFields: z.array(z.string()).optional(),
+        deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
+      })
+      .parse(request.body ?? {});
+
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, params.id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const row = bundle.streams.find(
+      (candidate) => candidate.namespace === params.namespace && candidate.stream === params.stream,
+    );
+    if (!row) throw new ConnectorError("config", "stream not found on connection");
+
+    const merged = {
+      name: row.stream,
+      namespace: row.namespace,
+      jsonSchema: row.schema,
+      primaryKey: body.primaryKeys ? [body.primaryKeys] : row.primary_keys.length > 0 ? [row.primary_keys] : [],
+      cursor: body.cursor !== undefined ? body.cursor : row.cursor_field,
+      selectedFields: body.selectedFields !== undefined ? body.selectedFields : row.selected_fields,
+      hashedFields: body.hashedFields ?? row.hashed_fields,
+      deleteMode: body.deleteMode ?? row.delete_mode,
+      isResumable: row.is_resumable,
+      syncMode: { read: body.read ?? row.read_mode, write: body.write ?? row.write_mode },
+    };
+    validateConfiguredStream(merged);
+    const selectedCount = bundle.streams.filter((candidate) =>
+      candidate.namespace === row.namespace && candidate.stream === row.stream
+        ? (body.selected ?? row.selected)
+        : candidate.selected,
+    ).length;
+    if (merged.syncMode.read === "cdc" && selectedCount > 1) {
+      throw new ConnectorError("config", "CDC connections support one selected stream per connection");
+    }
+
+    const discovered = bundle.connection.discovered_catalog?.streams.find(
+      (candidate) => candidate.namespace === row.namespace && candidate.name === row.stream,
+    );
+    if (discovered && !discovered.supportedReadModes.includes(merged.syncMode.read)) {
+      throw new ConnectorError("config", `source does not support ${merged.syncMode.read} for this stream`);
+    }
+    const destinationModes = getDestinationConnector(bundle.destination.connector).spec.capabilities.writeModes ?? [];
+    if (!destinationModes.includes(merged.syncMode.write)) {
+      throw new ConnectorError("config", `destination does not support ${merged.syncMode.write}`);
+    }
+
+    const updated = await updateStreamConfigRow(options.db, bundle.connection.id, row.namespace, row.stream, {
+      ...(body.selected === undefined ? {} : { selected: body.selected }),
+      readMode: merged.syncMode.read,
+      writeMode: merged.syncMode.write,
+      cursorField: merged.cursor,
+      primaryKeys: merged.primaryKey[0] ?? [],
+      selectedFields: merged.selectedFields,
+      hashedFields: merged.hashedFields,
+      deleteMode: merged.deleteMode,
+    });
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "connection.stream.update",
+      objectType: "connection",
+      objectId: bundle.connection.id,
+      detail: { stream: `${row.namespace}.${row.stream}`, fields: Object.keys(body) },
+    });
+    return { stream: updated };
+  });
+
+  app.post("/api/connections/:id/schema/apply", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = z.object({ includeNewStreams: z.boolean().default(false) }).parse(request.body ?? {});
+    return applyPendingSchema(options, options.workspaceId, id, body.includeNewStreams);
+  });
+
+  app.post("/api/connections/:id/streams/:namespace/:stream/refresh", async (request) => {
+    const params = z
+      .object({ id: z.string(), namespace: z.string(), stream: z.string() })
+      .parse(request.params);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, params.id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const row = bundle.streams.find(
+      (candidate) => candidate.namespace === params.namespace && candidate.stream === params.stream,
+    );
+    if (!row) throw new ConnectorError("config", "stream not found on connection");
+    const active = await options.db.query(
+      "select 1 from jobs where connection_id = $1 and status in ('pending', 'running') limit 1",
+      [bundle.connection.id],
+    );
+    if (active.rows.length > 0) {
+      throw new ConnectorError("config", "connection has an active job; retry refresh after it finishes");
+    }
+    const destination = getDestinationConnector(bundle.destination.connector);
+    if (!destination.clearStream) throw new ConnectorError("config", "destination cannot clear streams");
+    const resolved = await resolveConnectionConfigs({ db: options.db, secretBox: options.secretBox }, bundle);
+    await destination.clearStream(resolved.destinationConfig, streamFromRow(row), {
+      signal: new AbortController().signal,
+      logger: () => {},
+      batchSize: 1000,
+    });
+    await deleteState(options.db, bundle.connection.id, row.namespace, row.stream);
+    const { job } = await enqueueJob(options.db, options.workspaceId, bundle.connection.id, "manual");
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "connection.stream.refresh",
+      objectType: "connection",
+      objectId: bundle.connection.id,
+      detail: { stream: `${row.namespace}.${row.stream}` },
+    });
+    return { job, cleared: true };
+  });
+
+  app.get("/api/connections/:id/quality", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    return { checks: await listQualityChecks(options.db, options.workspaceId, bundle.connection.id) };
+  });
+
+  app.post("/api/connections/:id/quality", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = qualityBody.parse(request.body);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const stream = bundle.streams.find(
+      (row) => row.stream === body.stream && (body.namespace === undefined || row.namespace === body.namespace),
+    );
+    if (!stream) throw new ConnectorError("config", "stream not found on connection");
+    const normalized = normalizeQuality(body, stream);
+    const check = await createQualityCheck(options.db, options.workspaceId, bundle.connection.id, {
+      namespace: stream.namespace,
+      stream: stream.stream,
+      name: body.name,
+      kind: body.kind,
+      columnName: normalized.columnName,
+      config: normalized.config,
+    });
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "quality.create",
+      objectType: "quality_check",
+      objectId: check.id,
+      detail: { connection: bundle.connection.id, stream: stream.stream, kind: body.kind },
+    });
+    await reply.code(201).send({ check });
+  });
+
+  app.patch("/api/quality/:id", async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = z
+      .object({
+        name: z.string().min(1).max(120).optional(),
+        kind: qualityKindSchema.optional(),
+        column: z.string().min(1).nullable().optional(),
+        config: z.record(z.string(), z.unknown()).optional(),
+        enabled: z.boolean().optional(),
+      })
+      .parse(request.body ?? {});
+    const existing = await getQualityCheck(options.db, options.workspaceId, id);
+    if (!existing) throw new ConnectorError("config", "quality check not found");
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, existing.connection_id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const stream = bundle.streams.find(
+      (row) => row.namespace === existing.namespace && row.stream === existing.stream,
+    );
+    if (!stream) throw new ConnectorError("config", "stream not found on connection");
+    const merged: QualityBody = {
+      name: body.name ?? existing.name,
+      namespace: existing.namespace,
+      stream: existing.stream,
+      kind: body.kind ?? existing.kind,
+      column: body.column !== undefined ? body.column : existing.column_name,
+      config: body.config ?? existing.config,
+    };
+    const normalized = normalizeQuality(merged, stream);
+    const check = await updateQualityCheck(options.db, options.workspaceId, id, {
+      ...(body.name === undefined ? {} : { name: body.name }),
+      ...(body.kind === undefined ? {} : { kind: body.kind }),
+      ...(body.column === undefined ? {} : { columnName: body.column }),
+      ...(body.config === undefined ? {} : { config: normalized.config }),
+      ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+      ...(body.kind !== undefined || body.column !== undefined || body.config !== undefined
+        ? { columnName: normalized.columnName, config: normalized.config }
+        : {}),
+    });
+    if (!check) throw new ConnectorError("config", "quality check not found");
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "quality.update",
+      objectType: "quality_check",
+      objectId: check.id,
+      detail: { fields: Object.keys(body) },
+    });
+    return { check };
+  });
+
+  app.delete("/api/quality/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const deleted = await deleteQualityCheck(options.db, options.workspaceId, id);
+    await reply.code(deleted ? 204 : 404).send();
+  });
+
+  app.get("/api/quality/results", async (request) => {
+    const query = z
+      .object({
+        connection_id: z.string().uuid().optional(),
+        check_id: z.string().uuid().optional(),
+        limit: z.coerce.number().int().min(1).max(500).optional(),
+      })
+      .parse(request.query);
+    return {
+      results: await listQualityResults(options.db, options.workspaceId, {
+        connectionId: query.connection_id,
+        checkId: query.check_id,
+        limit: query.limit,
+      }),
+    };
+  });
+
+  app.post("/api/connections/:id/quality/run", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const resolved = await resolveConnectionConfigs({ db: options.db, secretBox: options.secretBox }, bundle);
+    const summary = await runQualityChecks(
+      { db: options.db },
+      {
+        workspaceId: options.workspaceId,
+        connectionId: bundle.connection.id,
+        jobId: null,
+        destinationConfig: resolved.destinationConfig,
+        streams: bundle.streams.map((row) => ({ namespace: row.namespace, stream: row.stream })),
+      },
+    );
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "quality.run",
+      objectType: "connection",
+      objectId: bundle.connection.id,
+      detail: { checks: summary.checks, failed: summary.failed, errors: summary.errors },
+    });
+    return summary;
+  });
+
+  app.get("/api/connections/:id/transforms", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const [models, runs] = await Promise.all([
+      listTransformModels(options.db, options.workspaceId, bundle.connection.id),
+      listTransformRuns(options.db, options.workspaceId, bundle.connection.id),
+    ]);
+    return { models, runs };
+  });
+
+  app.post("/api/connections/:id/transforms", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = z
+      .object({
+        name: z.string().regex(/^[A-Za-z0-9_.-]+$/, "use letters, numbers, underscore, dot or dash"),
+        sql: z.string().min(1).max(200_000),
+        dependsOn: z.array(z.string().min(1)).default([]),
+        enabled: z.boolean().default(true),
+      })
+      .refine((value) => new Set(value.dependsOn).size === value.dependsOn.length, "dependsOn contains duplicates")
+      .refine((value) => !value.dependsOn.includes(value.name), "a transform cannot depend on itself")
+      .parse(request.body);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const model = await createTransformModel(options.db, options.workspaceId, bundle.connection.id, body);
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "transform.create",
+      objectType: "transform",
+      objectId: model.id,
+      detail: { connection: bundle.connection.id, name: model.name },
+    });
+    await reply.code(201).send({ model });
+  });
+
+  app.patch("/api/transforms/:id", async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = z
+      .object({
+        name: z.string().regex(/^[A-Za-z0-9_.-]+$/).optional(),
+        sql: z.string().min(1).max(200_000).optional(),
+        dependsOn: z.array(z.string().min(1)).optional(),
+        enabled: z.boolean().optional(),
+      })
+      .refine((value) => value.dependsOn === undefined || new Set(value.dependsOn).size === value.dependsOn.length, "dependsOn contains duplicates")
+      .parse(request.body ?? {});
+    const existing = await getTransformModel(options.db, options.workspaceId, id);
+    if (!existing) throw new ConnectorError("config", "transform not found");
+    if (body.name !== undefined && body.name !== existing.name) {
+      const models = await listTransformModels(options.db, options.workspaceId, existing.connection_id);
+      if (models.some((model) => model.depends_on.includes(existing.name))) {
+        throw new ConnectorError("config", "rename a transform only after updating its dependents");
+      }
+    }
+    if (body.dependsOn?.includes(body.name ?? existing.name)) {
+      throw new ConnectorError("config", "a transform cannot depend on itself");
+    }
+    const model = await updateTransformModel(options.db, options.workspaceId, id, {
+      ...(body.name === undefined ? {} : { name: body.name }),
+      ...(body.sql === undefined ? {} : { sql: body.sql }),
+      ...(body.dependsOn === undefined ? {} : { dependsOn: body.dependsOn }),
+      ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+    });
+    if (!model) throw new ConnectorError("config", "transform not found");
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "transform.update",
+      objectType: "transform",
+      objectId: model.id,
+      detail: { fields: Object.keys(body) },
+    });
+    return { model };
+  });
+
+  app.delete("/api/transforms/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const deleted = await deleteTransformModel(options.db, options.workspaceId, id);
+    await reply.code(deleted ? 204 : 404).send();
+  });
+
+  app.post("/api/connections/:id/transforms/run", async (request) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const resolved = await resolveConnectionConfigs({ db: options.db, secretBox: options.secretBox }, bundle);
+    const summary = await runTransforms(
+      { db: options.db },
+      {
+        workspaceId: options.workspaceId,
+        connectionId: bundle.connection.id,
+        jobId: null,
+        destinationConfig: resolved.destinationConfig,
+      },
+    );
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "transform.run",
+      objectType: "connection",
+      objectId: bundle.connection.id,
+      detail: { models: summary.models, failed: summary.failed, skipped: summary.skipped },
+    });
+    return summary;
+  });
+
+  app.get("/api/lineage", async () => buildLineageGraph(options.db, options.workspaceId));
+
+  app.get("/api/jobs", async (request) => {
+    const query = z
+      .object({ connection_id: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).optional() })
+      .parse(request.query);
+    return { jobs: await listJobRows(options.db, options.workspaceId, query) };
+  });
+  app.get("/api/jobs/:id", async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const job = await getJob(options.db, options.workspaceId, id);
+    if (!job) throw new ConnectorError("config", "job not found");
+    return { job };
+  });
+  app.post("/api/jobs/:id/cancel", async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const cancelled = await requestCancel(options.db, options.workspaceId, id);
+    return { cancelled };
+  });
+  app.get("/api/jobs/:id/logs", async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const query = z
+      .object({ after: z.coerce.number().int().min(0).optional(), limit: z.coerce.number().int().min(1).max(2000).optional() })
+      .parse(request.query);
+    const logs = await listLogs(options.db, id, { afterId: query.after, limit: query.limit });
+    return { logs };
+  });
+
+  app.get("/api/jobs/:id/logs/download", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const job = await getJob(options.db, options.workspaceId, id);
+    if (!job) throw new ConnectorError("config", "job not found");
+    const lines: string[] = [];
+    let after = 0;
+    for (;;) {
+      const logs = await listLogs(options.db, id, { afterId: after, limit: 2000 });
+      for (const log of logs) {
+        after = Number(log.id);
+        lines.push(`${log.ts.toISOString()} ${log.level} ${log.message}`);
+      }
+      if (logs.length < 2000) break;
+    }
+    reply.header("content-type", "text/plain; charset=utf-8");
+    reply.header("content-disposition", `attachment; filename="job-${id}.log"`);
+    return lines.join("\n");
+  });
+
+  // Server-sent events: poll the log table, finish when the job is terminal and drained.
+  app.get("/api/jobs/:id/events", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const job = await getJob(options.db, options.workspaceId, id);
+    if (!job) throw new ConnectorError("config", "job not found");
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    let after = 0;
+    let closed = false;
+    request.raw.on("close", () => {
+      closed = true;
+    });
+    const writeLogs = (logs: JobLogRow[]): void => {
+      for (const log of logs) {
+        after = Number(log.id);
+        reply.raw.write(`data: ${JSON.stringify({ type: "log", ...log })}\n\n`);
+      }
+    };
+    while (!closed) {
+      const logs = await listLogs(options.db, id, { afterId: after, limit: 500 });
+      writeLogs(logs);
+      const current = await getJob(options.db, options.workspaceId, id);
+      if (current && ["succeeded", "failed", "cancelled"].includes(current.status) && logs.length === 0) {
+        reply.raw.write(`data: ${JSON.stringify({ type: "end", status: current.status })}\n\n`);
+        break;
+      }
+      reply.raw.write(`: ping\n\n`);
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 500);
+      await promise;
+    }
+    reply.raw.end();
+    return reply;
+  });
+
+  app.get("/api/secrets", async () => ({ secrets: await listSecretNames(options.db, options.workspaceId) }));
+  app.post("/api/secrets", async (request, reply) => {
+    const body = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]+$/), value: z.string().min(1) }).parse(request.body);
+    await putSecret(options.db, options.workspaceId, body.name, options.secretBox.encrypt(body.value));
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "secret.put",
+      objectType: "secret",
+      objectId: body.name,
+    });
+    await reply.code(201).send({ name: body.name });
+  });
+  app.delete("/api/secrets/:name", async (request, reply) => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    const deleted = await deleteSecret(options.db, options.workspaceId, name);
+    await reply.code(deleted ? 204 : 404).send();
+  });
+
+  app.get("/api/tokens", async () => ({
+    tokens: (await listApiTokens(options.db, options.workspaceId)).map((token) => ({
+      id: token.id,
+      name: token.name,
+      role: token.role,
+      created_at: token.created_at,
+      last_used_at: token.last_used_at,
+    })),
+  }));
+  app.post("/api/tokens", async (request, reply) => {
+    const body = z
+      .object({ name: z.string().min(1).max(120), role: z.enum(["admin", "editor", "viewer"]) })
+      .parse(request.body);
+    const token = `mr_${randomBytes(24).toString("base64url")}`;
+    const row = await createApiToken(options.db, options.workspaceId, {
+      name: body.name,
+      role: body.role,
+      tokenHash: hashToken(token),
+    });
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "token.create",
+      objectType: "token",
+      objectId: row.id,
+      detail: { name: row.name, role: row.role },
+    });
+    await reply.code(201).send({
+      token,
+      token_info: { id: row.id, name: row.name, role: row.role, created_at: row.created_at },
+    });
+  });
+  app.delete("/api/tokens/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const deleted = await deleteApiToken(options.db, options.workspaceId, id);
+    await reply.code(deleted ? 204 : 404).send();
+  });
+
+  app.get("/api/alerts", async () => ({ channels: await listAlertChannels(options.db, options.workspaceId) }));
+  app.post("/api/alerts", async (request, reply) => {
+    const body = z
+      .object({
+        name: z.string().min(1).max(120),
+        url: z.string().url(),
+        events: z
+          .array(z.enum([
+            "job_failed",
+            "schema_change",
+            "connection_paused",
+            "sync_succeeded",
+            "quality_failed",
+            "transform_failed",
+            "*",
+          ]))
+          .default(["job_failed", "schema_change"]),
+        enabled: z.boolean().default(true),
+      })
+      .parse(request.body);
+    if (!/^https?:\/\//.test(body.url)) throw new ConnectorError("config", "alert url must be http(s)");
+    const row = await createAlertChannel(options.db, options.workspaceId, body);
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "alert.create",
+      objectType: "alert",
+      objectId: row.id,
+      detail: { name: row.name },
+    });
+    await reply.code(201).send({ channel: row });
+  });
+  app.delete("/api/alerts/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const deleted = await deleteAlertChannel(options.db, options.workspaceId, id);
+    await reply.code(deleted ? 204 : 404).send();
+  });
+
+  app.get("/api/audit", async (request) => {
+    const query = z.object({ limit: z.coerce.number().int().min(1).max(500).optional() }).parse(request.query);
+    return { audit: await listAudit(options.db, options.workspaceId, query.limit) };
+  });
+
+  app.get("/api/usage", async (request) => {
+    const query = z
+      .object({ days: z.coerce.number().int().min(1).max(365).default(30) })
+      .parse(request.query);
+    const rows = await options.db.query<{
+      id: string;
+      name: string;
+      jobs: number;
+      succeeded: number;
+      failed: number;
+      active: number;
+      records: string;
+      bytes: string;
+      runtime_seconds: number;
+    }>(
+      `with recent_jobs as (
+         select * from jobs
+         where workspace_id = $1 and created_at >= now() - ($2::int * interval '1 day')
+       ), job_counts as (
+         select connection_id, count(*)::int as jobs,
+                count(*) filter (where status = 'succeeded')::int as succeeded,
+                count(*) filter (where status = 'failed')::int as failed,
+                count(*) filter (where status in ('pending', 'claimed', 'running'))::int as active
+         from recent_jobs group by connection_id
+       ), attempt_usage as (
+         select j.connection_id,
+                coalesce(sum(a.records), 0)::text as records,
+                coalesce(sum(a.bytes), 0)::text as bytes,
+                coalesce(sum(extract(epoch from (coalesce(a.finished_at, now()) - a.started_at))), 0)::float8 as runtime_seconds
+         from recent_jobs j join attempts a on a.job_id = j.id
+         group by j.connection_id
+       )
+       select c.id, c.name,
+              coalesce(j.jobs, 0) as jobs, coalesce(j.succeeded, 0) as succeeded,
+              coalesce(j.failed, 0) as failed, coalesce(j.active, 0) as active,
+              coalesce(a.records, '0') as records, coalesce(a.bytes, '0') as bytes,
+              coalesce(a.runtime_seconds, 0) as runtime_seconds
+       from connections c
+       left join job_counts j on j.connection_id = c.id
+       left join attempt_usage a on a.connection_id = c.id
+       where c.workspace_id = $1
+       order by coalesce(a.bytes, '0')::numeric desc, c.name`,
+      [options.workspaceId, query.days],
+    );
+    const rate = Number(process.env.GASBYTE_COST_PER_GB ?? 0);
+    const connections = rows.rows.map((row) => {
+      const bytes = Number(row.bytes);
+      return {
+        ...row,
+        records: Number(row.records),
+        bytes,
+        estimated_cost: rate > 0 ? (bytes / 1_000_000_000) * rate : null,
+      };
+    });
+    const totals = connections.reduce(
+      (sum, row) => ({
+        jobs: sum.jobs + row.jobs,
+        records: sum.records + row.records,
+        bytes: sum.bytes + row.bytes,
+        runtime_seconds: sum.runtime_seconds + row.runtime_seconds,
+        estimated_cost: sum.estimated_cost + (row.estimated_cost ?? 0),
+      }),
+      { jobs: 0, records: 0, bytes: 0, runtime_seconds: 0, estimated_cost: 0 },
+    );
+    return { window_days: query.days, rate_per_gb: rate > 0 ? rate : null, connections, totals };
+  });
+
+  const webRoot = options.webRoot ?? join(process.cwd(), "web/dist");
+  if (existsSync(webRoot)) {
+    await app.register(fastifyStatic, { root: webRoot, prefix: "/" });
+    app.setNotFoundHandler(async (request, reply) => {
+      if (request.url.startsWith("/api/")) {
+        await reply.code(404).send({ error: "not found" });
+        return;
+      }
+      await reply.sendFile("index.html");
+    });
+  }
+
+  return app;
+}
+

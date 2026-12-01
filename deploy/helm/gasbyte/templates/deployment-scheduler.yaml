@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gasbyte.fullname" . }}-scheduler
+  labels:
+    {{- include "gasbyte.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  replicas: {{ .Values.scheduler.replicas }}
+  selector:
+    matchLabels:
+      {{- include "gasbyte.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: scheduler
+  template:
+    metadata:
+      labels:
+        {{- include "gasbyte.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: scheduler
+    spec:
+      containers:
+        - name: scheduler
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["bun", "run", "src/scheduler/main.ts"]
+          envFrom:
+            - secretRef:
+                name: {{ include "gasbyte.fullname" . }}
+          env:
+            - name: GASBYTE_DATA_DIR
+              value: /app/data
+            - name: GASBYTE_SCHEDULER_INTERVAL_MS
+              value: {{ .Values.scheduler.intervalMs | quote }}
+            - name: GASBYTE_SCHEDULE_GRACE_SECONDS
+              value: {{ .Values.scheduler.graceSeconds | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

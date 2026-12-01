@@ -1,0 +1,158 @@
+# Gasbyte — Project Plan and Roadmap
+
+**Current version:** 0.6.0-mvp  
+**Current status:** Phase 6 add-on slice implemented  
+**Requirements:** [`PRD.md`](PRD.md)
+
+## 1. Delivery model
+
+Gasbyte is delivered in phase-scoped slices. Each slice must be independently verifiable and must
+preserve the previous slice's compatibility. A release is not considered complete because code
+exists; it is complete when its acceptance checks run and deferred scope is explicit.
+
+The core invariants across all phases:
+
+- destination commit precedes checkpoint persistence;
+- state is per connection and stream;
+- one active job per connection;
+- additive schema changes are preferred;
+- operational history is separate from resumable state;
+- third-party provider names do not enter tracked product documentation.
+
+## 2. Milestones
+
+| Phase | Milestone | Status | Outcome |
+|---|---|---|---|
+| P0 | Foundation | Delivered | Versioned connector protocol, runtime skeleton, migration and test harness |
+| P1 | Minimum viable product | Delivered | Relational and HTTP sources, relational destination, checkpointing, minimal UI/API/CLI |
+| P2 | Operational product | Delivered | Scheduler, retries, RBAC, schema policy, alerts, secrets, backup/restore, cluster package |
+| P3 | Connector ecosystem | Delivered | Declarative connector path, custom connector lifecycle, compatibility adapter, certification |
+| P4 | Scale and reliability | Partial | Parallel streams, resumable full refresh, state offload, queue fairness, metrics, benchmark |
+| P5 | Change data capture and schema evolution | Partial | Native relational CDC, snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
+| P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting |
+
+## 3. Current release — 0.6.0-mvp
+
+### Delivered
+
+- Durable queue, leases, retries, cancellation, timeouts, and job history.
+- Manual, interval, and calendar schedules with leader election.
+- Schema discovery, manual approval, additive propagation, and pause policies.
+- Relational source and destination connectors; HTTP source; declarative connectors; compatibility
+  adapter for an external record/state protocol.
+- Full-refresh and incremental reads; append, overwrite, and deduplicated writes.
+- Resumable full refresh for declarative sources; large-state offload.
+- CDC with snapshot handoff, commit-ordered log position advancement, delete policies, additive
+  schema evolution, and lag reporting.
+- PII field hashing.
+- Data quality checks with thresholds, samples, alerts, and last-good timestamps.
+- Dependency-ordered SQL transform models with failure isolation.
+- Derived lineage graph and optional lineage-event emission.
+- Per-connection usage and optional flat-rate cost reporting.
+- REST API, web UI, CLI, audit, encrypted secrets, backup/restore, metrics, and deployment packages.
+
+### Verification gates
+
+| Gate | Result |
+|---|---|
+| Type check | clean |
+| Automated suite | 69 passing tests across 12 files |
+| End-to-end smoke | pass |
+| Production UI build | pass |
+| Deployment manifest parse | pass |
+| Documentation links | pass |
+
+The current validation environment has no browser, container daemon, cluster, external identity
+provider, or streaming service. Those surfaces are represented by builds, parsed manifests, and unit
+or integration tests where possible; they are not claimed as visually or operationally verified.
+
+## 4. Remaining work
+
+### 4.1 Change data capture breadth
+
+| Work | Priority | Dependency | Acceptance |
+|---|---|---|---|
+| Additional relational CDC engines | High | Engine-specific reader or runtime | Snapshot plus streaming changes, deletes, and schema changes for each engine |
+| Additional document-store CDC engine | Medium | Engine-specific reader | Snapshot and change stream with resume |
+| Replay from a chosen position or timestamp | Medium | Historical diff surface | Replay reproduces deduplicated state; dry-run diff available |
+| Multiple CDC streams per connection | Medium | Multi-consumer log design | Independent stream checkpoints without competing consumers |
+| Log-retention preflight | High | Engine metadata query | Missing retention/slot/privilege fails before sync with remediation |
+| Type-mapping matrix | Medium | Per-engine metadata | Table-driven widening/narrowing tests pass |
+| Automatic drop/rename evolution | Low | Safe DDL policy | Explicit approval path; no silent destructive DDL |
+
+### 4.2 Scale and reliability
+
+| Work | Priority | Dependency | Acceptance |
+|---|---|---|---|
+| Binary columnar transport | Medium | Process/container connector transport | Throughput improvement with backpressure |
+| Bounded state/log compaction | Medium | Storage policy | Retention and restore remain correct |
+| Cluster-native runner | Medium | Cluster environment | Pod lifecycle and failure recovery verified |
+| Multi-workspace isolation | High | Workspace-scoped API and quotas | Cross-workspace access fails closed |
+| Billing-grade metering | Low | Usage reconciliation | Meter reconciles with destination counts |
+| High-availability drain/failover | Medium | Multi-replica test environment | Kill any control-plane replica mid-run; one completion |
+| Throughput target | Medium | Batch/COPY optimization | Measured target in a controlled benchmark |
+| Container-isolated connectors | Medium | Sandbox runtime | Rootless isolation and egress policy verified |
+
+### 4.3 Add-on modules
+
+| Work | Priority | Dependency | Acceptance |
+|---|---|---|---|
+| External transform runner | Medium | Isolated runtime | Project build runs after sync; failures reported separately |
+| Independent transform scheduling | Medium | Transform scheduler | Models run without a preceding sync |
+| Data contracts | Low | Schema registry or local contract store | Violation blocks promotion |
+| Agent integration protocol | Medium | API capability surface | List failed runs, inspect schema, and trigger retry |
+| Reverse extract/load | Low | Destination-side reader | One destination adapter reused with field mapping |
+| Streaming destinations | Medium | Streaming service | Idempotent append with keys |
+| Declarative reconciliation | Medium | Git remote | Repository state reconciles; drift reported |
+| Federated identity and provisioning | Medium | Identity provider | Login and deprovisioning verified |
+| Edge/single-binary mode | Low | Packaging | Full sync with no external service beyond metadata DB |
+| Additional warehouse destinations | High | Destination adapter | Row-count reconciliation and additive schema evolution |
+| Object-storage destinations | Medium | Object-storage client | Round-trip schema and row count |
+| Warehouse-credit costing | Low | Provider pricing feed | Cost attribution accuracy measured |
+
+## 5. Sequencing
+
+1. **Close correctness gaps first:** log-retention preflight, type-mapping matrix, and CDC breadth.
+2. **Remove operational limits:** multi-workspace isolation, HA failover, and cluster runner.
+3. **Improve throughput:** binary transport and batched destination writes against a controlled
+   benchmark.
+4. **Ship add-ons by user pull:** transform runtime, contracts, agent integration, reverse load,
+   streaming destinations, declarative reconciliation, identity federation, edge packaging,
+   additional destinations.
+5. **Only then** pursue low-priority billing-grade metering and credit estimation.
+
+## 6. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Connector contract changes break existing connectors | High | Version the protocol; conformance tests; compatibility adapter |
+| Crash after destination commit but before checkpoint | High | Commit-ordered state; deduplicated merge; crash tests |
+| CDC loses or duplicates changes at handoff | High | Snapshot position, commit-ordered acknowledgement, dedupe by key |
+| Transform SQL is destructive | High | Editor-only access, connection-scoped models, dependency isolation, no automatic drops |
+| Quality checks expose sensitive samples | High | Workspace-scoped read; document sample contents; future field redaction |
+| Schema drift corrupts data | High | Conservative classification, approval gates, additive DDL |
+| Throughput remains below target | Medium | Honest benchmark; optimize the measured bottleneck |
+| Runtime dependencies are unavailable in validation | Medium | Explicit deferrals; test the parts that can run |
+| Provider-specific docs leak into history | Medium | Local-only ignore rules; vendor-neutral PRD/PLAN only |
+
+## 7. Definition of done for a slice
+
+- Requirement behavior is implemented end to end.
+- Every changed behavior has a direct test or an explicitly stated verification limit.
+- Type check, full suite, end-to-end smoke, and UI build pass after the final edit.
+- Deployment manifests parse.
+- Documentation and version are aligned.
+- Deferred items are listed with a reason, not silently omitted.
+- No tracked document names a third-party provider or competing tool.
+
+## 8. Release checklist
+
+1. Update version across package metadata, API health, API document, CLI, UI, and cluster package.
+2. Run type check.
+3. Run the full automated suite.
+4. Run the end-to-end smoke path.
+5. Build the production UI.
+6. Parse deployment manifests.
+7. Validate documentation links.
+8. Confirm ignored local research documents remain outside version control.
+9. State remaining scope and known limits.

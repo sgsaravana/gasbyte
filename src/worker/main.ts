@@ -1,0 +1,26 @@
+import { bootstrap } from "../runtime/bootstrap.ts";
+import { runWorker } from "../runtime/worker.ts";
+
+const runtime = await bootstrap();
+const pollMs = Number(process.env.GASBYTE_WORKER_POLL_MS ?? 1000);
+const batchSize = Number(process.env.GASBYTE_BATCH_SIZE ?? 1000);
+
+let stopping = false;
+const stop = (signal: string): void => {
+  if (stopping) return;
+  stopping = true;
+  console.log(JSON.stringify({ level: "INFO", msg: `received ${signal}, finishing current job then exiting` }));
+};
+process.on("SIGINT", () => stop("SIGINT"));
+process.on("SIGTERM", () => stop("SIGTERM"));
+
+console.log(JSON.stringify({ level: "INFO", msg: "gasbyte worker started", pollMs, batchSize }));
+await runWorker({
+  db: runtime.db,
+  secretBox: runtime.secretBox,
+  pollMs,
+  batchSize,
+  shouldStop: () => stopping,
+});
+await runtime.db.close();
+console.log(JSON.stringify({ level: "INFO", msg: "worker stopped" }));

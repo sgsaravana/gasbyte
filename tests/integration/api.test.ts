@@ -1,0 +1,155 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { TestEnv } from "../helpers/env.ts";
+import { seedItems, startEnv } from "../helpers/env.ts";
+import { buildServer } from "../../src/api/server.ts";
+import { processNextJob } from "../../src/runtime/worker.ts";
+import type { FastifyInstance } from "fastify";
+
+let env: TestEnv;
+let app: FastifyInstance;
+const token = "test-token-123";
+const auth = { authorization: `Bearer ${token}` };
+
+async function json(response: { body: string }): Promise<Record<string, unknown>> {
+  return JSON.parse(response.body) as Record<string, unknown>;
+}
+
+describe("REST API", () => {
+  beforeAll(async () => {
+    env = await startEnv();
+    await seedItems(env, 60, 0);
+    app = await buildServer({
+      db: env.db,
+      secretBox: env.secretBox,
+      workspaceId: env.workspace.id,
+      apiToken: token,
+      logger: false,
+      webRoot: "/nonexistent",
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await app?.close();
+    await env?.stop();
+  });
+
+  it("requires a token", async () => {
+    const response = await app.inject({ method: "GET", url: "/api/connections" });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("creates endpoints and runs a sync through the queue", async () => {
+    const sourceResponse = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: auth,
+      payload: { name: "src", connector: "source-postgres", config: { url: env.url, schemas: ["src"] } },
+    });
+    expect(sourceResponse.statusCode).toBe(201);
+
+    const destResponse = await app.inject({
+      method: "POST",
+      url: "/api/destinations",
+      headers: auth,
+      payload: {
+        name: "dw",
+        connector: "destination-postgres",
+        config: { url: env.url, schema: "api_dest" },
+      },
+    });
+    expect(destResponse.statusCode).toBe(201);
+
+    const connectionResponse = await app.inject({
+      method: "POST",
+      url: "/api/connections",
+      headers: auth,
+      payload: {
+        name: "api-sync",
+        source: "src",
+        destination: "dw",
+        streams: [{ stream: "items", read: "incremental", write: "append_deduped", cursor: "updated_at" }],
+      },
+    });
+    expect(connectionResponse.statusCode).toBe(201);
+
+    const syncResponse = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/sync",
+      headers: auth,
+    });
+    expect(syncResponse.statusCode).toBe(202);
+    const job = (await json(syncResponse)).job as { id: string; status: string };
+    expect(job.status).toBe("pending");
+
+    const processed = await processNextJob({ db: env.db, secretBox: env.secretBox, logToConsole: false });
+    expect(processed.processed).toBe(true);
+    expect(processed.status).toBe("succeeded");
+
+    const jobResponse = await app.inject({ method: "GET", url: `/api/jobs/${job.id}`, headers: auth });
+    const finalJob = (await json(jobResponse)).job as { status: string };
+    expect(finalJob.status).toBe("succeeded");
+
+    const logsResponse = await app.inject({ method: "GET", url: `/api/jobs/${job.id}/logs`, headers: auth });
+    const logs = (await json(logsResponse)).logs as Array<{ message: string }>;
+    expect(logs.some((log) => log.message.includes("sync finished"))).toBe(true);
+
+    const connections = await app.inject({ method: "GET", url: "/api/connections", headers: auth });
+    const list = (await json(connections)).connections as Array<{ name: string; stream_count: number }>;
+    expect(list.find((entry) => entry.name === "api-sync")?.stream_count).toBe(1);
+  }, 120_000);
+
+  it("rejects invalid sync mode combinations before writing anything", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/connections",
+      headers: auth,
+      payload: {
+        name: "bad-combo",
+        source: "src",
+        destination: "dw",
+        streams: [
+          { stream: "items", read: "incremental", write: "append_deduped", cursor: "updated_at", primaryKeys: [] },
+        ],
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain("primary key");
+  });
+
+  it("supports secret refs without exposing values", async () => {
+    const secretResponse = await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { name: "pgurl", value: env.url },
+    });
+    expect(secretResponse.statusCode).toBe(201);
+
+    const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
+    expect(list.body).toContain("pgurl");
+    expect(list.body).not.toContain(env.url);
+
+    const sourceResponse = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: auth,
+      payload: { name: "src-secret", connector: "source-postgres", config: { url: "secret://pgurl", schemas: ["src"] } },
+    });
+    expect(sourceResponse.statusCode).toBe(201);
+
+    const discover = await app.inject({ method: "POST", url: "/api/sources/src-secret/discover", headers: auth });
+    expect(discover.statusCode).toBe(200);
+    const body = await json(discover);
+    const catalog = body.catalog as { streams: Array<{ name: string }> };
+    expect(catalog.streams.some((stream) => stream.name === "items")).toBe(true);
+  });
+
+  it("cancels a queued job", async () => {
+    const sync = await app.inject({ method: "POST", url: "/api/connections/api-sync/sync", headers: auth });
+    const job = (await json(sync)).job as { id: string };
+    const cancel = await app.inject({ method: "POST", url: `/api/jobs/${job.id}/cancel`, headers: auth });
+    expect(cancel.statusCode).toBe(200);
+    const processed = await processNextJob({ db: env.db, secretBox: env.secretBox, logToConsole: false });
+    expect(processed.status).toBe("cancelled");
+  });
+});

@@ -1,0 +1,170 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import type { TestEnv } from "../helpers/env.ts";
+import { addItems, createPgEndpoints, destCount, fakeJob, seedItems, startEnv, tableExists } from "../helpers/env.ts";
+import { createConnectionFromSelection, refreshCatalog } from "../../src/runtime/connections.ts";
+import { runSync } from "../../src/runtime/engine.ts";
+import { createDestination } from "../../src/db/repo.ts";
+import type { ConnectionBundle } from "../../src/db/repo.ts";
+
+let env: TestEnv;
+let sourceId: string;
+
+interface Target {
+  bundle: ConnectionBundle;
+  schema: string;
+}
+
+async function connection(
+  name: string,
+  read: "full_refresh" | "incremental",
+  write: "append" | "overwrite" | "append_deduped" | "overwrite_deduped",
+): Promise<Target> {
+  const schema = `dest_${name.replaceAll("-", "_")}`;
+  const destination = await createDestination(env.db, env.workspace.id, {
+    connector: "destination-postgres",
+    name: `dw-${name}`,
+    config: { url: env.url, schema },
+  });
+  const bundle = await createConnectionFromSelection({ db: env.db, secretBox: env.secretBox }, env.workspace.id, {
+    name,
+    source: sourceId,
+    destination: destination.id,
+    streams: [
+      {
+        stream: "items",
+        read,
+        write,
+        cursor: read === "incremental" ? "updated_at" : null,
+        primaryKeys: ["id"],
+      },
+    ],
+  });
+  return { bundle, schema };
+}
+
+async function sync(target: Target, batchSize = 100, afterBatch?: () => Promise<void>) {
+  return runSync(
+    { db: env.db, secretBox: env.secretBox, batchSize, hooks: afterBatch ? { afterBatch } : undefined },
+    fakeJob(target.bundle.connection.id, env.workspace.id),
+    new AbortController().signal,
+  );
+}
+
+describe("sync engine against real Postgres", () => {
+  beforeAll(async () => {
+    env = await startEnv();
+    const endpoints = await createPgEndpoints(env);
+    sourceId = endpoints.source.id;
+    await seedItems(env, 250, 0);
+  }, 120_000);
+
+  afterAll(async () => {
+    await env?.stop();
+  });
+
+  it("full refresh overwrite truncates and replaces", async () => {
+    const target = await connection("full-overwrite", "full_refresh", "overwrite");
+    const first = await sync(target);
+    expect(first.status).toBe("succeeded");
+    expect(first.records).toBe(250);
+    expect(await destCount(env, "items", target.schema)).toBe(250);
+
+    const second = await sync(target);
+    expect(second.status).toBe("succeeded");
+    expect(await destCount(env, "items", target.schema)).toBe(250);
+  }, 120_000);
+
+  it("crash during overwrite full refresh restarts without holes", async () => {
+    const target = await connection("crash-overwrite", "full_refresh", "overwrite");
+    let batches = 0;
+    const crashed = await sync(target, 100, async () => {
+      batches += 1;
+      if (batches === 1) throw new Error("simulated crash after checkpoint");
+    });
+    expect(crashed.status).toBe("failed");
+    expect(await destCount(env, "items", target.schema)).toBe(100);
+
+    const resumed = await sync(target);
+    expect(resumed.status).toBe("succeeded");
+    expect(await destCount(env, "items", target.schema)).toBe(250);
+    expect(await destCount(env, "items__history", target.schema)).toBe(0);
+  }, 120_000);
+
+  it("incremental append_deduped resumes and deduplicates", async () => {
+    const target = await connection("incr-deduped", "incremental", "append_deduped");
+    const first = await sync(target);
+    expect(first.status).toBe("succeeded");
+    expect(await destCount(env, "items", target.schema)).toBe(250);
+    expect(await destCount(env, "items__history", target.schema)).toBe(250);
+
+    const second = await sync(target);
+    expect(second.status).toBe("succeeded");
+    expect(second.records).toBe(0);
+    expect(await destCount(env, "items", target.schema)).toBe(250);
+
+    await addItems(env, 40, 1);
+    const third = await sync(target);
+    expect(third.status).toBe("succeeded");
+    expect(third.records).toBe(40);
+    expect(await destCount(env, "items", target.schema)).toBe(290);
+
+    // Force a replay by clearing the checkpoint: deduped table unchanged, history grows.
+    await env.db.query("delete from states where connection_id = $1", [target.bundle.connection.id]);
+    const replay = await sync(target);
+    expect(replay.status).toBe("succeeded");
+    expect(await destCount(env, "items", target.schema)).toBe(290);
+    expect(await destCount(env, "items__history", target.schema)).toBe(580);
+  }, 120_000);
+
+  it("crash mid-incremental resumes from the last checkpoint", async () => {
+    const target = await connection("crash-incremental", "incremental", "append_deduped");
+    await addItems(env, 30, 100);
+    let batches = 0;
+    const crashed = await sync(target, 10, async () => {
+      batches += 1;
+      if (batches === 2) throw new Error("simulated crash");
+    });
+    expect(crashed.status).toBe("failed");
+    expect(batches).toBe(2);
+
+    const resumed = await sync(target, 10);
+    expect(resumed.status).toBe("succeeded");
+    // 320 total rows in the source; no gaps, duplicates collapsed by the merge.
+    expect(await destCount(env, "items", target.schema)).toBe(320);
+  }, 120_000);
+
+  it("schema refresh propagates an added column", async () => {
+    const target = await connection("schema-drift", "incremental", "append_deduped");
+    const initial = await sync(target);
+    expect(initial.status).toBe("succeeded");
+
+    await env.db.query("alter table src.items add column note text");
+    await env.db.query("update src.items set note = 'hello' where id = 1");
+
+    const refreshed = await refreshCatalog(
+      { db: env.db, secretBox: env.secretBox },
+      env.workspace.id,
+      target.bundle.connection.id,
+    );
+    expect(refreshed.diff.changes.some((change) => change.kind === "field_added" && change.field === "note")).toBe(true);
+
+    await env.db.query(
+      `insert into src.items (name, amount, updated_at, note)
+       values ('with-note', 9.99, now() + interval '2 hours', 'from-schema-test')`,
+    );
+    const result = await sync(target);
+    expect(result.status).toBe("succeeded");
+    const row = await env.db.query(`select note from ${target.schema}.items where note = 'from-schema-test'`);
+    expect(row.rows.length).toBe(1);
+    expect(await tableExists(env, target.schema, "items")).toBe(true);
+  }, 120_000);
+
+  it("streams every batch and records metrics", async () => {
+    const target = await connection("batch-metrics", "incremental", "append_deduped");
+    const result = await sync(target, 7);
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(321);
+    expect(result.batches).toBeGreaterThan(1);
+    expect(result.bytes).toBeGreaterThan(0);
+  }, 120_000);
+});

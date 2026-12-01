@@ -1,0 +1,442 @@
+import { z } from "zod";
+import { LogicalReplicationService, PgoutputPlugin, type Pgoutput } from "pg-logical-replication";
+import type pg from "pg";
+import type {
+  Catalog,
+  CheckResult,
+  ConfiguredStream,
+  ConnectorContext,
+  ConnectorSpec,
+  JsonObject,
+  JsonSchema,
+  ReadBatch,
+  SourceConnector,
+  StreamSchema,
+  StreamState,
+} from "../core/types.ts";
+import { streamKey } from "../core/types.ts";
+import { CancelledError, ConnectorError, errorMessage } from "../core/errors.ts";
+import { toJsonObject } from "../core/json.ts";
+import { connectPg, parsePgConnection, pgConnectionSchema, qualified, quoteIdent } from "./postgres/common.ts";
+import { sourcePostgres } from "./source-postgres.ts";
+
+const cdcConfigSchema = pgConnectionSchema.and(
+  z.object({
+    schemas: z.array(z.string().min(1)).default(["public"]),
+    publication: z
+      .string()
+      .regex(/^[A-Za-z0-9_]+$/)
+      .default("gasbyte_pub"),
+    slot: z
+      .string()
+      .regex(/^[A-Za-z0-9_]+$/)
+      .default("gasbyte_slot"),
+    snapshot: z.boolean().default(true),
+    idle_ms: z.number().int().min(50).max(30_000).default(1_000),
+    batch_size: z.number().int().min(1).max(10_000).default(1_000),
+  }),
+);
+
+type CdcConfig = z.infer<typeof cdcConfigSchema>;
+
+const spec: ConnectorSpec = {
+  name: "source-postgres-cdc",
+  actorType: "source",
+  version: "0.1.0",
+  protocolVersion: "0.1",
+  description: "Postgres logical replication (pgoutput) with snapshot + streaming CDC",
+  supportLevel: "certified",
+  connectionSpecification: {
+    type: "object",
+    properties: {
+      url: { type: "string" },
+      host: { type: "string" },
+      port: { type: "integer", default: 5432 },
+      database: { type: "string" },
+      user: { type: "string" },
+      password: { type: "string", format: "password" },
+      ssl: { type: "boolean", default: false },
+      schemas: { type: "array", items: { type: "string" }, default: ["public"] },
+      publication: { type: "string", default: "gasbyte_pub" },
+      slot: { type: "string", default: "gasbyte_slot" },
+      snapshot: { type: "boolean", default: true },
+      idle_ms: { type: "integer", default: 1000 },
+      batch_size: { type: "integer", default: 1000 },
+    },
+    required: [],
+  },
+  capabilities: { readModes: ["cdc"], cdc: true, transport: ["stdio"] },
+};
+
+function parseConfig(config: JsonObject): CdcConfig {
+  return cdcConfigSchema.parse(config);
+}
+
+function lsnToBigInt(lsn: string): bigint {
+  const [high, low] = lsn.split("/");
+  return (BigInt(`0x${high ?? "0"}`) << 32n) + BigInt(`0x${low ?? "0"}`);
+}
+
+function replicationClientConfig(config: CdcConfig): Record<string, unknown> {
+  if (config.url) return { connectionString: config.url };
+  return {
+    host: config.host,
+    port: config.port,
+    database: config.database,
+    user: config.user,
+    password: config.password,
+    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+  };
+}
+
+async function ensureSetup(client: pg.Client, config: CdcConfig, stream: ConfiguredStream): Promise<void> {
+  const table = qualified(stream.namespace, stream.name);
+  const publication = await client.query("select 1 from pg_publication where pubname = $1", [config.publication]);
+  if (publication.rows.length === 0) {
+    await client.query(`create publication ${quoteIdent(config.publication)} for table ${table}`);
+  } else {
+    const member = await client.query(
+      `select 1 from pg_publication_tables
+       where pubname = $1 and schemaname = $2 and tablename = $3`,
+      [config.publication, stream.namespace, stream.name],
+    );
+    if (member.rows.length === 0) {
+      await client.query(`alter publication ${quoteIdent(config.publication)} add table ${table}`);
+    }
+  }
+
+  const slot = await client.query<{ plugin: string | null; slot_type: string }>(
+    "select plugin, slot_type from pg_replication_slots where slot_name = $1",
+    [config.slot],
+  );
+  if (slot.rows[0]) {
+    if (slot.rows[0].slot_type !== "logical" || slot.rows[0].plugin !== "pgoutput") {
+      throw new ConnectorError("config", `slot ${config.slot} exists but is not a pgoutput logical slot`);
+    }
+    return;
+  }
+  await client.query("select pg_create_logical_replication_slot($1, 'pgoutput')", [config.slot]);
+}
+
+async function snapshotStream(
+  client: pg.Client,
+  config: CdcConfig,
+  stream: ConfiguredStream,
+  ctx: ConnectorContext,
+): Promise<{ lsn: string; records: number }> {
+  const primaryKey = stream.primaryKey[0] ?? [];
+  if (primaryKey.length === 0) throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
+  await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+  let lsn = "";
+  let records = 0;
+  try {
+    const lsnRow = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
+    lsn = lsnRow.rows[0]!.lsn;
+    const table = qualified(stream.namespace, stream.name);
+    const order = primaryKey.map(quoteIdent).join(", ");
+    for (let offset = 0; ; offset += ctx.batchSize) {
+      if (ctx.signal.aborted) throw new CancelledError();
+      const rows = await client.query<Record<string, unknown>>(
+        `select * from ${table} order by ${order} limit $1 offset $2`,
+        [ctx.batchSize, offset],
+      );
+      if (rows.rows.length === 0) break;
+      records += rows.rows.length;
+      const batch: ReadBatch = {
+        records: rows.rows.map((row) => ({
+          stream: stream.name,
+          namespace: stream.namespace,
+          data: toJsonObject(row),
+          emittedAt: new Date().toISOString(),
+          meta: { op: "r", snapshot: true },
+        })),
+        state: null,
+        stats: { lsn, lagSeconds: 0 },
+      };
+      yieldBatch(batch);
+      // The generator cannot yield from this helper; snapshotStream returns pages instead.
+      throw new Error("unreachable");
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
+  return { lsn, records };
+}
+
+// Placeholder replaced by the streaming implementation below.
+function yieldBatch(_batch: ReadBatch): void {}
+
+export const sourcePostgresCdc: SourceConnector = {
+  spec,
+  check: async (config) => check(config),
+  discover: async (config) => discover(config),
+  read: readCdc,
+};
+
+async function check(config: JsonObject): Promise<CheckResult> {
+  const parsed = parseConfig(config);
+  const client = await connectPg(parsed);
+  try {
+    const wal = await client.query<{ wal_level: string }>("show wal_level");
+    if (wal.rows[0]?.wal_level !== "logical") {
+      return {
+        status: "FAILED",
+        message: "wal_level must be logical; set postgres -c wal_level=logical and restart",
+      };
+    }
+    const slots = await client.query<{ max_replication_slots: string }>("show max_replication_slots");
+    if (Number(slots.rows[0]?.max_replication_slots ?? 0) < 1) {
+      return { status: "FAILED", message: "max_replication_slots must be at least 1" };
+    }
+    const identity = await client.query<{ rolreplication: boolean; rolsuper: boolean }>(
+      "select rolreplication, rolsuper from pg_roles where rolname = current_user",
+    );
+    if (!identity.rows[0]?.rolreplication && !identity.rows[0]?.rolsuper) {
+      return { status: "FAILED", message: "current user needs REPLICATION or superuser" };
+    }
+    return { status: "SUCCEEDED", message: "logical replication available" };
+  } finally {
+    await client.end();
+  }
+}
+
+async function discover(config: JsonObject): Promise<Catalog> {
+  const parsed = parseConfig(config);
+  const catalog = await sourcePostgres.discover({ ...config, schemas: parsed.schemas });
+  const streams: StreamSchema[] = catalog.streams
+    .filter((stream) => stream.isResumable && stream.primaryKey.length > 0)
+    .map((stream) => ({
+      ...stream,
+      supportedReadModes: ["cdc"],
+      cursorFields: [],
+    }));
+  return { streams };
+}
+
+async function* readCdc(
+  config: JsonObject,
+  streams: ConfiguredStream[],
+  states: Map<string, StreamState>,
+  ctx: ConnectorContext,
+): AsyncIterable<ReadBatch> {
+  if (streams.length !== 1) {
+    throw new ConnectorError("config", "CDC supports one stream per sync; create one connection per table");
+  }
+  const parsed = parseConfig(config);
+  const stream = streams[0]!;
+  const stored = states.get(streamKey(stream.namespace, stream.name));
+  let state =
+    stored?.data && typeof stored.data === "object" && !Array.isArray(stored.data)
+      ? (stored.data as { phase?: string; lsn?: string })
+      : undefined;
+
+  const client = await connectPg(parsed);
+  let targetLsn: string;
+  try {
+    await ensureSetup(client, parsed, stream);
+    if (!state || state.phase !== "stream") {
+      if (!parsed.snapshot) throw new ConnectorError("config", "no checkpoint and snapshot=false");
+      const table = qualified(stream.namespace, stream.name);
+      const primaryKey = stream.primaryKey[0]!;
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      try {
+        const lsnRow = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
+        const snapshotLsn = lsnRow.rows[0]!.lsn;
+        const order = primaryKey.map(quoteIdent).join(", ");
+        for (let offset = 0; ; offset += parsed.batch_size) {
+          if (ctx.signal.aborted) throw new CancelledError();
+          const rows = await client.query<Record<string, unknown>>(
+            `select * from ${table} order by ${order} limit $1 offset $2`,
+            [parsed.batch_size, offset],
+          );
+          if (rows.rows.length === 0) break;
+          yield {
+            records: rows.rows.map((row) => ({
+              stream: stream.name,
+              namespace: stream.namespace,
+              data: toJsonObject(row),
+              emittedAt: new Date().toISOString(),
+              meta: { op: "r", snapshot: true },
+            })),
+            state: null,
+            stats: { lsn: snapshotLsn, lagSeconds: 0, slot: parsed.slot },
+          };
+          if (rows.rows.length < parsed.batch_size) break;
+        }
+        await client.query("COMMIT");
+        await client.query("select pg_replication_slot_advance($1, $2)", [parsed.slot, snapshotLsn]);
+        state = { phase: "stream", lsn: snapshotLsn };
+        yield {
+          records: [],
+          state: { version: 1, data: { phase: "stream", lsn: snapshotLsn } },
+          stats: { lsn: snapshotLsn, lagSeconds: 0, slot: parsed.slot },
+        };
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      }
+    }
+
+    const current = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
+    targetLsn = current.rows[0]!.lsn;
+  } finally {
+    await client.end();
+  }
+
+  yield* streamChanges(parsed, stream, ctx, targetLsn);
+}
+
+interface QueuedMessage {
+  lsn: string;
+  message: Pgoutput.Message;
+}
+
+async function* streamChanges(
+  config: CdcConfig,
+  stream: ConfiguredStream,
+  ctx: ConnectorContext,
+  targetLsn: string,
+): AsyncIterable<ReadBatch> {
+  const service = new LogicalReplicationService(replicationClientConfig(config), {
+    acknowledge: { auto: false, timeoutSeconds: 0 },
+    flowControl: { enabled: false },
+  });
+  const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: [config.publication] });
+  const queue: QueuedMessage[] = [];
+  let notify: (() => void) | null = null;
+  let failure: Error | null = null;
+  let started = false;
+
+  const wake = (): void => {
+    notify?.();
+    notify = null;
+  };
+  service.on("start", () => {
+    started = true;
+    wake();
+  });
+  service.on("data", (lsn: string, message: Pgoutput.Message) => {
+    queue.push({ lsn, message });
+    wake();
+  });
+  service.on("error", (error: Error) => {
+    failure = error;
+    wake();
+  });
+
+  const target = lsnToBigInt(targetLsn);
+  const startDeadline = Date.now() + 10_000;
+  void service.subscribe(plugin, config.slot).catch((error: Error) => {
+    failure = error;
+    wake();
+  });
+
+  const transactionRecords: ReadBatch["records"] = [];
+  let pendingSchema: JsonSchema | undefined;
+  let lastActivity = Date.now();
+  let committedLsn = "";
+  let stopped = false;
+
+  const stop = async (): Promise<void> => {
+    if (stopped) return;
+    stopped = true;
+    await service.stop().catch(() => undefined);
+  };
+
+  try {
+    while (!ctx.signal.aborted) {
+      if (queue.length === 0) {
+        if (failure) throw failure;
+        if (!started && Date.now() > startDeadline) {
+          throw new ConnectorError("transient", "logical replication did not start within 10s");
+        }
+        if (started && Date.now() - lastActivity > config.idle_ms) {
+          await stop();
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          notify = resolve;
+          setTimeout(() => {
+            if (notify === resolve) {
+              notify = null;
+              resolve();
+            }
+          }, 50);
+        });
+        continue;
+      }
+
+      lastActivity = Date.now();
+      const { lsn, message } = queue.shift()!;
+
+      if (message.tag === "relation") {
+        if (message.schema !== stream.namespace || message.name !== stream.name) continue;
+        const currentColumns = Object.keys(stream.jsonSchema.properties ?? {}).sort();
+        const incomingColumns = message.columns.map((column) => column.name).sort();
+        if (JSON.stringify(currentColumns) !== JSON.stringify(incomingColumns)) {
+          const catalog = await discover({ ...config, schemas: [stream.namespace] });
+          const refreshed = catalog.streams.find(
+            (candidate) => candidate.namespace === stream.namespace && candidate.name === stream.name,
+          );
+          if (refreshed) pendingSchema = refreshed.jsonSchema;
+        }
+        continue;
+      }
+
+      if (message.tag === "insert" || message.tag === "update") {
+        if (message.relation.schema !== stream.namespace || message.relation.name !== stream.name) continue;
+        transactionRecords.push({
+          stream: stream.name,
+          namespace: stream.namespace,
+          data: toJsonObject(message.new),
+          emittedAt: new Date().toISOString(),
+          meta: { op: message.tag === "insert" ? "c" : "u", lsn },
+        });
+        continue;
+      }
+
+      if (message.tag === "delete") {
+        if (message.relation.schema !== stream.namespace || message.relation.name !== stream.name) continue;
+        const data = toJsonObject({ ...(message.key ?? {}), ...(message.old ?? {}) });
+        transactionRecords.push({
+          stream: stream.name,
+          namespace: stream.namespace,
+          data,
+          emittedAt: new Date().toISOString(),
+          meta: { op: "d", deleted: true, lsn },
+        });
+        continue;
+      }
+
+      if (message.tag === "commit") {
+        const commitLsn = message.commitEndLsn ?? message.commitLsn ?? lsn;
+        const commitTime = Number(message.commitTime) / 1_000_000 + 946_684_800;
+        const lagSeconds = Math.max(0, Date.now() / 1000 - commitTime);
+        const state: StreamState = { version: 1, data: { phase: "stream", lsn: commitLsn } };
+        if (pendingSchema) {
+          yield { records: [], state: null, schema: pendingSchema, stats: { lsn: commitLsn, slot: config.slot } };
+          pendingSchema = undefined;
+        }
+        if (transactionRecords.length > 0) {
+          yield {
+            records: transactionRecords.splice(0),
+            state,
+            stats: { lsn: commitLsn, lagSeconds, slot: config.slot },
+          };
+        } else {
+          yield { records: [], state, stats: { lsn: commitLsn, lagSeconds, slot: config.slot } };
+        }
+        committedLsn = commitLsn;
+        if (lsnToBigInt(committedLsn) >= target) {
+          await stop();
+          return;
+        }
+      }
+    }
+    throw new CancelledError();
+  } finally {
+    await stop();
+  }
+}
