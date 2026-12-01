@@ -8,7 +8,14 @@ import {
   sortCursorCandidates,
 } from "../../src/connectors/mysql/common.ts";
 import { sourceMysql } from "../../src/connectors/source-mysql.ts";
-import { getSourceConnector } from "../../src/connectors/registry.ts";
+import {
+  destinationMysql,
+  destinationTableName,
+  mysqlDateTimeString,
+  mysqlSqlType,
+  mysqlUpsertClause,
+} from "../../src/connectors/destination-mysql.ts";
+import { getDestinationConnector, getSourceConnector } from "../../src/connectors/registry.ts";
 import { ConnectorError } from "../../src/core/errors.ts";
 
 describe("MySQL source helpers", () => {
@@ -76,5 +83,63 @@ describe("MySQL source connector", () => {
   it("rejects an empty config before connecting", async () => {
     await expect(sourceMysql.check({})).rejects.toThrow();
     await expect(sourceMysql.discover({})).rejects.toThrow();
+  });
+});
+
+describe("MySQL destination connector", () => {
+  it("is registered with the expected write modes", () => {
+    expect(destinationMysql.spec.name).toBe("destination-mysql");
+    expect(destinationMysql.spec.actorType).toBe("destination");
+    expect(destinationMysql.spec.capabilities.writeModes).toEqual([
+      "append",
+      "overwrite",
+      "append_deduped",
+      "overwrite_deduped",
+    ]);
+    expect(getDestinationConnector("destination-mysql")).toBe(destinationMysql);
+  });
+
+  it("maps JSON schema types to MySQL column types", () => {
+    expect(mysqlSqlType({ type: "integer" })).toBe("bigint");
+    expect(mysqlSqlType({ type: ["number", "null"] })).toBe("double");
+    expect(mysqlSqlType({ type: "boolean" })).toBe("tinyint(1)");
+    expect(mysqlSqlType({ type: "object" })).toBe("json");
+    expect(mysqlSqlType({ type: "array" })).toBe("json");
+    expect(mysqlSqlType({ type: "string", format: "date-time" })).toBe("datetime(6)");
+    expect(mysqlSqlType({ type: "string", format: "date" })).toBe("date");
+    expect(mysqlSqlType({ type: "string" })).toBe("longtext");
+  });
+
+  it("resolves the destination database and table name", () => {
+    expect(destinationTableName({ url: "mysql://user:pass@db/warehouse" }, "Orders")).toEqual({
+      schema: "warehouse",
+      table: "orders",
+    });
+    expect(
+      destinationTableName(
+        { url: "mysql://user:pass@db/source", schema: "analytics", prefix: "raw_" },
+        "Items",
+      ),
+    ).toEqual({ schema: "analytics", table: "raw_items" });
+    expect(() => destinationTableName({}, "items")).toThrow();
+  });
+
+  it("normalizes timestamps for MySQL temporal columns", () => {
+    expect(mysqlDateTimeString("2026-01-02T03:04:05.678Z")).toBe("2026-01-02 03:04:05.678");
+    expect(mysqlDateTimeString("2026-01-02 03:04:05")).toBe("2026-01-02 03:04:05");
+    expect(mysqlDateTimeString("2026-01-02T03:04:05+02:00")).toBe("2026-01-02 01:04:05.000");
+  });
+
+  it("builds a guarded upsert that leaves the primary key alone", () => {
+    const clause = mysqlUpsertClause(["id", "name"], ["id"], false);
+    expect(clause).toContain("`name` = if(values(`_extracted_at`) >= `_extracted_at`");
+    expect(clause).not.toContain("`id` = if(");
+    expect(clause).toContain("`_deleted` = if(");
+    expect(clause).toContain("`_extracted_at` = greatest(");
+    expect(mysqlUpsertClause(["id", "name"], ["id"], true)).toContain("true");
+  });
+
+  it("rejects an empty config before connecting", async () => {
+    await expect(destinationMysql.check({})).rejects.toThrow();
   });
 });

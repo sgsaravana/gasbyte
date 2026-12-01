@@ -5,6 +5,7 @@ import { listTransformModels } from "../db/transform-repo.ts";
 import type { JsonObject } from "../core/types.ts";
 import { destinationTableName } from "../connectors/destination-postgres.ts";
 import { destinationTableName as bigQueryTableName } from "../connectors/destination-bigquery.ts";
+import { destinationTableName as mysqlTableName } from "../connectors/destination-mysql.ts";
 
 function tableForDestination(
   destination: DestinationRow,
@@ -12,6 +13,7 @@ function tableForDestination(
   stream: string,
 ): { schema: string; table: string } {
   if (destination.connector === "destination-bigquery") return bigQueryTableName(config, stream);
+  if (destination.connector === "destination-mysql") return mysqlTableName(config, stream);
   return destinationTableName(config, stream);
 }
 
@@ -190,7 +192,9 @@ export function lineageDatasets(
       const namespace =
         destination.connector === "destination-bigquery"
           ? `bigquery://${String(destinationConfig.project_id ?? destination.name)}`
-          : `postgres://${destination.name}`;
+          : destination.connector === "destination-mysql"
+            ? `mysql://${destination.name}`
+            : `postgres://${destination.name}`;
       return [{ namespace, name: `${table.schema}.${table.table}` }];
     } catch {
       return [];

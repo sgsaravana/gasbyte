@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BigQuery, type BigQueryOptions, type Dataset, type Table, type TableField } from "@google-cloud/bigquery";
+import { BigQuery, type Dataset, type Table, type TableField } from "@google-cloud/bigquery";
 import type {
   CheckResult,
   ConfiguredStream,
@@ -13,6 +13,7 @@ import type {
 } from "../core/types.ts";
 import { ConnectorError, publicError } from "../core/errors.ts";
 import {
+  bigQueryClientOptions,
   bigQueryTableId,
   deleteKeysSql,
   destinationTableName,
@@ -57,28 +58,12 @@ function parseConfig(config: JsonObject): BigQueryConfig {
   return parseBigQueryConfig(config);
 }
 
-function clientOptions(config: BigQueryConfig): BigQueryOptions {
-  const options: BigQueryOptions = { projectId: config.project_id };
-  if (config.location) options.location = config.location;
-  if (config.key_file) options.keyFilename = config.key_file;
-  if (config.credentials) {
-    options.credentials = config.credentials as NonNullable<BigQueryOptions["credentials"]>;
-  } else if (config.credentials_json) {
-    try {
-      options.credentials = JSON.parse(config.credentials_json) as NonNullable<BigQueryOptions["credentials"]>;
-    } catch (error) {
-      throw new ConnectorError("config", `credentials_json is not valid JSON: ${publicError(error)}`);
-    }
-  }
-  return options;
-}
-
 const clientCache = new WeakMap<ConnectorContext, BigQuery>();
 
 function clientFor(config: BigQueryConfig, ctx: ConnectorContext): BigQuery {
   const existing = clientCache.get(ctx);
   if (existing) return existing;
-  const client = new BigQuery(clientOptions(config));
+  const client = new BigQuery(bigQueryClientOptions(config));
   clientCache.set(ctx, client);
   return client;
 }
@@ -293,7 +278,7 @@ async function deleteKeys(
 
 async function check(config: JsonObject): Promise<CheckResult> {
   const parsed = parseConfig(config);
-  const client = new BigQuery(clientOptions(parsed));
+  const client = new BigQuery(bigQueryClientOptions(parsed));
   await client.query({ query: "SELECT 1", location: parsed.location });
   return { status: "SUCCEEDED", message: "connection succeeded" };
 }

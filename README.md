@@ -15,14 +15,13 @@ three-process end-to-end smoke path and a production UI build.
 ### Data movement
 
 - Versioned connector protocol with record/state messages and contract tests.
-- Relational database sources: Postgres and MySQL catalog discovery, paged full refresh, and
-  incremental reads with cursor plus primary-key state.
+- Relational and warehouse sources: Postgres, MySQL, and BigQuery catalog discovery, paged full
+  refresh, and incremental reads with cursor plus primary-key state.
 - HTTP source: declarative authentication, pagination, field extraction, cursor injection, and schema
   inference.
-- Relational database destination: typed tables, raw records, history, additive schema evolution,
-  append/overwrite modes, and deduplicated merge modes.
-- BigQuery destination: dataset/table creation, raw and history tables, additive schema changes,
-  append/overwrite writes, and key-based upserts for deduplicated modes.
+- Relational and warehouse destinations: Postgres, MySQL, and BigQuery typed tables, raw records,
+  history, additive schema evolution, append/overwrite modes, and key-based upserts for deduplicated
+  modes.
 - Destination-committed checkpoints; interrupted full refreshes resume when safe, while overwrite
   runs restart from the beginning.
 - Change data capture: consistent snapshot handoff, bounded streaming runs, commit-ordered cursor
@@ -247,7 +246,7 @@ validation environment, with roughly 106–113 MB peak process memory.
 - Change data capture is implemented for one relational engine; additional engines, replay from an
   arbitrary position, and multiple active change streams per connection remain future work.
 - SQL transforms and quality checks currently target the Postgres destination and run after a sync or
-  on demand; the BigQuery destination is sync-only for now.
+  on demand; the MySQL and BigQuery destinations are sync-only for now.
 - A transform or quality failure is recorded and alerted, but the data-load job remains successful.
 - Quality failure samples may contain source data; access is workspace-scoped, and field redaction is
   future work.
