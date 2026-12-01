@@ -81,13 +81,29 @@ jobs:
             echo "docker-compose.yml is missing a service image line." >&2
             exit 1
           fi
+          for marker in '^version:' '^appVersion:'; do
+            if ! grep -qE "$marker" deploy/helm/gasbyte/Chart.yaml; then
+              echo "deploy/helm/gasbyte/Chart.yaml is missing the $marker marker." >&2
+              exit 1
+            fi
+          done
+          for marker in '^  repository:' '^  tag:'; do
+            if ! grep -qE "$marker" deploy/helm/gasbyte/values.yaml; then
+              echo "deploy/helm/gasbyte/values.yaml is missing the $marker marker." >&2
+              exit 1
+            fi
+          done
 
           sed -i -E "s|^ARG GASBYTE_VERSION=.*|ARG GASBYTE_VERSION=${VERSION}|" Dockerfile
           sed -i -E "s|^    image: ghcr\.io/.*|    image: ${IMAGE}:${VERSION}|" docker-compose.yml
+          sed -i -E "s|^version:.*|version: ${VERSION}|" deploy/helm/gasbyte/Chart.yaml
+          sed -i -E "s|^appVersion:.*|appVersion: \"${VERSION}\"|" deploy/helm/gasbyte/Chart.yaml
+          sed -i -E "s|^  repository:.*|  repository: ${IMAGE}|" deploy/helm/gasbyte/values.yaml
+          sed -i -E "s|^  tag:.*|  tag: \"${VERSION}\"|" deploy/helm/gasbyte/values.yaml
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Dockerfile docker-compose.yml
+          git add Dockerfile docker-compose.yml deploy/helm/gasbyte/Chart.yaml deploy/helm/gasbyte/values.yaml
 
           if git diff --cached --quiet; then
             echo "Version references already point at ${VERSION}; nothing to commit."
@@ -125,7 +141,7 @@ jobs:
               --base main \
               --head "$branch" \
               --title "Automated PR: ${branch}" \
-              --body "Update the Dockerfile and Compose image tags to release version \`${VERSION}\`." \
+              --body "Update the Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`." \
               --label automated-pr; then
               exit 0
             fi
@@ -152,7 +168,7 @@ jobs:
             -f head="$branch" \
             -f base=main \
             -f title="Automated PR: ${branch}" \
-            -f body="Update the Dockerfile and Compose image tags to release version \`${VERSION}\`.")"
+            -f body="Update the Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`.")"
           number="$(printf '%s' "$pr_json" | jq -r '.number')"
           if [ -z "$number" ] || [ "$number" = "null" ]; then
             echo "REST pull request creation returned no number." >&2
