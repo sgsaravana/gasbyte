@@ -4,6 +4,16 @@ import { getConnectionBundle, listConnections, listDestinations, listSources } f
 import { listTransformModels } from "../db/transform-repo.ts";
 import type { JsonObject } from "../core/types.ts";
 import { destinationTableName } from "../connectors/destination-postgres.ts";
+import { destinationTableName as bigQueryTableName } from "../connectors/destination-bigquery.ts";
+
+function tableForDestination(
+  destination: DestinationRow,
+  config: JsonObject,
+  stream: string,
+): { schema: string; table: string } {
+  if (destination.connector === "destination-bigquery") return bigQueryTableName(config, stream);
+  return destinationTableName(config, stream);
+}
 
 export interface LineageNode {
   id: string;
@@ -69,7 +79,7 @@ export async function buildLineageGraph(db: Db, workspaceId: string): Promise<Li
       addEdge({ from: `source:${connection.source_id}`, to: streamId, kind: "source_to_stream" });
 
       try {
-        const table = destinationTableName(destination.config as JsonObject, stream.stream);
+        const table = tableForDestination(destination, destination.config as JsonObject, stream.stream);
         const datasetId = datasetNodeId(destination.id, table.schema, table.table);
         datasetIds.push(datasetId);
         addNode({
@@ -176,8 +186,12 @@ export function lineageDatasets(
   }));
   const outputs = streams.flatMap((stream) => {
     try {
-      const table = destinationTableName(destinationConfig, stream.stream);
-      return [{ namespace: `postgres://${destination.name}`, name: `${table.schema}.${table.table}` }];
+      const table = tableForDestination(destination, destinationConfig, stream.stream);
+      const namespace =
+        destination.connector === "destination-bigquery"
+          ? `bigquery://${String(destinationConfig.project_id ?? destination.name)}`
+          : `postgres://${destination.name}`;
+      return [{ namespace, name: `${table.schema}.${table.table}` }];
     } catch {
       return [];
     }

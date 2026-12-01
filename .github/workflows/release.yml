@@ -117,11 +117,46 @@ jobs:
 
           gh label create automated-pr \
             --color 1d76db \
-            --description "Created automatically from a prefixed branch" || true
+            --description "Created automatically from a prefixed branch" \
+            --force
 
-          gh pr create \
-            --base main \
-            --head "$branch" \
-            --title "Automated PR: ${branch}" \
-            --body "Update the Dockerfile and Compose image tags to release version \`${VERSION}\`." \
-            --label automated-pr
+          for attempt in 1 2 3; do
+            if gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "Automated PR: ${branch}" \
+              --body "Update the Dockerfile and Compose image tags to release version \`${VERSION}\`." \
+              --label automated-pr; then
+              exit 0
+            fi
+
+            existing="$(gh pr list --head "$branch" --state open --json number --jq 'length')"
+            if [ "$existing" -gt 0 ]; then
+              echo "A pull request for $branch exists after the failed attempt; treating it as created."
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              sleep $((attempt * 5))
+            fi
+          done
+
+          echo "gh pr create failed after 3 attempts; falling back to the REST API." >&2
+          existing="$(gh pr list --head "$branch" --state open --json number --jq 'length')"
+          if [ "$existing" -gt 0 ]; then
+            echo "A pull request for $branch already exists."
+            exit 0
+          fi
+
+          pr_json="$(gh api --method POST "repos/${GH_REPO}/pulls" \
+            -f head="$branch" \
+            -f base=main \
+            -f title="Automated PR: ${branch}" \
+            -f body="Update the Dockerfile and Compose image tags to release version \`${VERSION}\`.")"
+          number="$(printf '%s' "$pr_json" | jq -r '.number')"
+          if [ -z "$number" ] || [ "$number" = "null" ]; then
+            echo "REST pull request creation returned no number." >&2
+            exit 1
+          fi
+          gh api --method POST "repos/${GH_REPO}/issues/${number}/labels" -f "labels[]=automated-pr"
+          echo "Created pull request #${number} via the REST API."

@@ -16,7 +16,7 @@ interface JobResponse {
 
 const program = new Command();
 program
-  .name("mr")
+  .name("gb")
   .description("Gasbyte CLI")
   .version("0.5.0-mvp")
   .option("--api <url>", "API base URL (default http://localhost:3000/api)")

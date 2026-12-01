@@ -21,6 +21,8 @@ three-process end-to-end smoke path and a production UI build.
   inference.
 - Relational database destination: typed tables, raw records, history, additive schema evolution,
   append/overwrite modes, and deduplicated merge modes.
+- BigQuery destination: dataset/table creation, raw and history tables, additive schema changes,
+  append/overwrite writes, and key-based upserts for deduplicated modes.
 - Destination-committed checkpoints; interrupted full refreshes resume when safe, while overwrite
   runs restart from the beginning.
 - Change data capture: consistent snapshot handoff, bounded streaming runs, commit-ordered cursor
@@ -146,23 +148,23 @@ The API token defaults to `dev-token-change-me`; change `GASBYTE_API_TOKEN` and
 ## CLI
 
 ```text
-mr source add|list|discover|rm
-mr dest add|list
-mr secret set|list|rm
-mr token create --name <name> --role admin|editor|viewer | list | rm
-mr alert add --name <name> --url <webhook> --events <events> | list | rm
-mr connection create|list|show|check|discover|sync|refresh|rm
-mr quality list|add|rm|run
-mr transform list|create|rm|run
-mr usage
-mr lineage
-mr job list|show|logs|cancel
-mr connector list|get|create --file <file>|test <name> --config <json>|rm
-mr admin export --out <file>
-mr admin import <file>
+gb source add|list|discover|rm
+gb dest add|list
+gb secret set|list|rm
+gb token create --name <name> --role admin|editor|viewer | list | rm
+gb alert add --name <name> --url <webhook> --events <events> | list | rm
+gb connection create|list|show|check|discover|sync|refresh|rm
+gb quality list|add|rm|run
+gb transform list|create|rm|run
+gb usage
+gb lineage
+gb job list|show|logs|cancel
+gb connector list|get|create --file <file>|test <name> --config <json>|rm
+gb admin export --out <file>
+gb admin import <file>
 ```
 
-Connector identifiers are installation-specific; discover them with `mr connector list`.
+Connector identifiers are installation-specific; discover them with `gb connector list`.
 
 Global flags: `--api <url>`, `--token <token>`, `--json`. Defaults come from
 `GASBYTE_API_URL`, `GASBYTE_API_TOKEN`, the local configuration file, then the generated token file.
@@ -170,12 +172,12 @@ Global flags: `--api <url>`, `--token <token>`, `--json`. Defaults come from
 Example connection creation using a connector identifier from the catalog:
 
 ```bash
-mr source add --name source --connector <connector-id> --config source.json
-mr dest add --name destination --connector <connector-id> --config destination.json
-mr connection create --name orders --source source --destination destination \
+gb source add --name source --connector <connector-id> --config source.json
+gb dest add --name destination --connector <connector-id> --config destination.json
+gb connection create --name orders --source source --destination destination \
   --stream public.orders --read incremental --write append_deduped \
   --cursor updated_at --pk id
-mr connection sync orders --follow
+gb connection sync orders --follow
 ```
 
 Schedules and policies are updated through `PATCH /api/connections/:id` or the web UI.
@@ -244,8 +246,8 @@ validation environment, with roughly 106–113 MB peak process memory.
   current environment.
 - Change data capture is implemented for one relational engine; additional engines, replay from an
   arbitrary position, and multiple active change streams per connection remain future work.
-- SQL transforms and quality checks currently target relational destinations and run after a sync or
-  on demand.
+- SQL transforms and quality checks currently target the Postgres destination and run after a sync or
+  on demand; the BigQuery destination is sync-only for now.
 - A transform or quality failure is recorded and alerted, but the data-load job remains successful.
 - Quality failure samples may contain source data; access is workspace-scoped, and field redaction is
   future work.

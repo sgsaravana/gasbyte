@@ -211,7 +211,7 @@ export async function maybeCheckSchema(
   if (evaluation.status === "pending") {
     throw new ConnectorError(
       "schema",
-      "source schema changed; review the pending diff and apply it (mr connection apply-schema or the UI)",
+      "source schema changed; review the pending diff and apply it (gb connection apply-schema or the UI)",
     );
   }
   if (evaluation.status === "paused") {
