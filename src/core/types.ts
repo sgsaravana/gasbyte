@@ -15,7 +15,8 @@ export interface JsonSchema {
   [key: string]: unknown;
 }
 
-export type ReadMode = "full_refresh" | "incremental";
+export type ReadMode = "full_refresh" | "incremental" | "cdc";
+export type DeleteMode = "soft" | "hard" | "ignore";
 export type WriteMode = "append" | "overwrite" | "append_deduped" | "overwrite_deduped";
 
 export interface SyncMode {
@@ -50,6 +51,8 @@ export interface ConfiguredStream {
   cursor: string | null;
   selectedFields: string[] | null;
   isResumable: boolean;
+  hashedFields?: string[];
+  deleteMode?: DeleteMode;
   syncMode: SyncMode;
 }
 
@@ -70,6 +73,10 @@ export interface StreamState {
 export interface ReadBatch {
   records: RecordMessage[];
   state: StreamState | null;
+  /** Present when the source detected an additive schema change. */
+  schema?: JsonSchema;
+  /** Present for change-data-capture batches. */
+  stats?: { slot: string; lsn: string; lagSeconds: number };
 }
 
 export interface CheckResult {
@@ -82,6 +89,8 @@ export interface ConnectorSpec {
   actorType: "source" | "destination";
   version: string;
   protocolVersion: string;
+  description?: string;
+  supportLevel?: "certified" | "community" | "custom";
   documentationUrl?: string;
   connectionSpecification: JsonSchema;
   capabilities: {
@@ -96,6 +105,8 @@ export interface ConnectorContext {
   signal: AbortSignal;
   logger: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string, extra?: JsonObject) => void;
   batchSize: number;
+  /** Called after the engine durably persists batch state. */
+  onStateCommitted?: (state: StreamState) => void | Promise<void>;
 }
 
 export interface SourceConnector {
@@ -123,6 +134,8 @@ export interface DestinationConnector {
     ctx: ConnectorContext,
   ): Promise<void>;
   finishStream?(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void>;
+  /** Truncate the destination stream and its raw/history tables. */
+  clearStream?(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void>;
 }
 
 export type Connector = SourceConnector | DestinationConnector;

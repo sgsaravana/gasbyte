@@ -99,7 +99,7 @@ export async function certifySource(
       add("read", false, publicError(error));
     }
 
-    if (first.cursor) {
+    if (first.supportedReadModes.includes("incremental") && first.cursorFields.length > 0) {
       const incremental = buildConfiguredStream({
         discovered: first,
         syncMode: { read: "incremental", write: "append" },

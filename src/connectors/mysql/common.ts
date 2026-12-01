@@ -1,0 +1,171 @@
+import { createConnection, type Connection, type ConnectionOptions } from "mysql2/promise";
+import { z } from "zod";
+import type { JsonSchema } from "../../core/types.ts";
+import { ConnectorError } from "../../core/errors.ts";
+
+export const mysqlConnectionSchema = z
+  .object({
+    url: z.string().min(1).optional(),
+    host: z.string().min(1).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    database: z.string().min(1).optional(),
+    user: z.string().min(1).optional(),
+    password: z.string().optional(),
+    ssl: z.boolean().optional(),
+  })
+  .refine((value) => Boolean(value.url) || Boolean(value.host && value.database && value.user), {
+    message: "provide either url or host, database and user",
+  });
+
+export type MysqlConnectionConfig = z.infer<typeof mysqlConnectionSchema>;
+
+export function parseMysqlConnection(config: unknown): MysqlConnectionConfig {
+  return mysqlConnectionSchema.parse(config);
+}
+
+function urlParts(config: MysqlConnectionConfig): URL | null {
+  if (!config.url) return null;
+  let url: URL;
+  try {
+    url = new URL(config.url);
+  } catch {
+    throw new ConnectorError("config", "invalid MySQL url");
+  }
+  if (url.protocol !== "mysql:" && url.protocol !== "mysql2:") {
+    throw new ConnectorError("config", `unsupported MySQL url protocol "${url.protocol}"`);
+  }
+  return url;
+}
+
+/** Database selected by the URL path, falling back to the database field. */
+export function databaseName(config: MysqlConnectionConfig): string | undefined {
+  const url = urlParts(config);
+  if (url) {
+    const path = url.pathname.replace(/^\/+/, "");
+    if (path) return decodeURIComponent(path);
+  }
+  return config.database;
+}
+
+function connectionOptions(config: MysqlConnectionConfig): ConnectionOptions {
+  const url = urlParts(config);
+  const host = (url?.hostname ?? config.host)?.replace(/^\[|\]$/g, "");
+  return {
+    host,
+    port: url?.port ? Number(url.port) : config.port,
+    user: url?.username ? decodeURIComponent(url.username) : config.user,
+    password: url ? decodeURIComponent(url.password) : config.password,
+    database: databaseName(config),
+    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+    connectTimeout: 10_000,
+    dateStrings: true,
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    multipleStatements: false,
+  };
+}
+
+export async function connectMysql(config: MysqlConnectionConfig): Promise<Connection> {
+  try {
+    return await createConnection(connectionOptions(config));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ConnectorError("config", `could not connect to MySQL: ${message}`, { cause: error });
+  }
+}
+
+export function quoteIdent(name: string): string {
+  if (name.includes("\u0000")) throw new ConnectorError("config", "identifier contains a NUL byte");
+  return `\`${name.replaceAll("`", "``")}\``;
+}
+
+export function qualified(schema: string, table: string): string {
+  return `${quoteIdent(schema)}.${quoteIdent(table)}`;
+}
+
+const INTEGER_TYPES: Record<string, true> = {
+  tinyint: true,
+  smallint: true,
+  mediumint: true,
+  int: true,
+  integer: true,
+  bigint: true,
+  year: true,
+};
+const NUMBER_TYPES: Record<string, true> = {
+  decimal: true,
+  numeric: true,
+  float: true,
+  double: true,
+  real: true,
+};
+const BINARY_TYPES: Record<string, true> = {
+  binary: true,
+  varbinary: true,
+  tinyblob: true,
+  blob: true,
+  mediumblob: true,
+  longblob: true,
+  bit: true,
+  geometry: true,
+  point: true,
+  linestring: true,
+  polygon: true,
+  multipoint: true,
+  multilinestring: true,
+  multipolygon: true,
+  geometrycollection: true,
+};
+
+export function columnJsonSchema(column: {
+  data_type: string;
+  column_type?: string;
+  is_nullable: string;
+}): JsonSchema {
+  const dataType = column.data_type.toLowerCase();
+  const nullable = column.is_nullable.toUpperCase() === "YES";
+  let schema: JsonSchema;
+  if (INTEGER_TYPES[dataType]) {
+    schema = { type: "integer" };
+  } else if (NUMBER_TYPES[dataType]) {
+    schema = { type: "number" };
+  } else if (dataType === "json") {
+    schema = { type: "object" };
+  } else if (dataType === "date") {
+    schema = { type: "string", format: "date" };
+  } else if (dataType === "datetime" || dataType === "timestamp") {
+    schema = { type: "string", format: "date-time" };
+  } else if (dataType === "time") {
+    schema = { type: "string", format: "time" };
+  } else if (BINARY_TYPES[dataType]) {
+    schema = { type: "string", format: "binary" };
+  } else if (dataType === "boolean" || dataType === "bool") {
+    schema = { type: "boolean" };
+  } else {
+    schema = { type: "string" };
+  }
+  if (nullable) {
+    const types = Array.isArray(schema.type) ? schema.type : schema.type ? [schema.type] : [];
+    schema = { ...schema, type: [...types, "null"] };
+  }
+  return schema;
+}
+
+export function isCursorCandidate(column: { data_type: string }): boolean {
+  const dataType = column.data_type.toLowerCase();
+  return (
+    Boolean(INTEGER_TYPES[dataType]) ||
+    Boolean(NUMBER_TYPES[dataType]) ||
+    ["date", "datetime", "timestamp", "time"].includes(dataType)
+  );
+}
+
+export const CURSOR_NAME_PRIORITY = ["updated_at", "updated", "modified_at", "modified", "created_at", "id"];
+
+export function sortCursorCandidates(names: string[]): string[] {
+  const rank = (name: string): number => {
+    const index = CURSOR_NAME_PRIORITY.indexOf(name.toLowerCase());
+    return index === -1 ? CURSOR_NAME_PRIORITY.length : index;
+  };
+  return [...names].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}

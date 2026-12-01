@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+  packages: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out the release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+
+      - name: Resolve version and image
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          if [ -z "$version" ]; then
+            echo "Release tag is empty." >&2
+            exit 1
+          fi
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: |
+            GASBYTE_VERSION=${{ steps.meta.outputs.version }}
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.version }}
+            ${{ steps.meta.outputs.image }}:latest
+
+      - name: Update version references on main
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+
+          git fetch origin main
+          git switch -C _release-version origin/main
+
+          if ! grep -qE '^ARG GASBYTE_VERSION=' Dockerfile; then
+            echo "Dockerfile is missing the ARG GASBYTE_VERSION marker." >&2
+            exit 1
+          fi
+          if ! grep -qE '^    image: ghcr\.io/' docker-compose.yml; then
+            echo "docker-compose.yml is missing a service image line." >&2
+            exit 1
+          fi
+
+          sed -i -E "s|^ARG GASBYTE_VERSION=.*|ARG GASBYTE_VERSION=${VERSION}|" Dockerfile
+          sed -i -E "s|^    image: ghcr\.io/.*|    image: ${IMAGE}:${VERSION}|" docker-compose.yml
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Dockerfile docker-compose.yml
+
+          if git diff --cached --quiet; then
+            echo "Version references already point at ${VERSION}; nothing to commit."
+            exit 0
+          fi
+
+          git commit -m "chore: release ${VERSION}"
+
+          if git push origin HEAD:main; then
+            echo "Updated main with release version ${VERSION}."
+            exit 0
+          fi
+
+          # Protected main branches reject direct pushes. Push a prefixed branch and
+          # open the labelled pull request here; pushes made with GITHUB_TOKEN do not
+          # trigger the Auto PR workflow.
+          safe_version="$(printf '%s' "$VERSION" | tr -c 'A-Za-z0-9._-' '-')"
+          branch="chore/release-${safe_version}"
+          git switch -c "$branch"
+          git push --force origin "$branch"
+
+          existing="$(gh pr list --head "$branch" --state open --json number --jq 'length')"
+          if [ "$existing" -gt 0 ]; then
+            echo "An open pull request already exists for $branch."
+            exit 0
+          fi
+
+          gh label create automated-pr \
+            --color 1d76db \
+            --description "Created automatically from a prefixed branch" || true
+
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "Automated PR: ${branch}" \
+            --body "Update the Dockerfile and Compose image tags to release version \`${VERSION}\`." \
+            --label automated-pr

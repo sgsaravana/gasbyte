@@ -29,6 +29,7 @@ import {
   type CatalogDiff,
 } from "../core/catalog.ts";
 import { stableHash, toJsonValue } from "../core/json.ts";
+import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { collectSecretValues, redact, resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
 import type { SecretBox } from "../core/crypto.ts";
 import { getDestinationConnector, getSourceConnector } from "../connectors/registry.ts";
@@ -46,6 +47,8 @@ export interface StreamSelection {
   cursor?: string | null;
   primaryKeys?: string[] | null;
   selectedFields?: string[] | null;
+  hashedFields?: string[];
+  deleteMode?: "soft" | "hard" | "ignore";
   selected?: boolean;
 }
 
@@ -243,6 +246,8 @@ export async function createConnectionFromSelection(
       selectedFields: configured.selectedFields,
       schema: configured.jsonSchema,
       isResumable: configured.isResumable,
+      hashedFields: selection.hashedFields ?? [],
+      deleteMode: selection.deleteMode ?? "soft",
     };
   });
 

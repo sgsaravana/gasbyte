@@ -15,8 +15,8 @@ three-process end-to-end smoke path and a production UI build.
 ### Data movement
 
 - Versioned connector protocol with record/state messages and contract tests.
-- Relational database source: catalog discovery, paged full refresh, and incremental reads with
-  cursor plus primary-key state.
+- Relational database sources: Postgres and MySQL catalog discovery, paged full refresh, and
+  incremental reads with cursor plus primary-key state.
 - HTTP source: declarative authentication, pagination, field extraction, cursor injection, and schema
   inference.
 - Relational database destination: typed tables, raw records, history, additive schema evolution,
@@ -118,6 +118,28 @@ The repository defines its install, test, build, demo, API, worker, and schedule
 
 For deployments, use the multi-process package or the cluster manifests under `deploy/`. The control
 plane needs an external relational database for metadata.
+
+### Docker Compose
+
+The repository includes a Compose stack with PostgreSQL, the API, a worker, and the scheduler.
+Images are built and pushed to GHCR when a release is published:
+
+```bash
+cp .env.example .env
+docker compose pull
+docker compose up -d
+```
+
+Open <http://localhost:3000>. If the GHCR package is private, authenticate first with a token that
+has `read:packages`:
+
+```bash
+echo "$GHCR_TOKEN" | docker login ghcr.io -u <github-user> --password-stdin
+```
+
+The API token defaults to `dev-token-change-me`; change `GASBYTE_API_TOKEN` and
+`GASBYTE_SECRET_KEY` in `.env` before exposing the instance. Data is kept in the `pgdata` and
+`gasbyte-data` volumes. The same stack is available from `deploy/compose/`.
 
 ---
 

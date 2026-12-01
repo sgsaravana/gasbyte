@@ -1,0 +1,54 @@
+name: Auto PR
+
+on:
+  push:
+    branches:
+      - "feature/**"
+      - "chore/**"
+      - "fix/**"
+      - "docs/**"
+      - "research/**"
+      - "perf/**"
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: auto-pr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  open-pull-request:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the pushed branch
+        uses: actions/checkout@v4
+
+      - name: Open a pull request when none exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          BASE_BRANCH: main
+        run: |
+          set -euo pipefail
+
+          existing="$(gh pr list --head "$BRANCH" --state open --json number --jq 'length')"
+          if [ "$existing" -gt 0 ]; then
+            echo "An open pull request already exists for $BRANCH; skipping."
+            exit 0
+          fi
+
+          # Ensure the label exists. If it already exists, gh exits non-zero; that is fine.
+          gh label create automated-pr \
+            --color 1d76db \
+            --description "Created automatically from a prefixed branch" || true
+
+          gh pr create \
+            --base "$BASE_BRANCH" \
+            --head "$BRANCH" \
+            --title "Automated PR: ${BRANCH}" \
+            --body "Automated pull request for branch \`${BRANCH}\`." \
+            --label automated-pr

@@ -5,4 +5,10 @@ data
 tests
 .pgdata
 .git
+.github
+deploy
+docs
+.env
+.env.*
 *.log
+AGENTS.md

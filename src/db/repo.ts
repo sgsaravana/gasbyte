@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
-import type { Catalog, JsonObject, JsonSchema, StreamState } from "../core/types.ts";
+import type { Catalog, DeleteMode, JsonObject, JsonSchema, ReadMode, StreamState } from "../core/types.ts";
 import type { EncryptedValue } from "../core/crypto.ts";
 
 export interface WorkspaceRow {
@@ -46,13 +46,15 @@ export interface StreamConfigRow {
   namespace: string;
   stream: string;
   selected: boolean;
-  read_mode: "full_refresh" | "incremental";
+  read_mode: ReadMode;
   write_mode: "append" | "overwrite" | "append_deduped" | "overwrite_deduped";
   cursor_field: string | null;
   primary_keys: string[];
   selected_fields: string[] | null;
   schema: JsonSchema;
   is_resumable: boolean;
+  hashed_fields: string[];
+  delete_mode: DeleteMode;
   updated_at: Date;
 }
 
@@ -204,13 +206,15 @@ export interface NewStreamConfig {
   namespace: string;
   stream: string;
   selected: boolean;
-  readMode: "full_refresh" | "incremental";
+  readMode: ReadMode;
   writeMode: "append" | "overwrite" | "append_deduped" | "overwrite_deduped";
   cursorField: string | null;
   primaryKeys: string[];
   selectedFields: string[] | null;
   schema: JsonSchema;
   isResumable: boolean;
+  hashedFields?: string[];
+  deleteMode?: DeleteMode;
 }
 
 export async function createConnection(
@@ -256,8 +260,8 @@ export async function createConnection(
       await client.query(
         `insert into stream_configs
            (connection_id, namespace, stream, selected, read_mode, write_mode, cursor_field,
-            primary_keys, selected_fields, schema, is_resumable)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+            primary_keys, selected_fields, schema, is_resumable, hashed_fields, delete_mode)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
         [
           id,
           stream.namespace,
@@ -270,6 +274,8 @@ export async function createConnection(
           stream.selectedFields,
           stream.schema,
           stream.isResumable,
+          stream.hashedFields ?? [],
+          stream.deleteMode ?? "soft",
         ],
       );
     }
@@ -404,6 +410,44 @@ export async function saveState(
      on conflict (connection_id, namespace, stream)
      do update set version = excluded.version, data = excluded.data, blob_uri = null, updated_at = now()`,
     [connectionId, namespace, stream, state.version, state.data],
+  );
+}
+
+export async function deleteState(
+  db: Db,
+  connectionId: string,
+  namespace: string,
+  stream: string,
+): Promise<void> {
+  await db.query("delete from states where connection_id = $1 and namespace = $2 and stream = $3", [
+    connectionId,
+    namespace,
+    stream,
+  ]);
+}
+
+export interface CdcStatus {
+  slot: string;
+  lastLsn: string;
+  lagSeconds: number;
+}
+
+export async function saveCdcStatus(
+  db: Db,
+  connectionId: string,
+  namespace: string,
+  stream: string,
+  status: CdcStatus,
+): Promise<void> {
+  await db.query(
+    `insert into cdc_status (connection_id, namespace, stream, slot, last_lsn, lag_seconds, updated_at)
+     values ($1, $2, $3, $4, $5, $6, now())
+     on conflict (connection_id, namespace, stream) do update set
+       slot = excluded.slot,
+       last_lsn = excluded.last_lsn,
+       lag_seconds = excluded.lag_seconds,
+       updated_at = now()`,
+    [connectionId, namespace, stream, status.slot, status.lastLsn, status.lagSeconds],
   );
 }
 
@@ -626,8 +670,8 @@ export async function insertStreamConfigIfMissing(
   await db.query(
     `insert into stream_configs
        (connection_id, namespace, stream, selected, read_mode, write_mode, cursor_field,
-        primary_keys, selected_fields, schema, is_resumable)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        primary_keys, selected_fields, schema, is_resumable, hashed_fields, delete_mode)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      on conflict (connection_id, namespace, stream) do update set
        schema = excluded.schema, is_resumable = excluded.is_resumable, updated_at = now()`,
     [
@@ -642,6 +686,8 @@ export async function insertStreamConfigIfMissing(
       stream.selectedFields,
       stream.schema,
       stream.isResumable,
+      stream.hashedFields ?? [],
+      stream.deleteMode ?? "soft",
     ],
   );
 }
@@ -662,11 +708,13 @@ export async function setStreamSelected(
 
 export interface StreamConfigPatch {
   selected?: boolean;
-  readMode?: "full_refresh" | "incremental";
+  readMode?: ReadMode;
   writeMode?: "append" | "overwrite" | "append_deduped" | "overwrite_deduped";
   cursorField?: string | null;
   primaryKeys?: string[];
   selectedFields?: string[] | null;
+  hashedFields?: string[];
+  deleteMode?: DeleteMode;
 }
 
 export async function updateStreamConfigRow(
@@ -688,6 +736,8 @@ export async function updateStreamConfigRow(
   if (patch.cursorField !== undefined) add("cursor_field", patch.cursorField);
   if (patch.primaryKeys !== undefined) add("primary_keys", patch.primaryKeys);
   if (patch.selectedFields !== undefined) add("selected_fields", patch.selectedFields);
+  if (patch.hashedFields !== undefined) add("hashed_fields", patch.hashedFields);
+  if (patch.deleteMode !== undefined) add("delete_mode", patch.deleteMode);
   if (sets.length === 0) {
     const existing = await db.query<StreamConfigRow>(
       "select * from stream_configs where connection_id = $1 and namespace = $2 and stream = $3",

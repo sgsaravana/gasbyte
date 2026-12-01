@@ -59,7 +59,7 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
     await createPgEndpoints(env);
     await env.db.query("create table src.drift (id bigint generated always as identity primary key, name text, updated_at timestamptz not null default now())");
     await env.db.query("insert into src.drift (name) select 'drift-' || g from generate_series(1, 5) g");
-    await api = await buildServer({
+    api = await buildServer({
       db: env.db,
       secretBox: env.secretBox,
       workspaceId: env.workspace.id,

@@ -40,6 +40,8 @@ function configuredFromRow(row: StreamConfigRow): ConfiguredStream {
     cursor: row.cursor_field,
     selectedFields: row.selected_fields,
     isResumable: row.is_resumable,
+    hashedFields: row.hashed_fields,
+    deleteMode: row.delete_mode,
     syncMode: { read: row.read_mode, write: row.write_mode },
   };
 }

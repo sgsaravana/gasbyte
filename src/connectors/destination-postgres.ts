@@ -69,6 +69,12 @@ function tableNames(
   return { schema: config.schema, table: base, raw: `_raw_${base}`, history: `${base}__history` };
 }
 
+/** Resolve the typed destination table for a stream without connecting. */
+export function destinationTableName(config: JsonObject, stream: string): { schema: string; table: string } {
+  const parsed = parseConfig(config);
+  return { schema: parsed.schema, table: safeTableName(`${parsed.prefix}${stream}`) };
+}
+
 function columnsOf(stream: ConfiguredStream): string[] {
   const all = Object.keys(stream.jsonSchema.properties ?? {});
   if (!stream.selectedFields) return all;
@@ -299,10 +305,10 @@ async function writeBatch(
         }
       }
 
-      if (deleted.length > 0 && primaryKey.length > 0 && stream.deleteMode !== "ignore") {
+      if (deleted.length > 0 && primaryKey.length > 0 && (stream.deleteMode ?? "soft") !== "ignore") {
         for (const record of deleted) {
           const pkValues = primaryKey.map((column) => record.data[column] ?? null);
-          if (stream.deleteMode === "hard") {
+          if ((stream.deleteMode ?? "soft") === "hard") {
             const where = primaryKey
               .map((column, index) => `${quoteIdent(column)} = $${index + 1}`)
               .join(" and ");
