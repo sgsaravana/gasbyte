@@ -1,8 +1,12 @@
 import { describe, expect, it } from "bun:test";
+import { BigQueryInt, BigQueryTimestamp } from "@google-cloud/bigquery";
 import type { ConfiguredStream } from "../../src/core/types.ts";
 import {
+  bigQueryFilterLiteral,
+  bigQueryJsonSchema,
   bigQueryTableId,
   bigQueryType,
+  bigQueryValue,
   deleteKeysSql,
   destinationTableName,
   fieldsForTable,
@@ -13,7 +17,8 @@ import {
   sqlLiteral,
 } from "../../src/connectors/bigquery/common.ts";
 import { destinationBigQuery } from "../../src/connectors/destination-bigquery.ts";
-import { getDestinationConnector } from "../../src/connectors/registry.ts";
+import { sourceBigQuery } from "../../src/connectors/source-bigquery.ts";
+import { getDestinationConnector, getSourceConnector } from "../../src/connectors/registry.ts";
 
 function stream(overrides: Partial<ConfiguredStream> = {}): ConfiguredStream {
   return {
@@ -126,5 +131,89 @@ describe("BigQuery destination connector", () => {
   it("requires project_id and dataset", () => {
     expect(() => parseBigQueryConfig({ dataset: "d" })).toThrow();
     expect(() => parseBigQueryConfig({ project_id: "p" })).toThrow();
+  });
+});
+
+describe("BigQuery source helpers", () => {
+  it("maps INFORMATION_SCHEMA columns to portable JSON schemas", () => {
+    expect(bigQueryJsonSchema({ data_type: "INT64", is_nullable: "NO" })).toEqual({
+      type: "integer",
+      "x-bigquery-type": "INT64",
+    });
+    expect(bigQueryJsonSchema({ data_type: "TIMESTAMP", is_nullable: "YES" })).toEqual({
+      type: ["string", "null"],
+      format: "date-time",
+      "x-bigquery-type": "TIMESTAMP",
+    });
+    expect(bigQueryJsonSchema({ data_type: "DATETIME", is_nullable: "NO" })).toEqual({
+      type: "string",
+      format: "date-time",
+      "x-bigquery-type": "DATETIME",
+    });
+    expect(bigQueryJsonSchema({ data_type: "BIGNUMERIC", is_nullable: "NO" })).toEqual({
+      type: "number",
+      "x-bigquery-type": "BIGNUMERIC",
+    });
+    expect(bigQueryJsonSchema({ data_type: "BYTES", is_nullable: "NO" })).toEqual({
+      type: "string",
+      format: "binary",
+      "x-bigquery-type": "BYTES",
+    });
+    expect(bigQueryJsonSchema({ data_type: "RECORD", is_nullable: "NO" })).toEqual({
+      type: "object",
+      "x-bigquery-type": "RECORD",
+    });
+    expect(bigQueryJsonSchema({ data_type: "ARRAY", is_nullable: "NO" })).toEqual({
+      type: "array",
+      "x-bigquery-type": "ARRAY",
+    });
+  });
+
+  it("normalizes client value wrappers into JSON", () => {
+    expect(bigQueryValue(new BigQueryTimestamp("2026-01-02T03:04:05Z"))).toBe("2026-01-02T03:04:05.000Z");
+    expect(bigQueryValue(new BigQueryInt("9007199254740993"))).toBe("9007199254740993");
+    expect(bigQueryValue({ at: new Date("2026-01-02T00:00:00Z"), nested: [new BigQueryInt(7)] })).toEqual({
+      at: "2026-01-02T00:00:00.000Z",
+      nested: ["7"],
+    });
+  });
+
+  it("builds predicates with the original temporal type", () => {
+    expect(
+      bigQueryFilterLiteral("2026-01-02T03:04:05.000Z", {
+        type: "string",
+        format: "date-time",
+        "x-bigquery-type": "TIMESTAMP",
+      }),
+    ).toBe("TIMESTAMP '2026-01-02T03:04:05.000Z'");
+    expect(
+      bigQueryFilterLiteral("2026-01-02 03:04:05", {
+        type: "string",
+        format: "date-time",
+        "x-bigquery-type": "DATETIME",
+      }),
+    ).toBe("DATETIME '2026-01-02 03:04:05'");
+    expect(bigQueryFilterLiteral("123.45", { type: "number", "x-bigquery-type": "NUMERIC" })).toBe(
+      "CAST('123.45' AS NUMERIC)",
+    );
+    expect(bigQueryFilterLiteral(42, { type: "integer", "x-bigquery-type": "INT64" })).toBe(
+      "CAST('42' AS INT64)",
+    );
+    expect(bigQueryFilterLiteral("O'Hare", { type: "string", "x-bigquery-type": "STRING" })).toBe("'O\\'Hare'");
+  });
+});
+
+describe("BigQuery source connector", () => {
+  it("is registered with the expected read modes", () => {
+    expect(sourceBigQuery.spec.name).toBe("source-bigquery");
+    expect(sourceBigQuery.spec.actorType).toBe("source");
+    expect(sourceBigQuery.spec.capabilities.readModes).toEqual(["full_refresh", "incremental"]);
+    expect(sourceBigQuery.spec.capabilities.transport).toEqual(["stdio"]);
+    expect(getSourceConnector("source-bigquery")).toBe(sourceBigQuery);
+  });
+
+  it("rejects an empty config before connecting", async () => {
+    await expect(sourceBigQuery.check({})).rejects.toThrow();
+    await expect(sourceBigQuery.discover({})).rejects.toThrow();
   });
 });

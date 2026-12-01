@@ -1,6 +1,8 @@
+import { BigQuery, type BigQueryOptions } from "@google-cloud/bigquery";
 import { z } from "zod";
 import type { ConfiguredStream, JsonObject, JsonSchema, JsonValue } from "../../core/types.ts";
 import { safeTableName } from "../../core/catalog.ts";
+import { ConnectorError, publicError } from "../../core/errors.ts";
 
 export const bigQueryConfigSchema = z.object({
   project_id: z.string().min(1),
@@ -25,12 +27,40 @@ export function parseBigQueryConfig(config: JsonObject): BigQueryConfig {
   return bigQueryConfigSchema.parse(config);
 }
 
+export function bigQueryClientOptions(config: BigQueryConfig): BigQueryOptions {
+  const options: BigQueryOptions = { projectId: config.project_id };
+  if (config.location) options.location = config.location;
+  if (config.key_file) options.keyFilename = config.key_file;
+  if (config.credentials) {
+    options.credentials = config.credentials as NonNullable<BigQueryOptions["credentials"]>;
+  } else if (config.credentials_json) {
+    try {
+      options.credentials = JSON.parse(config.credentials_json) as NonNullable<BigQueryOptions["credentials"]>;
+    } catch (error) {
+      throw new ConnectorError("config", `credentials_json is not valid JSON: ${publicError(error)}`);
+    }
+  }
+  return options;
+}
+
+export function createBigQueryClient(config: BigQueryConfig): BigQuery {
+  return new BigQuery(bigQueryClientOptions(config));
+}
+
 export function bigQueryTableId(config: BigQueryConfig, stream: string): string {
   return safeTableName(`${config.prefix}${stream}`);
 }
 
+export function qualifiedBigQueryTableIn(config: BigQueryConfig, dataset: string, table: string): string {
+  return `${quoteIdent(config.project_id)}.${quoteIdent(dataset)}.${quoteIdent(table)}`;
+}
+
 export function qualifiedBigQueryTable(config: BigQueryConfig, table: string): string {
-  return `${quoteIdent(config.project_id)}.${quoteIdent(config.dataset)}.${quoteIdent(table)}`;
+  return qualifiedBigQueryTableIn(config, config.dataset, table);
+}
+
+export function bigQueryInformationSchema(config: BigQueryConfig, dataset: string, view: string): string {
+  return `${quoteIdent(`${config.project_id}.${dataset}`)}.INFORMATION_SCHEMA.${view}`;
 }
 
 export function destinationTableName(
@@ -66,6 +96,110 @@ export function bigQueryType(schema: JsonSchema): string {
     default:
       return "STRING";
   }
+}
+
+/** Map a BigQuery INFORMATION_SCHEMA column to a portable JSON schema. */
+export function bigQueryJsonSchema(column: {
+  data_type: string;
+  is_nullable?: string;
+}): JsonSchema {
+  const dataType = column.data_type.toUpperCase();
+  const nullable = (column.is_nullable ?? "YES").toUpperCase() === "YES";
+  let schema: JsonSchema;
+  switch (dataType) {
+    case "INT64":
+    case "INTEGER":
+    case "INT":
+    case "SMALLINT":
+    case "TINYINT":
+    case "BYTEINT":
+      schema = { type: "integer" };
+      break;
+    case "FLOAT64":
+    case "FLOAT":
+    case "NUMERIC":
+    case "BIGNUMERIC":
+    case "DECIMAL":
+    case "BIGDECIMAL":
+      schema = { type: "number" };
+      break;
+    case "BOOL":
+    case "BOOLEAN":
+      schema = { type: "boolean" };
+      break;
+    case "DATE":
+      schema = { type: "string", format: "date" };
+      break;
+    case "DATETIME":
+      schema = { type: "string", format: "date-time" };
+      break;
+    case "TIMESTAMP":
+      schema = { type: "string", format: "date-time" };
+      break;
+    case "TIME":
+      schema = { type: "string", format: "time" };
+      break;
+    case "BYTES":
+      schema = { type: "string", format: "binary" };
+      break;
+    case "JSON":
+      schema = { type: "object" };
+      break;
+    case "RECORD":
+    case "STRUCT":
+      schema = { type: "object" };
+      break;
+    case "ARRAY":
+    case "REPEATED":
+      schema = { type: "array" };
+      break;
+    default:
+      schema = { type: "string" };
+      break;
+  }
+  schema["x-bigquery-type"] = dataType;
+  if (nullable) {
+    if (schema.type === "array") {
+      schema.type = ["array", "null"];
+    } else if (Array.isArray(schema.type)) {
+      schema.type = [...schema.type, "null"];
+    } else if (schema.type) {
+      schema.type = [schema.type, "null"];
+    }
+  }
+  return schema;
+}
+
+/** The original BigQuery type retained on a discovered JSON schema property. */
+export function bigQueryNativeType(schema: JsonSchema): string | undefined {
+  const native = schema["x-bigquery-type"];
+  return typeof native === "string" ? native.toUpperCase() : undefined;
+}
+
+/** Normalize BigQuery client wrappers (dates, timestamps, big integers) into JSON. */
+export function bigQueryValue(value: unknown): JsonValue {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Date) return value.toISOString();
+  if (Buffer.isBuffer(value)) return value.toString("base64");
+  if (Array.isArray(value)) return value.map((entry) => bigQueryValue(entry));
+  if (typeof value === "object") {
+    const candidate = value as { value?: unknown; type?: unknown; constructor?: { name?: string } };
+    const className = candidate.constructor?.name ?? "";
+    if (className.startsWith("BigQuery") || className === "Geography" || className === "BigQueryRange") {
+      return candidate.value === undefined ? null : bigQueryValue(candidate.value);
+    }
+    if (className === "BigQueryInt" && candidate.value !== undefined) return String(candidate.value);
+    const out: JsonObject = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      out[key] = bigQueryValue(entry);
+    }
+    return out;
+  }
+  return String(value);
 }
 
 export function typedFields(stream: ConfiguredStream): BigQueryField[] {
@@ -109,6 +243,35 @@ function escapeString(value: string): string {
     .replaceAll("\n", "\\n")
     .replaceAll("\r", "\\r")
     .replaceAll("\t", "\\t");
+}
+
+/** Literal for read-side predicates, honoring the original BigQuery temporal type. */
+export function bigQueryFilterLiteral(value: JsonValue | undefined, schema: JsonSchema): string {
+  const native = bigQueryNativeType(schema);
+  if (value === null || value === undefined) {
+    return `CAST(NULL AS ${native ?? bigQueryType(schema)})`;
+  }
+  const text = String(value);
+  switch (native) {
+    case "DATETIME":
+      return `DATETIME '${escapeString(text)}'`;
+    case "TIMESTAMP":
+      return `TIMESTAMP '${escapeString(text)}'`;
+    case "DATE":
+      return `DATE '${escapeString(text)}'`;
+    case "TIME":
+      return `TIME '${escapeString(text)}'`;
+    case "BYTES":
+      return `FROM_BASE64('${escapeString(text)}')`;
+    case "NUMERIC":
+    case "DECIMAL":
+      return `CAST('${escapeString(text)}' AS NUMERIC)`;
+    case "BIGNUMERIC":
+    case "BIGDECIMAL":
+      return `CAST('${escapeString(text)}' AS BIGNUMERIC)`;
+    default:
+      return sqlLiteral(value, schema);
+  }
 }
 
 /** BigQuery SQL literal for one typed value. Nulls are cast so UNION ALL columns keep their type. */

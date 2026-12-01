@@ -5,6 +5,8 @@ import { parseManifest } from "../cdk/manifest.ts";
 import { buildDeclarativeSource } from "../cdk/declarative.ts";
 import { destinationPostgres } from "./destination-postgres.ts";
 import { destinationBigQuery } from "./destination-bigquery.ts";
+import { destinationMysql } from "./destination-mysql.ts";
+import { sourceBigQuery } from "./source-bigquery.ts";
 import { sourceHttp } from "./source-http.ts";
 import { sourceMysql } from "./source-mysql.ts";
 import { sourcePostgres } from "./source-postgres.ts";
@@ -14,10 +16,12 @@ import { listCustomConnectorDefs, type ConnectorDefRow } from "./custom.ts";
 const CONNECTORS: Record<string, Connector> = {
   [sourcePostgres.spec.name]: sourcePostgres,
   [sourceMysql.spec.name]: sourceMysql,
+  [sourceBigQuery.spec.name]: sourceBigQuery,
   [sourceHttp.spec.name]: sourceHttp,
   [sourceSinger.spec.name]: sourceSinger,
   [destinationPostgres.spec.name]: destinationPostgres,
   [destinationBigQuery.spec.name]: destinationBigQuery,
+  [destinationMysql.spec.name]: destinationMysql,
 };
 
 const customCache = new Map<string, { key: string; connector: SourceConnector }>();
