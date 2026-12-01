@@ -131,18 +131,35 @@ jobs:
             exit 0
           fi
 
+          release_title="chore: release ${VERSION}"
+          release_body="Update Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`.
+
+          - Dockerfile: ARG GASBYTE_VERSION
+          - docker-compose.yml: service image tags
+          - deploy/helm/gasbyte/Chart.yaml: version and appVersion
+          - deploy/helm/gasbyte/values.yaml: repository and tag"
+
           gh label create automated-pr \
             --color 1d76db \
             --description "Created automatically from a prefixed branch" \
             --force
+          gh label create chore \
+            --color cfd3d7 \
+            --description "Release notes category: chore" \
+            --force
+          gh label create skip-changelog \
+            --color ededed \
+            --description "Exclude this pull request from generated release notes" \
+            --force
 
+          release_labels=(--label automated-pr --label chore --label skip-changelog)
           for attempt in 1 2 3; do
             if gh pr create \
               --base main \
               --head "$branch" \
-              --title "Automated PR: ${branch}" \
-              --body "Update the Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`." \
-              --label automated-pr; then
+              --title "$release_title" \
+              --body "$release_body" \
+              "${release_labels[@]}"; then
               exit 0
             fi
 
@@ -167,12 +184,15 @@ jobs:
           pr_json="$(gh api --method POST "repos/${GH_REPO}/pulls" \
             -f head="$branch" \
             -f base=main \
-            -f title="Automated PR: ${branch}" \
-            -f body="Update the Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`.")"
+            -f title="$release_title" \
+            -f body="$release_body")"
           number="$(printf '%s' "$pr_json" | jq -r '.number')"
           if [ -z "$number" ] || [ "$number" = "null" ]; then
             echo "REST pull request creation returned no number." >&2
             exit 1
           fi
-          gh api --method POST "repos/${GH_REPO}/issues/${number}/labels" -f "labels[]=automated-pr"
+          gh api --method POST "repos/${GH_REPO}/issues/${number}/labels" \
+            -f "labels[]=automated-pr" \
+            -f "labels[]=chore" \
+            -f "labels[]=skip-changelog"
           echo "Created pull request #${number} via the REST API."

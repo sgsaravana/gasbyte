@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Check out the pushed branch
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Open a pull request when none exists
         env:
@@ -41,19 +43,53 @@ jobs:
             exit 0
           fi
 
-          # Ensure the label exists and keep its color/description current.
+          # Use the branch's first commit as the PR title so generated release notes
+          # describe the change instead of the branch name.
+          commits="$(git log --reverse --format='%s' "origin/${BASE_BRANCH}..HEAD")"
+          title="$(printf '%s\n' "$commits" | sed '/^$/d' | head -n1)"
+          if [ -z "$title" ]; then
+            title="$(git log -1 --format='%s')"
+          fi
+          if [ -z "$title" ]; then
+            title="Changes from ${BRANCH}"
+          fi
+
+          body="$(printf '%s\n' "$commits" | sed '/^$/d' | sed 's/^/- /')"
+          if [ -z "$body" ]; then
+            body="- ${title}"
+          fi
+          body="${body}
+
+          Branch: \`${BRANCH}\`"
+
+          case "$BRANCH" in
+            feature/*) release_label="feature" ;;
+            fix/*) release_label="fix" ;;
+            perf/*) release_label="performance" ;;
+            docs/*) release_label="documentation" ;;
+            research/*) release_label="research" ;;
+            chore/*) release_label="chore" ;;
+            *) release_label="chore" ;;
+          esac
+
+          # Ensure the labels exist and keep their color/description current.
           gh label create automated-pr \
             --color 1d76db \
             --description "Created automatically from a prefixed branch" \
             --force
+          gh label create "$release_label" \
+            --color 0e8a16 \
+            --description "Release notes category: ${release_label}" \
+            --force
 
+          labels=(--label automated-pr --label "$release_label")
           for attempt in 1 2 3; do
             if gh pr create \
               --base "$BASE_BRANCH" \
               --head "$BRANCH" \
-              --title "Automated PR: ${BRANCH}" \
-              --body "Automated pull request for branch \`${BRANCH}\`." \
-              --label automated-pr; then
+              --title "$title" \
+              --body "$body" \
+              "${labels[@]}"; then
               exit 0
             fi
 
@@ -78,12 +114,14 @@ jobs:
           pr_json="$(gh api --method POST "repos/${GH_REPO}/pulls" \
             -f head="$BRANCH" \
             -f base="$BASE_BRANCH" \
-            -f title="Automated PR: ${BRANCH}" \
-            -f body="Automated pull request for branch \`${BRANCH}\`.")"
+            -f title="$title" \
+            -f body="$body")"
           number="$(printf '%s' "$pr_json" | jq -r '.number')"
           if [ -z "$number" ] || [ "$number" = "null" ]; then
             echo "REST pull request creation returned no number." >&2
             exit 1
           fi
-          gh api --method POST "repos/${GH_REPO}/issues/${number}/labels" -f "labels[]=automated-pr"
+          gh api --method POST "repos/${GH_REPO}/issues/${number}/labels" \
+            -f "labels[]=automated-pr" \
+            -f "labels[]=${release_label}"
           echo "Created pull request #${number} via the REST API."
