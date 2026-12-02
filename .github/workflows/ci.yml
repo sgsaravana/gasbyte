@@ -7,10 +7,6 @@ on:
       - main
       - "feature/**"
       - "fix/**"
-      - "chore/**"
-      - "docs/**"
-      - "research/**"
-      - "perf/**"
   workflow_call:
 
 permissions:
