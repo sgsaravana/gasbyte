@@ -1,4 +1,4 @@
 import packageJson from "../../package.json";
 
-/** Single source of truth for the product version: package.json. */
-export const VERSION: string = packageJson.version;
+/** Runtime build version, falling back to package.json for local development. */
+export const VERSION: string = process.env.GASBYTE_VERSION || packageJson.version;
