@@ -41,14 +41,30 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
+export interface ConfigSchema {
+  type?: string | string[];
+  format?: string;
+  title?: string;
+  description?: string;
+  default?: unknown;
+  enum?: unknown[];
+  properties?: Record<string, ConfigSchema>;
+  items?: ConfigSchema;
+  required?: string[];
+}
+
 export interface ConnectorSpec {
   name: string;
   actorType: "source" | "destination";
   version: string;
   description?: string;
   supportLevel?: "certified" | "community" | "custom";
-  connectionSpecification: unknown;
+  connectionSpecification: ConfigSchema;
   capabilities: { readModes?: string[]; writeModes?: string[] };
+}
+
+export interface SecretList {
+  secrets: string[];
 }
 
 export interface SourceRow {

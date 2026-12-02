@@ -8,6 +8,7 @@ import type {
   Schedule,
   SchemaEvaluation,
   StreamConfigRow,
+  ConfigSchema,
   ConnectorSpec,
   DestinationRow,
   Job,
@@ -16,8 +17,9 @@ import type {
   StreamSchema,
 } from "./api.ts";
 import { Unauthorized, api, getToken, setToken } from "./api.ts";
+import { SECRET_PREFIX, configFromForm, defaultFormValues, redactConfig, schemaType, splitConnectionUrl } from "./config-form.ts";
 
-type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs";
+type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets";
 
 interface StreamChoice {
   enabled: boolean;
@@ -47,6 +49,7 @@ export function App() {
   const [destinations, setDestinations] = useState<DestinationRow[]>([]);
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [connectors, setConnectors] = useState<ConnectorSpec[]>([]);
+  const [secrets, setSecrets] = useState<string[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeJob, setActiveJob] = useState<string | null>(null);
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
@@ -54,19 +57,21 @@ export function App() {
   const [showNew, setShowNew] = useState(false);
 
   const load = useCallback(async () => {
-    const [sourceResponse, destinationResponse, connectionResponse, connectorResponse, jobResponse] =
+    const [sourceResponse, destinationResponse, connectionResponse, connectorResponse, jobResponse, secretResponse] =
       await Promise.all([
         api<{ sources: SourceRow[] }>("/sources"),
         api<{ destinations: DestinationRow[] }>("/destinations"),
         api<{ connections: ConnectionSummary[] }>("/connections"),
         api<{ connectors: ConnectorSpec[] }>("/connectors"),
         api<{ jobs: Job[] }>("/jobs?limit=50"),
+        api<{ secrets: string[] }>("/secrets"),
       ]);
     setSources(sourceResponse.sources);
     setDestinations(destinationResponse.destinations);
     setConnections(connectionResponse.connections);
     setConnectors(connectorResponse.connectors);
     setJobs(jobResponse.jobs);
+    setSecrets(secretResponse.secrets);
   }, []);
 
   const start = useCallback(async () => {
@@ -246,9 +251,14 @@ export function App() {
             kind={tab}
             connectors={connectors.filter((connector) => connector.actorType === (tab === "sources" ? "source" : "destination"))}
             rows={tab === "sources" ? sources : destinations}
+            secrets={secrets}
             onChanged={load}
             onError={setError}
           />
+        ) : null}
+
+        {tab === "secrets" ? (
+          <Secrets secrets={secrets} onChanged={load} onError={setError} />
         ) : null}
 
         {tab === "jobs" ? (
@@ -520,31 +530,298 @@ function StreamPicker(props: {
   );
 }
 
+function SecretSelect(props: {
+  secrets: string[];
+  value: unknown;
+  onChange: (value: string) => void;
+}) {
+  if (props.secrets.length === 0) return null;
+  const current = typeof props.value === "string" && props.value.startsWith(SECRET_PREFIX) ? props.value : "";
+  const known = new Set(props.secrets.map((name) => `${SECRET_PREFIX}${name}`));
+  return (
+    <select className="secret-picker" value={current} onChange={(event) => props.onChange(event.target.value)}>
+      <option value="">use inline value</option>
+      {current && !known.has(current) ? <option value={current}>{current}</option> : null}
+      {props.secrets.map((name) => (
+        <option key={name} value={`${SECRET_PREFIX}${name}`}>
+          secret: {name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function ConfigField(props: {
+  name: string;
+  schema: ConfigSchema;
+  value: unknown;
+  required: boolean;
+  secrets: string[];
+  onChange: (value: unknown) => void;
+}) {
+  const { name, schema, value, required, secrets, onChange } = props;
+  const type = schemaType(schema);
+  const label = `${schema.title ?? name.replaceAll("_", " ")}${required ? " *" : ""}`;
+  const hint = schema.description ? <span className="muted small">{schema.description}</span> : null;
+
+  if (type === "boolean") {
+    return (
+      <label className="config-checkbox">
+        <span>
+          <input type="checkbox" checked={value === true} onChange={(event) => onChange(event.target.checked)} /> {label}
+        </span>
+        {hint}
+      </label>
+    );
+  }
+
+  if (Array.isArray(schema.enum)) {
+    return (
+      <label>
+        {label}
+        <select value={String(value ?? "")} onChange={(event) => onChange(event.target.value)}>
+          <option value="">select…</option>
+          {schema.enum.map((option) => (
+            <option key={String(option)} value={String(option)}>
+              {String(option)}
+            </option>
+          ))}
+        </select>
+        {hint}
+      </label>
+    );
+  }
+
+  if (type === "object") {
+    return (
+      <label>
+        {label}
+        <textarea
+          rows={4}
+          value={String(value ?? "")}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder="{}"
+        />
+        {hint}
+      </label>
+    );
+  }
+
+  if (type === "array") {
+    return (
+      <label>
+        {label}
+        <input
+          value={String(value ?? "")}
+          onChange={(event) => onChange(event.target.value)}
+          placeholder="comma-separated values"
+        />
+        {hint}
+      </label>
+    );
+  }
+
+  return (
+    <label>
+      {label}
+      <input
+        type={schema.format === "password" ? "password" : type === "integer" || type === "number" ? "number" : "text"}
+        value={String(value ?? "")}
+        onChange={(event) => onChange(event.target.value)}
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <SecretSelect secrets={secrets} value={value} onChange={onChange} />
+      {hint}
+    </label>
+  );
+}
+
+function DynamicConfigForm(props: {
+  schema: ConfigSchema;
+  values: Record<string, unknown>;
+  secrets: string[];
+  onChange: (values: Record<string, unknown>) => void;
+}) {
+  const { schema, values, secrets, onChange } = props;
+  const properties = Object.entries(schema.properties ?? {});
+  const [urlError, setUrlError] = useState<string | null>(null);
+
+  if (properties.length === 0) {
+    return <p className="muted">This connector has no configuration fields.</p>;
+  }
+
+  const splitUrl = () => {
+    try {
+      onChange(splitConnectionUrl(schema, values));
+      setUrlError(null);
+    } catch {
+      setUrlError("Enter a complete URL such as postgres://user:pass@host:5432/db.");
+    }
+  };
+
+  return (
+    <div className="config-fields">
+      {properties.map(([name, property]) => (
+        <div className="config-field" key={name}>
+          <ConfigField
+            name={name}
+            schema={property}
+            value={values[name]}
+            required={schema.required?.includes(name) ?? false}
+            secrets={secrets}
+            onChange={(value) => onChange({ ...values, [name]: value })}
+          />
+          {name === "url" && schema.properties?.host ? (
+            <button type="button" className="ghost small" onClick={splitUrl}>
+              Split URL into fields
+            </button>
+          ) : null}
+        </div>
+      ))}
+      {urlError ? <p className="error small">{urlError}</p> : null}
+    </div>
+  );
+}
+
+function Secrets(props: {
+  secrets: string[];
+  onChanged: () => Promise<void>;
+  onError: (message: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const create = async () => {
+    setBusy(true);
+    try {
+      if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
+        throw new Error("secret names may contain letters, numbers, dot, dash and underscore");
+      }
+      if (!value) throw new Error("secret value is empty");
+      await api("/secrets", { method: "POST", body: JSON.stringify({ name, value }) });
+      setName("");
+      setValue("");
+      await props.onChanged();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (secret: string) => {
+    try {
+      await api(`/secrets/${encodeURIComponent(secret)}`, { method: "DELETE" });
+      await props.onChanged();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
+  return (
+    <section>
+      <div className="section-head">
+        <h2>Secrets</h2>
+        <span className="muted small">Encrypted at rest. Values are never displayed after creation.</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Reference</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {props.secrets.map((secret) => (
+            <tr key={secret}>
+              <td>{secret}</td>
+              <td className="mono small">{`secret://${secret}`}</td>
+              <td>
+                <button className="ghost" onClick={() => void remove(secret)}>
+                  Delete
+                </button>
+              </td>
+            </tr>
+          ))}
+          {props.secrets.length === 0 ? (
+            <tr>
+              <td colSpan={3} className="muted">
+                No secrets yet.
+              </td>
+            </tr>
+          ) : null}
+        </tbody>
+      </table>
+
+      <div className="card">
+        <h3>Add secret</h3>
+        <div className="grid-2">
+          <label>
+            Name
+            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="gcp-bigquery" />
+          </label>
+        </div>
+        <label>
+          Value
+          <textarea
+            rows={5}
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            placeholder="Paste the service account JSON, password, token, or other secret"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <p className="muted small">
+          Select a secret from any configuration field that supports it, or enter <code>secret://name</code> directly.
+        </p>
+        <button disabled={busy || !name || !value} onClick={() => void create()}>
+          Save secret
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function Endpoints(props: {
   kind: "sources" | "destinations";
   connectors: ConnectorSpec[];
   rows: Array<SourceRow | DestinationRow>;
+  secrets: string[];
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
   const [name, setName] = useState("");
   const [connector, setConnector] = useState(props.connectors[0]?.name ?? "");
-  const [config, setConfig] = useState('{\n  "url": "postgres://user:pass@localhost:5432/db",\n  "schemas": ["public"]\n}');
+  const [values, setValues] = useState<Record<string, unknown>>({});
   const [busy, setBusy] = useState(false);
+  const selected = props.connectors.find((item) => item.name === connector);
+  const schema = selected?.connectionSpecification ?? { type: "object", properties: {} };
 
   useEffect(() => {
+    setName("");
     setConnector(props.connectors[0]?.name ?? "");
-  }, [props.connectors]);
+  }, [props.kind, props.connectors]);
+
+  useEffect(() => {
+    const next = props.connectors.find((item) => item.name === connector);
+    setValues(defaultFormValues(next?.connectionSpecification ?? {}));
+  }, [connector, props.connectors]);
 
   const submit = async () => {
     setBusy(true);
     try {
-      const parsed = JSON.parse(config) as Record<string, unknown>;
+      const parsed = configFromForm(schema, values);
+      if (Object.keys(parsed).length === 0) throw new Error("configure at least one field");
       await api(`/${props.kind}`, {
         method: "POST",
         body: JSON.stringify({ name, connector, config: parsed }),
       });
       setName("");
+      setValues(defaultFormValues(schema));
       await props.onChanged();
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
@@ -581,7 +858,7 @@ function Endpoints(props: {
             <tr key={row.id}>
               <td>{row.name}</td>
               <td>{row.connector}</td>
-              <td className="mono small">{JSON.stringify(row.config)}</td>
+              <td className="mono small">{redactConfig(row.config)}</td>
               <td>
                 <button className="ghost" onClick={() => void remove(row.id)}>
                   Delete
@@ -617,10 +894,16 @@ function Endpoints(props: {
             </select>
           </label>
         </div>
-        <label>
-          Config JSON
-          <textarea rows={6} value={config} onChange={(event) => setConfig(event.target.value)} />
-        </label>
+        {selected?.description ? <p className="muted small">{selected.description}</p> : null}
+        <DynamicConfigForm
+          schema={schema}
+          values={values}
+          secrets={props.secrets}
+          onChange={setValues}
+        />
+        <p className="muted small">
+          Reference a saved secret by selecting it under a field; it is submitted as <code>secret://name</code>.
+        </p>
         <button disabled={busy || !name || !connector} onClick={() => void submit()}>
           Create
         </button>

@@ -2,6 +2,8 @@
 ARG GASBYTE_VERSION=1.0.0-beta.3
 
 FROM oven/bun:1 AS build
+ARG GASBYTE_VERSION
+ENV GASBYTE_VERSION=${GASBYTE_VERSION}
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile

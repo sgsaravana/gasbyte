@@ -46,6 +46,15 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "image=$image" >> "$GITHUB_OUTPUT"
 
+      # The release tag points at the commit before the version bump. Apply the
+      # version to this checkout so the image's package.json, API, CLI and web UI
+      # all report the release version, not the previous one.
+      - name: Prepare release version files
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: node scripts/set-version.mjs "$VERSION" "$IMAGE"
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
@@ -78,6 +87,8 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Discard the pre-build version edits; recreate them on main below.
+          git restore .
           git fetch origin main
           git switch -C _release-version origin/main
 

@@ -11,7 +11,7 @@ export default defineConfig({
   root,
   plugins: [react()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_VERSION__: JSON.stringify(process.env.GASBYTE_VERSION || pkg.version),
   },
   build: {
     outDir: "dist",
