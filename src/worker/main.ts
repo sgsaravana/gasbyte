@@ -1,5 +1,6 @@
 import { bootstrap } from "../runtime/bootstrap.ts";
 import { runWorker } from "../runtime/worker.ts";
+import { blobStoreFromEnv } from "../runtime/blob-store.ts";
 
 const runtime = await bootstrap();
 const pollMs = Number(process.env.GASBYTE_WORKER_POLL_MS ?? 1000);
@@ -20,6 +21,7 @@ await runWorker({
   secretBox: runtime.secretBox,
   pollMs,
   batchSize,
+  blobs: blobStoreFromEnv(),
   shouldStop: () => stopping,
 });
 await runtime.db.close();

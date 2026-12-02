@@ -15,7 +15,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   publish:
+    needs: verify
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -77,37 +81,12 @@ jobs:
           git fetch origin main
           git switch -C _release-version origin/main
 
-          if ! grep -qE '^ARG GASBYTE_VERSION=' Dockerfile; then
-            echo "Dockerfile is missing the ARG GASBYTE_VERSION marker." >&2
-            exit 1
-          fi
-          if ! grep -qE '^    image: ghcr\.io/' docker-compose.yml; then
-            echo "docker-compose.yml is missing a service image line." >&2
-            exit 1
-          fi
-          for marker in '^version:' '^appVersion:'; do
-            if ! grep -qE "$marker" deploy/helm/gasbyte/Chart.yaml; then
-              echo "deploy/helm/gasbyte/Chart.yaml is missing the $marker marker." >&2
-              exit 1
-            fi
-          done
-          for marker in '^  repository:' '^  tag:'; do
-            if ! grep -qE "$marker" deploy/helm/gasbyte/values.yaml; then
-              echo "deploy/helm/gasbyte/values.yaml is missing the $marker marker." >&2
-              exit 1
-            fi
-          done
-
-          sed -i -E "s|^ARG GASBYTE_VERSION=.*|ARG GASBYTE_VERSION=${VERSION}|" Dockerfile
-          sed -i -E "s|^    image: ghcr\.io/.*|    image: ${IMAGE}:${VERSION}|" docker-compose.yml
-          sed -i -E "s|^version:.*|version: ${VERSION}|" deploy/helm/gasbyte/Chart.yaml
-          sed -i -E "s|^appVersion:.*|appVersion: \"${VERSION}\"|" deploy/helm/gasbyte/Chart.yaml
-          sed -i -E "s|^  repository:.*|  repository: ${IMAGE}|" deploy/helm/gasbyte/values.yaml
-          sed -i -E "s|^  tag:.*|  tag: \"${VERSION}\"|" deploy/helm/gasbyte/values.yaml
+          node scripts/set-version.mjs "$VERSION" "$IMAGE"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Dockerfile docker-compose.yml deploy/helm/gasbyte/Chart.yaml deploy/helm/gasbyte/values.yaml
+          git add Dockerfile docker-compose.yml deploy/helm/gasbyte/Chart.yaml deploy/helm/gasbyte/values.yaml \
+            package.json README.md PLAN.md PRD.md IMPLEMENTATION.md
 
           if git diff --cached --quiet; then
             echo "Version references already point at ${VERSION}; nothing to commit."
@@ -136,8 +115,10 @@ jobs:
           fi
 
           release_title="chore: release ${VERSION}"
-          release_body="Update Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`.
+          release_body="Update package, documentation, Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`.
 
+          - package.json: version and runtime/API/CLI version
+          - README.md, PLAN.md, PRD.md, IMPLEMENTATION.md: release version
           - Dockerfile: ARG GASBYTE_VERSION
           - docker-compose.yml: service image tags
           - deploy/helm/gasbyte/Chart.yaml: version and appVersion

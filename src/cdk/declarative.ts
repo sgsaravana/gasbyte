@@ -343,10 +343,10 @@ export function buildDeclarativeSource(manifest: Manifest): SourceConnector {
             if (!stop) nextCursor = next;
           } else {
             const link = response.headers.get("link");
-            const match = link?.match(/<([^>]+)>\s*;\s*rel="?next"?/i);
-            stop = !match?.[1];
-            fullState = { url: match?.[1] ?? null };
-            if (!stop) urlOverride = match[1];
+            const nextUrl = link?.match(/<([^>]+)>\s*;\s*rel="?next"?/i)?.[1] ?? null;
+            stop = !nextUrl;
+            fullState = { url: nextUrl };
+            if (nextUrl) urlOverride = nextUrl;
           }
 
           yield {

@@ -32,7 +32,7 @@ import { stableHash, toJsonValue } from "../core/json.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { collectSecretValues, redact, resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
 import type { SecretBox } from "../core/crypto.ts";
-import { getDestinationConnector, getSourceConnector } from "../connectors/registry.ts";
+import { getDestinationConnector, resolveSourceConnector } from "../connectors/registry.ts";
 
 export interface ServiceDeps {
   db: Db;
@@ -94,7 +94,7 @@ export async function discoverSource(
   const source = await getSource(deps.db, workspaceId, sourceRef);
   if (!source) throw new ConnectorError("config", `source "${sourceRef}" not found`);
   const { sourceConfig, secretValues } = await resolvedConfigs(deps, workspaceId, source, source);
-  const connector = getSourceConnector(source.connector);
+  const connector = await resolveSourceConnector(deps.db, source.connector);
   try {
     const catalog = await connector.discover(sourceConfig);
     return { source, catalog };
@@ -116,9 +116,13 @@ export async function checkConnection(
     bundle.source,
     bundle.destination,
   );
+  const [sourceConnector, destinationConnector] = await Promise.all([
+    resolveSourceConnector(deps.db, bundle.source.connector),
+    getDestinationConnector(bundle.destination.connector),
+  ]);
   const [sourceCheck, destinationCheck] = await Promise.all([
-    getSourceConnector(bundle.source.connector).check(sourceConfig),
-    getDestinationConnector(bundle.destination.connector).check(destinationConfig),
+    sourceConnector.check(sourceConfig),
+    destinationConnector.check(destinationConfig),
   ]);
   return { source: sourceCheck, destination: destinationCheck };
 }
@@ -131,7 +135,8 @@ export async function refreshCatalog(
   const bundle = await getConnectionBundle(deps.db, workspaceId, connectionRef);
   if (!bundle) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
   const { sourceConfig } = await resolvedConfigs(deps, workspaceId, bundle.source, bundle.destination);
-  const catalog = await getSourceConnector(bundle.source.connector).discover(sourceConfig);
+  const sourceConnector = await resolveSourceConnector(deps.db, bundle.source.connector);
+  const catalog = await sourceConnector.discover(sourceConfig);
   const configured: ConfiguredStream[] = bundle.streams.map((row) => ({
     name: row.stream,
     namespace: row.namespace,
@@ -176,7 +181,7 @@ export async function createConnectionFromSelection(
     source,
     destination,
   );
-  const sourceConnector = getSourceConnector(source.connector);
+  const sourceConnector = await resolveSourceConnector(deps.db, source.connector);
   const destinationConnector = getDestinationConnector(destination.connector);
 
   const destinationCheck = await destinationConnector.check(destinationConfig);

@@ -26,7 +26,7 @@ async function sync() {
 
 async function rows(): Promise<Array<{ id: number; name: string | null; deleted: boolean }>> {
   const result = await env.db.query<{ id: number; name: string | null; deleted: boolean }>(
-    `select id, name, _deleted as deleted from cdc_dest.cdc_users order by id`,
+    `select id::int as id, name, _deleted as deleted from cdc_dest.cdc_users order by id`,
   );
   return result.rows;
 }
