@@ -1,0 +1,103 @@
+import type { ConfigSchema } from "./api.ts";
+
+export const SECRET_PREFIX = "secret://";
+
+export function schemaType(schema: ConfigSchema): string | undefined {
+  return Array.isArray(schema.type) ? schema.type.find((type) => type !== "null") : schema.type;
+}
+
+function defaultFieldValue(schema: ConfigSchema): string | boolean {
+  const fallback = schema.default;
+  if (schemaType(schema) === "boolean") return typeof fallback === "boolean" ? fallback : false;
+  if (fallback === undefined || fallback === null) return "";
+  if (Array.isArray(fallback)) return fallback.join(", ");
+  if (typeof fallback === "object") return JSON.stringify(fallback, null, 2);
+  return String(fallback);
+}
+
+export function defaultFormValues(schema: ConfigSchema): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const [name, property] of Object.entries(schema.properties ?? {})) {
+    values[name] = defaultFieldValue(property);
+  }
+  return values;
+}
+
+export function configFromForm(schema: ConfigSchema, values: Record<string, unknown>): Record<string, unknown> {
+  const config: Record<string, unknown> = {};
+  for (const [name, property] of Object.entries(schema.properties ?? {})) {
+    const raw = values[name];
+    const type = schemaType(property);
+    const label = property.title ?? name;
+    if (type === "boolean") {
+      config[name] = raw === true;
+      continue;
+    }
+    if (raw === undefined || raw === "") continue;
+    if (type === "integer" || type === "number") {
+      const number = Number(raw);
+      if (!Number.isFinite(number) || (type === "integer" && !Number.isInteger(number))) {
+        throw new Error(`${label} must be a${type === "integer" ? "n integer" : " number"}`);
+      }
+      config[name] = number;
+      continue;
+    }
+    if (type === "array") {
+      const items = String(raw)
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (items.length > 0) config[name] = items;
+      continue;
+    }
+    if (type === "object") {
+      try {
+        config[name] = JSON.parse(String(raw));
+      } catch {
+        throw new Error(`${label} must be valid JSON`);
+      }
+      continue;
+    }
+    config[name] = String(raw);
+  }
+  for (const name of schema.required ?? []) {
+    if (config[name] === undefined) throw new Error(`${name} is required`);
+  }
+  return config;
+}
+
+export function redactConfig(config: Record<string, unknown>): string {
+  const redacted: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(config)) {
+    redacted[key] = /password|secret|credential|token|api_key/i.test(key) ? "***" : value;
+  }
+  return JSON.stringify(redacted);
+}
+
+/** Convert a postgres/mysql URL into the connector's individual fields. */
+export function splitConnectionUrl(
+  schema: ConfigSchema,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const raw = typeof values.url === "string" ? values.url.trim() : "";
+  const parsed = new URL(raw);
+  const fields = schema.properties ?? {};
+  const next = { ...values };
+  if (fields.host) next.host = parsed.hostname;
+  if (fields.port) {
+    const fallback = parsed.protocol.startsWith("postgres")
+      ? "5432"
+      : parsed.protocol.startsWith("mysql")
+        ? "3306"
+        : "";
+    next.port = parsed.port || fallback;
+  }
+  if (fields.database) next.database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
+  if (fields.user && parsed.username) next.user = decodeURIComponent(parsed.username);
+  if (fields.password && parsed.password) next.password = decodeURIComponent(parsed.password);
+  if (fields.ssl && ["require", "verify-ca", "verify-full"].includes(parsed.searchParams.get("sslmode") ?? "")) {
+    next.ssl = true;
+  }
+  next.url = "";
+  return next;
+}

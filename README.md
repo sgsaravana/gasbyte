@@ -67,8 +67,8 @@ reporting.
 ### Interfaces and deployment
 
 - REST API with token authentication and role checks.
-- Web UI for connections, stream editing, schedules, schema review, jobs, logs, quality, transforms,
-  and usage.
+- Web UI for connections, schema-driven connector forms, secret management, stream editing,
+  schedules, schema review, jobs, logs, quality, transforms, and usage.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.

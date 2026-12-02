@@ -102,7 +102,18 @@ Select `customers`, `products`, `orders`, and optionally `order_summary`. Use
 
 ### Store the key as an encrypted secret
 
-Use the app’s secret store rather than pasting the key into destination config:
+In the Gasbyte UI:
+
+1. Open the **secrets** tab.
+2. Name the secret `gcp-bigquery`.
+3. Paste the full service account JSON into **Value**.
+4. Click **Save secret**.
+
+The value is encrypted at rest and never displayed again. The destination form can
+now select `secret: gcp-bigquery` for the `credentials_json` field, which submits the
+reference `secret://gcp-bigquery`.
+
+For automation, the same secret can be created through the API:
 
 ```bash
 export GASBYTE_API_TOKEN=dev-token-change-me   # match .env / compose
@@ -112,13 +123,6 @@ jq -Rs '{name:"gcp-bigquery", value:.}' ./gasbyte-bigquery-key.json \
       -H "Authorization: Bearer $GASBYTE_API_TOKEN" \
       -H "Content-Type: application/json" \
       --data-binary @-
-```
-
-Confirm it exists:
-
-```bash
-curl -fsS http://localhost:3000/api/secrets \
-  -H "Authorization: Bearer $GASBYTE_API_TOKEN"
 ```
 
 ### Create the destination
