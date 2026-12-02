@@ -133,7 +133,7 @@ export function App() {
               placeholder="API token"
               autoFocus
             />
-            <button type="submit">Connect</button>
+            <button type="submit" className="primary">Connect</button>
           </form>
           {error ? <p className="error">{error}</p> : null}
         </div>
@@ -217,12 +217,13 @@ export function App() {
                     <td>{connection.status}</td>
                     <td>
                       <button
+                        className="primary"
                         onClick={(event) => {
                           event.stopPropagation();
                           void runSync(connection);
                         }}
                       >
-                        Run sync
+                        Run sync now
                       </button>
                     </td>
                   </tr>
@@ -447,7 +448,7 @@ function NewConnection(props: {
         <p className="muted">Choose a source, then discover its streams.</p>
       )}
       <div className="row">
-        <button disabled={busy || selected === 0} onClick={() => void submit()}>
+        <button className="primary" disabled={busy || selected === 0} onClick={() => void submit()}>
           Create connection ({selected} streams)
         </button>
       </div>
@@ -778,7 +779,7 @@ function Secrets(props: {
         <p className="muted small">
           Select a secret from any configuration field that supports it, or enter <code>secret://name</code> directly.
         </p>
-        <button disabled={busy || !name || !value} onClick={() => void create()}>
+        <button className="primary" disabled={busy || !name || !value} onClick={() => void create()}>
           Save secret
         </button>
       </div>
@@ -904,8 +905,8 @@ function Endpoints(props: {
         <p className="muted small">
           Reference a saved secret by selecting it under a field; it is submitted as <code>secret://name</code>.
         </p>
-        <button disabled={busy || !name || !connector} onClick={() => void submit()}>
-          Create
+        <button className="primary" disabled={busy || !name || !connector} onClick={() => void submit()}>
+          Create {props.kind === "sources" ? "source" : "destination"}
         </button>
       </div>
     </section>
@@ -1154,14 +1155,14 @@ function ConnectionDetail(props: {
       </div>
       <ScheduleEditor value={schedule} onChange={setSchedule} />
       <div className="row">
-        <button disabled={busy} onClick={() => void saveSettings()}>
+        <button className="primary" disabled={busy} onClick={() => void saveSettings()}>
           Save settings
         </button>
         <button disabled={busy} onClick={() => void refreshSchema()}>
           Refresh schema
         </button>
         {bundle.connection.pending_catalog ? (
-          <button disabled={busy} onClick={() => void applySchema()}>
+          <button className="primary" disabled={busy} onClick={() => void applySchema()}>
             Apply pending changes
           </button>
         ) : null}
