@@ -13,6 +13,7 @@ import {
   startAttempt,
 } from "../db/queue.ts";
 import type { SecretBox } from "../core/crypto.ts";
+import type { BlobStore } from "./blob-store.ts";
 import { classifyError, publicError } from "../core/errors.ts";
 import { runSync, type AttemptResult } from "./engine.ts";
 import { sendAlert } from "./alerts.ts";
@@ -21,6 +22,7 @@ export interface WorkerDeps {
   db: Db;
   secretBox: SecretBox;
   batchSize?: number;
+  blobs?: BlobStore;
   logToConsole?: boolean;
 }
 
@@ -80,7 +82,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   let result: AttemptResult;
   try {
     result = await runSync(
-      { db: deps.db, secretBox: deps.secretBox, logger: log, batchSize: deps.batchSize },
+      { db: deps.db, secretBox: deps.secretBox, logger: log, batchSize: deps.batchSize, blobs: deps.blobs },
       job,
       controller.signal,
     );

@@ -3,6 +3,7 @@ import { Command } from "commander";
 import { readFileSync, existsSync } from "node:fs";
 import { ApiClient, resolveCliConfig } from "./client.ts";
 import type { JobRow } from "../db/repo.ts";
+import { VERSION } from "../core/version.ts";
 
 interface GlobalOptions {
   api?: string;
@@ -18,7 +19,7 @@ const program = new Command();
 program
   .name("gb")
   .description("Gasbyte CLI")
-  .version("0.5.0-mvp")
+  .version(VERSION)
   .option("--api <url>", "API base URL (default http://localhost:3000/api)")
   .option("--token <token>", "API token")
   .option("--json", "print raw JSON");

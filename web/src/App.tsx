@@ -140,7 +140,7 @@ export function App() {
     <div className="app">
       <header>
         <div className="brand">
-          Gasbyte <span className="muted">v0.4.0-mvp</span>
+          Gasbyte <span className="muted">v{__APP_VERSION__}</span>
         </div>
         <nav>
           {(["connections", "sources", "destinations", "connectors", "jobs"] as Tab[]).map((name) => (

@@ -3,9 +3,10 @@ import type { FastifyInstance } from "fastify";
 import type { TestEnv } from "../helpers/env.ts";
 import { createPgEndpoints, destCount, fakeJob, startEnv } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
-import { applyPendingSchema } from "../../src/runtime/schema.ts";
-import { createConnectionFromSelection, refreshCatalog } from "../../src/runtime/connections.ts";
-import { createDestination, enqueueJob, updateConnectionSettings, updateStreamSchema } from "../../src/db/repo.ts";
+import { applyPendingSchema, evaluateCatalog } from "../../src/runtime/schema.ts";
+import { createConnectionFromSelection, discoverSource } from "../../src/runtime/connections.ts";
+import { createDestination, updateConnectionSettings, updateStreamSchema } from "../../src/db/repo.ts";
+import { enqueueJob } from "../../src/db/queue.ts";
 import type { ConnectionBundle } from "../../src/db/repo.ts";
 import { runSchedulerOnce } from "../../src/scheduler/scheduler.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
@@ -176,8 +177,9 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
     expect(initial.status).toBe("succeeded");
 
     await env.db.query("alter table src.drift add column note text");
-    const refreshed = await refreshCatalog({ db: env.db, secretBox: env.secretBox }, env.workspace.id, bundle.connection.id);
-    expect(refreshed.status).toBe("pending");
+    const refreshed = await discoverSource({ db: env.db, secretBox: env.secretBox }, env.workspace.id, bundle.source.id);
+    const evaluation = await evaluateCatalog({ db: env.db }, bundle, refreshed.catalog);
+    expect(evaluation.status).toBe("pending");
     const pending = await env.db.query<{ pending_catalog: unknown }>(
       "select pending_catalog from connections where id = $1",
       [bundle.connection.id],
@@ -225,9 +227,14 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
       new AbortController().signal,
     );
     await env.db.query("alter table src.drift add column flag text");
-    const refreshed = await refreshCatalog({ db: env.db, secretBox: env.secretBox }, env.workspace.id, bundle.connection.id);
-    expect(refreshed.status).toBe("applied");
-    expect(refreshed.connection.pending_catalog).toBeNull();
+    const refreshed = await discoverSource({ db: env.db, secretBox: env.secretBox }, env.workspace.id, bundle.source.id);
+    const evaluation = await evaluateCatalog({ db: env.db }, bundle, refreshed.catalog);
+    expect(evaluation.status).toBe("applied");
+    const pending = await env.db.query<{ pending_catalog: unknown }>(
+      "select pending_catalog from connections where id = $1",
+      [bundle.connection.id],
+    );
+    expect(pending.rows[0]!.pending_catalog).toBeNull();
 
     const after = await runSync(
       { db: env.db, secretBox: env.secretBox, batchSize: 100 },
@@ -243,15 +250,21 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
   }, 120_000);
 
   it("pauses on a breaking change (cursor removed)", async () => {
-    const { bundle } = await connect("breaking-drift", "src.drift");
+    await env.db.query(`create table src.breaking_drift (
+      id integer primary key,
+      name text,
+      updated_at timestamptz not null default now()
+    )`);
+    const { bundle } = await connect("breaking-drift", "src.breaking_drift");
     await runSync(
       { db: env.db, secretBox: env.secretBox, batchSize: 100 },
       fakeJob(bundle.connection.id, env.workspace.id),
       new AbortController().signal,
     );
-    await env.db.query("alter table src.drift drop column updated_at");
-    const refreshed = await refreshCatalog({ db: env.db, secretBox: env.secretBox }, env.workspace.id, bundle.connection.id);
-    expect(refreshed.status).toBe("paused");
+    await env.db.query("alter table src.breaking_drift drop column updated_at");
+    const refreshed = await discoverSource({ db: env.db, secretBox: env.secretBox }, env.workspace.id, bundle.source.id);
+    const evaluation = await evaluateCatalog({ db: env.db }, bundle, refreshed.catalog);
+    expect(evaluation.status).toBe("paused");
     const row = await env.db.query<{ status: string }>("select status from connections where id = $1", [
       bundle.connection.id,
     ]);

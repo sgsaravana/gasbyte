@@ -108,7 +108,8 @@ describeMysql("MySQL destination against a real server", () => {
       `select name from \`${database}\`.\`${typedTable}\` where id = 2`,
     );
     expect(rows[0]?.name).toBe("two-new");
-    expect(await count(historyTable)).toBe(4);
+    // History is an append log even when the guarded upsert leaves the typed row untouched.
+    expect(await count(historyTable)).toBe(5);
   }, 60_000);
 
   it("soft deletes with a tombstone and hard deletes when configured", async () => {

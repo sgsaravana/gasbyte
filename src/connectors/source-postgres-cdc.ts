@@ -151,7 +151,7 @@ async function snapshotStream(
           meta: { op: "r", snapshot: true },
         })),
         state: null,
-        stats: { lsn, lagSeconds: 0 },
+        stats: { slot: config.slot, lsn, lagSeconds: 0 },
       };
       yieldBatch(batch);
       // The generator cannot yield from this helper; snapshotStream returns pages instead.
@@ -416,7 +416,7 @@ async function* streamChanges(
         const lagSeconds = Math.max(0, Date.now() / 1000 - commitTime);
         const state: StreamState = { version: 1, data: { phase: "stream", lsn: commitLsn } };
         if (pendingSchema) {
-          yield { records: [], state: null, schema: pendingSchema, stats: { lsn: commitLsn, slot: config.slot } };
+          yield { records: [], state: null, schema: pendingSchema, stats: { lsn: commitLsn, lagSeconds, slot: config.slot } };
           pendingSchema = undefined;
         }
         if (transactionRecords.length > 0) {

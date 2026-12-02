@@ -3,12 +3,12 @@ import { fileURLToPath } from "node:url";
 import { sourceSinger } from "../../src/connectors/source-singer.ts";
 import { certifySource } from "../../src/cdk/certify.ts";
 import { buildConfiguredStream } from "../../src/core/catalog.ts";
-import type { ConfiguredStream, StreamState } from "../../src/core/types.ts";
+import type { ConfiguredStream, JsonObject, StreamState } from "../../src/core/types.ts";
 import { streamKey } from "../../src/core/types.ts";
 
 const fixture = fileURLToPath(new URL("../fixtures/fake-tap.ts", import.meta.url));
 
-function tapConfig(extra: Record<string, unknown> = {}): Record<string, unknown> {
+function tapConfig(extra: JsonObject = {}): JsonObject {
   return {
     command: process.execPath,
     args: [fixture],

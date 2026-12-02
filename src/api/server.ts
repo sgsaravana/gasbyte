@@ -36,6 +36,7 @@ import {
   type JobLogRow,
 } from "../db/repo.ts";
 import { enqueueJob, getJob, listJobs as listJobRows, requestCancel } from "../db/queue.ts";
+import { VERSION } from "../core/version.ts";
 import {
   createQualityCheck,
   deleteQualityCheck,
@@ -226,7 +227,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     await reply.code(status).send(body);
   });
 
-  app.get("/api/health", async () => ({ status: "ok", version: "0.5.0-mvp" }));
+  app.get("/api/health", async () => ({ status: "ok", version: VERSION }));
 
   app.get("/api/metrics", async (_request, reply) => {
     const [jobRows, attemptRow, scheduleRow, connectionRows, cdcRows] = await Promise.all([

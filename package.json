@@ -1,6 +1,6 @@
 {
   "name": "gasbyte",
-  "version": "0.1.0-mvp",
+  "version": "1.0.0-beta.2",
   "private": true,
   "type": "module",
   "bin": {
@@ -17,6 +17,8 @@
     "test:unit": "bun test tests/unit",
     "test:integration": "bun test tests/integration",
     "typecheck": "tsc --noEmit",
+    "verify": "node scripts/verify.mjs",
+    "set-version": "node scripts/set-version.mjs",
     "web:dev": "vite --config web/vite.config.ts",
     "web:build": "vite build --config web/vite.config.ts",
     "build": "bun build src/api/main.ts src/worker/main.ts --outdir dist --target bun && npm run web:build"
@@ -34,6 +36,7 @@
     "zod": "^4.1.12"
   },
   "devDependencies": {
+    "@types/bun": "^1.4.5",
     "@types/node": "^24.10.1",
     "@types/pg": "^8.15.6",
     "@types/react": "^19.2.2",
@@ -43,6 +46,7 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "typescript": "^5.9.3",
-    "vite": "^7.2.2"
+    "vite": "^7.2.2",
+    "yaml": "^2.9.1"
   }
 }

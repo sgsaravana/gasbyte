@@ -1,6 +1,7 @@
 import type { Db } from "../db/client.ts";
 import type { ConnectorSpec } from "../core/types.ts";
 import { ConnectorError } from "../core/errors.ts";
+import { canonicalJson, toJsonValue } from "../core/json.ts";
 import { manifestToSpec, parseManifest, type Manifest } from "../cdk/manifest.ts";
 
 export interface ConnectorDefRow {
@@ -37,8 +38,8 @@ export function manifestBreaking(previous: Manifest, next: Manifest): boolean {
   for (const [key, stream] of before) {
     const candidate = after.get(key);
     if (!candidate) return true;
-    if (JSON.stringify(stream.primary_key) !== JSON.stringify(candidate.primary_key)) return true;
-    if (JSON.stringify(stream.cursor ?? null) !== JSON.stringify(candidate.cursor ?? null)) return true;
+    if (canonicalJson(toJsonValue(stream.primary_key)) !== canonicalJson(toJsonValue(candidate.primary_key))) return true;
+    if (canonicalJson(toJsonValue(stream.cursor ?? null)) !== canonicalJson(toJsonValue(candidate.cursor ?? null))) return true;
   }
   return false;
 }
@@ -63,7 +64,7 @@ export async function upsertCustomConnector(
   let breaking = false;
   if (existing?.manifest) {
     breaking = manifestBreaking(existing.manifest, manifest);
-    const unchanged = JSON.stringify(existing.manifest) === JSON.stringify(manifest);
+    const unchanged = canonicalJson(toJsonValue(existing.manifest)) === canonicalJson(toJsonValue(manifest));
     if (existing.version === manifest.version && !unchanged && !input.force) {
       throw new ConnectorError(
         "config",

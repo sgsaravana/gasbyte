@@ -8,7 +8,8 @@ import { createPgEndpoints, destCount, fakeJob, seedItems, startEnv } from "../h
 import { createConnectionFromSelection } from "../../src/runtime/connections.ts";
 import { runSync } from "../../src/runtime/engine.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
-import { createDestination, exportWorkspace, importWorkspace, loadStates, saveState } from "../../src/db/repo.ts";
+import { createDestination, loadStates, saveState } from "../../src/db/repo.ts";
+import { exportWorkspace, importWorkspace } from "../../src/runtime/backup.ts";
 import { claimJob, enqueueJob, finishJob } from "../../src/db/queue.ts";
 import { FileBlobStore } from "../../src/runtime/blob-store.ts";
 import { buildServer } from "../../src/api/server.ts";
@@ -121,7 +122,13 @@ describe("phase 4: scale and reliability", () => {
 
   it("exposes Prometheus metrics derived from the database", async () => {
     const queued = await enqueueJob(env.db, env.workspace.id, parallel.connection.id, "manual");
-    const processed = await processNextJob({ db: env.db, secretBox: env.secretBox, logToConsole: false, batchSize: 5 });
+    const processed = await processNextJob({
+      db: env.db,
+      secretBox: env.secretBox,
+      blobs: new FileBlobStore(blobDir),
+      logToConsole: false,
+      batchSize: 5,
+    });
     expect(processed.status).toBe("succeeded");
 
     const api: FastifyInstance = await buildServer({

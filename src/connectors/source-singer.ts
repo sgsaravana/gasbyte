@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
+import type { Readable } from "node:stream";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,7 +69,7 @@ interface TapMessage {
 }
 
 interface TapSession {
-  child: ChildProcessWithoutNullStreams;
+  child: ChildProcessByStdio<null, Readable, Readable>;
   lines: Interface;
   stderr: () => string;
   done: Promise<number>;
@@ -93,7 +94,7 @@ async function openTap(
   }
   args.push(...extraArgs);
 
-  let child: ChildProcessWithoutNullStreams;
+  let child: ChildProcessByStdio<null, Readable, Readable>;
   try {
     child = spawn(config.command, args, {
       env: { ...process.env, ...config.env },
@@ -104,16 +105,32 @@ async function openTap(
     throw new ConnectorError("config", `could not start tap: ${errorMessage(error)}`);
   }
 
+  let lines: Interface | undefined;
+  let spawnError: Error | null = null;
+  // Attach the error listener before any other child setup: Bun can emit the
+  // spawn failure synchronously, and an 'error' event without a listener throws.
+  const { promise: done, resolve, reject } = Promise.withResolvers<number>();
+  child.on("error", (error) => {
+    spawnError = error;
+    lines?.close();
+    reject(new ConnectorError("config", `tap failed to start: ${error.message}`));
+  });
+  child.on("close", (code) => resolve(code ?? 1));
+  // The caller may not await `done` until cleanup; keep a missing executable from
+  // surfacing as an unhandled rejection in the meantime.
+  void done.catch(() => undefined);
+  if (child.pid === undefined) {
+    const error = await done.catch((reason: unknown) => reason);
+    rmSync(dir, { recursive: true, force: true });
+    throw new ConnectorError("config", `could not start tap: ${errorMessage(error)}`);
+  }
+
   let stderrText = "";
   child.stderr.on("data", (chunk: Buffer) => {
     if (stderrText.length < 16_000) stderrText += chunk.toString("utf8");
   });
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-
-  const done = new Promise<number>((resolve, reject) => {
-    child.on("error", (error) => reject(new ConnectorError("config", `tap failed to start: ${error.message}`)));
-    child.on("close", (code) => resolve(code ?? 1));
-  });
+  lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  if (spawnError) lines.close();
 
   const timer = options.timeoutMs
     ? setTimeout(() => {

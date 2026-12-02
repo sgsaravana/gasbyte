@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
-  manifestBreaking,
   parseManifest,
   renderTemplate,
   manifestToSpec,
 } from "../../src/cdk/manifest.ts";
+import { manifestBreaking } from "../../src/connectors/custom.ts";
 import { extractRecords, inferSchema, valueAt, compareCursor } from "../../src/cdk/jsonpath.ts";
 import { ConnectorError } from "../../src/core/errors.ts";
 
@@ -76,7 +76,7 @@ describe("connector manifest", () => {
     const additive = parseManifest({
       ...base,
       version: "1.1.0",
-      streams: [{ ...base.streams[0], name: "payments" }],
+      streams: [...base.streams, { ...base.streams[0], name: "payments" }],
     });
     expect(manifestBreaking(before, additive)).toBe(false);
 
@@ -87,7 +87,6 @@ describe("connector manifest", () => {
     });
     expect(manifestBreaking(before, changedKey)).toBe(true);
 
-    const removed = parseManifest({ ...base, version: "2.0.0", streams: [] as never });
     expect(() => parseManifest({ ...base, streams: [] })).toThrow();
   });
 

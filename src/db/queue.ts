@@ -9,26 +9,55 @@ export interface JobWithConnection extends JobRow {
   connection_name: string;
 }
 
+export interface EnqueueOptions {
+  priority?: number;
+  maxQueueDepth?: number;
+}
+
+function defaultPriority(trigger: "manual" | "schedule" | "retry"): number {
+  if (trigger === "retry") return 20;
+  if (trigger === "manual") return 10;
+  return 0;
+}
+
 export async function enqueueJob(
   db: Db,
   workspaceId: string,
   connectionId: string,
   trigger: "manual" | "schedule" | "retry" = "manual",
+  options: EnqueueOptions = {},
 ): Promise<{ job: JobRow; existing: boolean }> {
-  const existing = await db.query<JobRow>(
-    `select * from jobs
-     where connection_id = $1 and status in ('pending', 'claimed', 'running')
-     order by created_at desc limit 1`,
-    [connectionId],
-  );
-  if (existing.rows[0]) return { job: existing.rows[0], existing: true };
+  const configuredDepth = Number(process.env.GASBYTE_MAX_QUEUE_DEPTH ?? 1000);
+  const maxQueueDepth =
+    options.maxQueueDepth ??
+    (Number.isFinite(configuredDepth) && configuredDepth > 0 ? configuredDepth : 1000);
+  const priority = options.priority ?? defaultPriority(trigger);
 
-  const job = await db.query<JobRow>(
-    `insert into jobs (id, workspace_id, connection_id, trigger, status, max_attempts)
-     values ($1, $2, $3, $4, 'pending', $5) returning *`,
-    [randomUUID(), workspaceId, connectionId, trigger, MAX_ATTEMPTS],
-  );
-  return { job: job.rows[0]!, existing: false };
+  return db.transaction(async (client) => {
+    // Serialize enqueue decisions so the queue-depth check cannot be raced.
+    await client.query("select pg_advisory_xact_lock(hashtext('gasbyte.queue'))");
+    const existing = await client.query<JobRow>(
+      `select * from jobs
+       where connection_id = $1 and status in ('pending', 'claimed', 'running')
+       order by created_at desc limit 1`,
+      [connectionId],
+    );
+    if (existing.rows[0]) return { job: existing.rows[0], existing: true };
+
+    const pending = await client.query<{ n: number }>(
+      "select count(*)::int as n from jobs where status = 'pending'",
+    );
+    if (pending.rows[0]!.n >= maxQueueDepth) {
+      throw new Error(`queue is full: ${pending.rows[0]!.n} pending jobs (limit ${maxQueueDepth})`);
+    }
+
+    const job = await client.query<JobRow>(
+      `insert into jobs (id, workspace_id, connection_id, trigger, status, max_attempts, priority)
+       values ($1, $2, $3, $4, 'pending', $5, $6) returning *`,
+      [randomUUID(), workspaceId, connectionId, trigger, MAX_ATTEMPTS, priority],
+    );
+    return { job: job.rows[0]!, existing: false };
+  });
 }
 
 export async function claimJob(db: Db): Promise<JobRow | null> {
@@ -37,7 +66,7 @@ export async function claimJob(db: Db): Promise<JobRow | null> {
       `with candidate as (
          select id from jobs
          where status = 'pending' and visible_at <= now()
-         order by visible_at, id
+         order by priority desc, visible_at, id
          for update skip locked
          limit 1
        )

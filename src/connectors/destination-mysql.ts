@@ -144,7 +144,8 @@ async function existingColumns(client: Connection, schema: string, table: string
     `select column_name from information_schema.columns where table_schema = ? and table_name = ?`,
     [schema, table],
   );
-  return new Set(rows.map((row) => String(row.column_name)));
+  // MySQL 8 exposes information_schema labels in the server's column case.
+  return new Set(rows.map((row) => String(Object.values(row)[0])));
 }
 
 async function addMissingColumns(

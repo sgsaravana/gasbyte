@@ -1,3 +1,5 @@
+import { VERSION } from "../core/version.ts";
+
 const errorSchema = {
   type: "object",
   properties: { error: { type: "string" }, class: { type: "string" } },
@@ -24,7 +26,7 @@ export const openApiDocument = {
   openapi: "3.1.0",
   info: {
     title: "Gasbyte API",
-    version: "0.5.0-mvp",
+    version: VERSION,
     description: "Self-hosted ELT control plane. Bearer token auth via GASBYTE_API_TOKEN.",
   },
   servers: [{ url: "/api" }],

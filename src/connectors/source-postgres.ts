@@ -13,7 +13,8 @@ import type {
   StreamState,
 } from "../core/types.ts";
 import { ConnectorError, CancelledError, errorMessage } from "../core/errors.ts";
-import { pickFields, toJsonObject } from "../core/json.ts";
+import type pg from "pg";
+import { pickFields, toJsonObject, toJsonValue } from "../core/json.ts";
 import { streamKey } from "../core/types.ts";
 import {
   columnJsonSchema,
@@ -284,10 +285,10 @@ async function* readFullRefresh(
     }
     yield {
       records,
-      state: { version: 1, data: { full_refresh: fullState } },
+      state: { version: 1, data: toJsonValue({ full_refresh: fullState }) },
     };
     if (rows.rows.length < batchSize) {
-      yield { records: [], state: { version: 1, data: { full_refresh: { ...fullState, done: true } } } };
+      yield { records: [], state: { version: 1, data: toJsonValue({ full_refresh: { ...fullState, done: true } }) } };
       return;
     }
   }
@@ -371,7 +372,7 @@ async function* readIncremental(
 
     yield {
       records,
-      state: { version: 1, data: { incremental: { cursor: lastCursor, primary_key: lastPk } } },
+      state: { version: 1, data: toJsonValue({ incremental: { cursor: lastCursor, primary_key: lastPk } }) },
     };
     if (rows.rows.length < batchSize) return;
   }

@@ -28,7 +28,7 @@ export interface TestEnv {
 
 let nextPort = 24000 + (process.pid % 2000);
 
-async function startServer(): Promise<{ server: EmbeddedPostgres; url: string; dir: string }> {
+async function startServer(options: { logicalReplication?: boolean } = {}): Promise<{ server: EmbeddedPostgres; url: string; dir: string }> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     const port = nextPort++;
@@ -40,6 +40,9 @@ async function startServer(): Promise<{ server: EmbeddedPostgres; url: string; d
       port,
       persistent: false,
       autoRehydrateSymlinks: true,
+      postgresFlags: options.logicalReplication
+        ? ["-c", "wal_level=logical", "-c", "max_replication_slots=10", "-c", "max_wal_senders=10"]
+        : [],
     });
     try {
       await server.initialise();
@@ -58,8 +61,8 @@ async function startServer(): Promise<{ server: EmbeddedPostgres; url: string; d
   throw lastError;
 }
 
-export async function startEnv(): Promise<TestEnv> {
-  const { server, url, dir } = await startServer();
+export async function startEnv(options: { logicalReplication?: boolean } = {}): Promise<TestEnv> {
+  const { server, url, dir } = await startServer(options);
   const db = new Db({ connectionString: url, max: 8 });
   await migrate(db);
   const workspace = await ensureDefaultWorkspace(db);
@@ -94,7 +97,7 @@ export async function seedItems(env: TestEnv, count: number, offsetSeconds = 0):
   await env.db.query(
     `insert into src.items (name, amount, updated_at)
      select 'item-' || g || '-' || $1, g * 1.5, now() + ($1 || ' seconds')::interval - (g || ' seconds')::interval
-     from generate_series(1, $2) g`,
+     from generate_series(1, $2::int) g`,
     [offsetSeconds, count],
   );
 }
@@ -103,7 +106,7 @@ export async function addItems(env: TestEnv, count: number, startAt: number): Pr
   await env.db.query(
     `insert into src.items (name, amount, updated_at)
      select 'late-' || g, g * 2.5, now() + interval '1 hour' + (g || ' milliseconds')::interval
-     from generate_series($1, $2) g`,
+     from generate_series($1::int, $2::int) g`,
     [startAt, startAt + count - 1],
   );
 }
@@ -133,6 +136,8 @@ export function fakeJob(connectionId: string, workspaceId: string): JobRow {
     lease_expires_at: null,
     attempts: 1,
     max_attempts: 10,
+    priority: 10,
+    timeout_seconds: 86_400,
     cancel_requested: false,
     error_class: null,
     error_message: null,

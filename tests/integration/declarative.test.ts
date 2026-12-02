@@ -56,7 +56,6 @@ function config(): Record<string, string> {
 describe("declarative connector (YAML CDK)", () => {
   beforeAll(async () => {
     env = await startEnv();
-    await createPgEndpoints(env);
     await seedItems(env, 1, 0);
     mock = Bun.serve({
       port: 0,
@@ -126,6 +125,7 @@ describe("declarative connector (YAML CDK)", () => {
   }, 60_000);
 
   it("discovers and reads through the manifest engine", async () => {
+    await upsertCustomConnector(env.db, { manifest, force: true });
     const connector = await resolveSourceConnector(env.db, "source-mock");
     const catalog = await connector.discover(config());
     expect(catalog.streams).toHaveLength(1);

@@ -68,6 +68,7 @@ export interface JobRow {
   lease_expires_at: Date | null;
   attempts: number;
   max_attempts: number;
+  priority: number;
   timeout_seconds: number;
   cancel_requested: boolean;
   error_class: string | null;

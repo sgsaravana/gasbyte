@@ -36,6 +36,14 @@ export async function connectPg(config: PgConnectionConfig): Promise<pg.Client> 
     ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
     application_name: "gasbyte-connector",
     connectionTimeoutMillis: 10_000,
+    // Keep the database's microsecond timestamp text so incremental cursors are
+    // not rounded to JavaScript millisecond precision at page boundaries.
+    types: {
+      getTypeParser: (oid, format) => {
+        if (oid === 1114 || oid === 1184) return (value: string) => value.replace(" ", "T");
+        return pg.types.getTypeParser(oid, format);
+      },
+    },
   });
   try {
     await client.connect();
