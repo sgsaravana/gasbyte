@@ -29,6 +29,21 @@ import {
   schemaType,
   splitConnectionUrl,
 } from "./config-form.ts";
+import { Button } from "./components/ui/button.tsx";
+import { Input } from "./components/ui/input.tsx";
+import { Textarea } from "./components/ui/textarea.tsx";
+import { Checkbox } from "./components/ui/checkbox.tsx";
+import { Badge as UiBadge } from "./components/ui/badge.tsx";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "./components/ui/table.tsx";
+import { Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search } from "lucide-react";
+import { SelectField } from "./components/select-field.tsx";
 
 type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets";
 
@@ -48,32 +63,22 @@ function flattenPk(primaryKey: string[][]): string {
   return (primaryKey[0] ?? []).join(",");
 }
 
-function Badge({ status, label, title }: { status: string; label?: string; title?: string }) {
+function StatusBadge({ status, label, title }: { status: string; label?: string; title?: string }) {
+  const variant =
+    status === "failed"
+      ? "destructive"
+      : ["succeeded", "active", "clean", "applied"].includes(status)
+        ? "success"
+        : ["running", "pending", "claimed", "paused", "warning"].includes(status)
+          ? "warning"
+          : status === "cancelled"
+            ? "muted"
+            : "secondary";
   return (
-    <span className={`badge badge-${status}`} title={title}>
+    <UiBadge variant={variant} title={title} className="gap-1.5">
+      <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {label ?? status}
-    </span>
-  );
-}
-
-function PencilIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 20h9" />
-      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-    </svg>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M3 6h18" />
-      <path d="M8 6V4h8v2" />
-      <path d="m19 6-1 14H6L5 6" />
-      <path d="M10 11v6" />
-      <path d="M14 11v6" />
-    </svg>
+    </UiBadge>
   );
 }
 
@@ -91,6 +96,19 @@ export function App() {
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(false);
+
+  useEffect(() => {
+    if (tab !== "jobs") setActiveJob(null);
+  }, [tab]);
+
+  useEffect(() => {
+    if (!activeJob) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setActiveJob(null);
+    };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [activeJob]);
 
   const load = useCallback(async () => {
     const [sourceResponse, destinationResponse, connectionResponse, connectorResponse, jobResponse, secretResponse] =
@@ -154,24 +172,25 @@ export function App() {
       <div className="gate">
         <div className="gate-card">
           <h1>Gasbyte</h1>
-          <p className="muted">Paste the API token printed by the API on first start (or set GASBYTE_API_TOKEN).</p>
+          <p className="py-10 text-center text-muted-foreground">Paste the API token printed by the API on first start (or set GASBYTE_API_TOKEN).</p>
           <form
+            className="flex gap-2"
             onSubmit={(event) => {
               event.preventDefault();
               setToken(token.trim());
               void start();
             }}
           >
-            <input
+            <Input
               type="password"
               value={token}
               onChange={(event) => setTokenValue(event.target.value)}
               placeholder="API token"
               autoFocus
             />
-            <button type="submit" className="primary">Connect</button>
+            <Button type="submit">Connect</Button>
           </form>
-          {error ? <p className="error">{error}</p> : null}
+          {error ? <p className="text-sm text-destructive">{error}</p> : null}
         </div>
       </div>
     );
@@ -181,32 +200,49 @@ export function App() {
     <div className="app">
       <header>
         <div className="brand">
-          Gasbyte <span className="muted">v{__APP_VERSION__}</span>
+          Gasbyte <span className="muted text-xs font-normal">v{__APP_VERSION__}</span>
         </div>
         <nav>
-          {(["connections", "sources", "destinations", "connectors", "secrets", "jobs"] as Tab[]).map((name) => (
-            <button key={name} className={tab === name ? "active" : ""} onClick={() => setTab(name)}>
-              {name}
-            </button>
+          {(
+            [
+              { name: "connections", label: "Connections", icon: Cable },
+              { name: "sources", label: "Sources", icon: DatabaseZap },
+              { name: "destinations", label: "Destinations", icon: Target },
+              { name: "connectors", label: "Connectors", icon: Blocks },
+              { name: "secrets", label: "Secrets", icon: KeyRound },
+              { name: "jobs", label: "Jobs", icon: ListChecks },
+            ] as const
+          ).map(({ name, label, icon: Icon }) => (
+            <Button
+              key={name}
+              variant={tab === name ? "secondary" : "ghost"}
+              className="justify-start gap-2"
+              onClick={() => setTab(name)}
+            >
+              <Icon className="h-4 w-4" />
+              {label}
+            </Button>
           ))}
         </nav>
-        <button
-          className="ghost"
+        <Button
+          variant="ghost"
+          className="justify-start gap-2 lg:mt-auto"
           onClick={() => {
             setToken("");
             setAuthed(false);
           }}
         >
+          <LogOut className="h-4 w-4" />
           Sign out
-        </button>
+        </Button>
       </header>
 
       {error ? (
         <div className="banner error-banner">
           {error}
-          <button className="ghost" onClick={() => setError(null)}>
-            dismiss
-          </button>
+          <Button variant="ghost" onClick={() => setError(null)}>
+            Dismiss
+          </Button>
         </div>
       ) : null}
 
@@ -222,10 +258,15 @@ export function App() {
           ) : showNew ? (
             <section>
               <div className="section-head">
-                <h2>New connection</h2>
-                <button type="button" className="ghost" onClick={() => setShowNew(false)}>
+                <div>
+                  <h2>New connection</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Choose a source and destination, then select the streams to sync.
+                  </p>
+                </div>
+                <Button type="button" variant="ghost" onClick={() => setShowNew(false)}>
                   Back to connections
-                </button>
+                </Button>
               </div>
               <NewConnection
                 sources={sources}
@@ -240,50 +281,65 @@ export function App() {
           ) : (
             <section>
               <div className="section-head">
-                <h2>Connections</h2>
-                <button onClick={() => setShowNew(true)}>New connection</button>
+                <div>
+                  <h2>Connections</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    Manage source-to-destination pipelines and their sync schedules.
+                  </p>
+                </div>
+                <Button onClick={() => setShowNew(true)}>
+                  <Plus className="h-4 w-4" />
+                  New connection
+                </Button>
               </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Source</th>
-                    <th>Destination</th>
-                    <th>Streams</th>
-                    <th>Status</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Source</TableHead>
+                    <TableHead>Destination</TableHead>
+                    <TableHead>Streams</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead />
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {connections.map((connection) => (
-                    <tr key={connection.id} onClick={() => setSelectedConnection(connection.id)}>
-                      <td>{connection.name}</td>
-                      <td>{connection.source_name}</td>
-                      <td>{connection.destination_name}</td>
-                      <td>{connection.stream_count}</td>
-                      <td>{connection.status}</td>
-                      <td>
-                        <button
-                          className="primary"
+                    <TableRow
+                      key={connection.id}
+                      className="cursor-pointer"
+                      onClick={() => setSelectedConnection(connection.id)}
+                    >
+                      <TableCell className="font-medium">{connection.name}</TableCell>
+                      <TableCell>{connection.source_name}</TableCell>
+                      <TableCell>{connection.destination_name}</TableCell>
+                      <TableCell className="tabular-nums">{connection.stream_count}</TableCell>
+                      <TableCell>
+                        <StatusBadge status={connection.status} />
+                      </TableCell>
+                      <TableCell>
+                        <Button
+                          size="sm"
                           onClick={(event) => {
                             event.stopPropagation();
                             void runSync(connection);
                           }}
                         >
-                          Run sync now
-                        </button>
-                      </td>
-                    </tr>
+                          <Play className="h-4 w-4" />
+                          Run sync
+                        </Button>
+                      </TableCell>
+                    </TableRow>
                   ))}
                   {connections.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="muted">
+                    <TableRow>
+                      <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
                         No connections yet.
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ) : null}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </section>
           )
         ) : null}
@@ -309,50 +365,79 @@ export function App() {
         ) : null}
 
         {tab === "jobs" ? (
-          <section className="jobs-layout">
-            <div>
-              <div className="section-head">
+          <section>
+            <div className="section-head">
+              <div>
                 <h2>Jobs</h2>
+                <p className="muted text-sm">Select a job to inspect its logs.</p>
               </div>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Connection</th>
-                    <th>Status</th>
-                    <th>Attempts</th>
-                    <th>Created</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {jobs.map((job) => (
-                    <tr
-                      key={job.id}
-                      className={job.id === activeJob ? "selected" : ""}
-                      onClick={() => setActiveJob(job.id)}
-                    >
-                      <td>{job.connection_name ?? job.id.slice(0, 8)}</td>
-                      <td>
-                        <Badge status={job.status} />
-                        {job.error_message ? <div className="error small">{job.error_message}</div> : null}
-                      </td>
-                      <td>{job.attempts}</td>
-                      <td className="muted small">{new Date(job.created_at).toLocaleString()}</td>
-                    </tr>
-                  ))}
-                  {jobs.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="muted">
-                        No jobs yet.
-                      </td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
             </div>
-            <div className="logs-panel">
-              {activeJob ? <JobLogs jobId={activeJob} /> : <p className="muted">Select a job to view logs.</p>}
-            </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Connection</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Attempts</TableHead>
+                  <TableHead>Created</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {jobs.map((job) => (
+                  <TableRow
+                    key={job.id}
+                    className="cursor-pointer"
+                    data-state={job.id === activeJob ? "selected" : undefined}
+                    onClick={() => setActiveJob(job.id)}
+                  >
+                    <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
+                    <TableCell>
+                      <StatusBadge status={job.status} />
+                      {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
+                    </TableCell>
+                    <TableCell className="tabular-nums">{job.attempts}</TableCell>
+                    <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
+                  </TableRow>
+                ))}
+                {jobs.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                      No jobs yet.
+                    </TableCell>
+                  </TableRow>
+                ) : null}
+              </TableBody>
+            </Table>
           </section>
+        ) : null}
+
+        {activeJob ? (
+          <div className="fixed inset-0 z-50">
+            <button
+              type="button"
+              aria-label="Close job logs"
+              className="absolute inset-0 bg-foreground/30 backdrop-blur-sm"
+              onClick={() => setActiveJob(null)}
+            />
+            <aside
+              role="dialog"
+              aria-modal="true"
+              aria-label="Job logs"
+              className="absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col border-l bg-background shadow-2xl animate-in slide-in-from-right duration-200"
+            >
+              <div className="flex items-start justify-between border-b px-5 py-4">
+                <div>
+                  <h2 className="text-lg font-semibold">Job logs</h2>
+                  <p className="font-mono text-xs text-muted-foreground">{activeJob}</p>
+                </div>
+                <Button variant="ghost" size="icon" aria-label="Close logs" onClick={() => setActiveJob(null)}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-auto p-5">
+                <JobLogs jobId={activeJob} />
+              </div>
+            </aside>
+          </div>
         ) : null}
       </main>
     </div>
@@ -436,67 +521,68 @@ function NewConnection(props: {
       <div className="grid-3">
         <label>
           Name
-          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="postgres-to-warehouse" />
+          <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="postgres-to-warehouse" />
         </label>
         <label>
           Source
-          <select
+          <SelectField
             value={sourceId}
-            onChange={(event) => {
-              setSourceId(event.target.value);
+            onValueChange={(value) => {
+              setSourceId(value);
               setCatalog(null);
             }}
-          >
-            <option value="">select source</option>
-            {props.sources.map((source) => (
-              <option key={source.id} value={source.id}>
-                {source.name} ({connectorLabel(source.connector)})
-              </option>
-            ))}
-          </select>
+            placeholder="Select source"
+            options={props.sources.map((source) => ({
+              value: source.id,
+              label: `${source.name} (${connectorLabel(source.connector)})`,
+            }))}
+          />
         </label>
         <label>
           Destination
-          <select value={destinationId} onChange={(event) => setDestinationId(event.target.value)}>
-            <option value="">select destination</option>
-            {props.destinations.map((destination) => (
-              <option key={destination.id} value={destination.id}>
-                {destination.name} ({connectorLabel(destination.connector)})
-              </option>
-            ))}
-          </select>
+          <SelectField
+            value={destinationId}
+            onValueChange={setDestinationId}
+            placeholder="Select destination"
+            options={props.destinations.map((destination) => ({
+              value: destination.id,
+              label: `${destination.name} (${connectorLabel(destination.connector)})`,
+            }))}
+          />
         </label>
       </div>
       <div className="grid-2">
         <label>
           Schema policy
-          <select
+          <SelectField
             value={schemaPolicy}
-            onChange={(event) => setSchemaPolicy(event.target.value as ConnectionDetailRow["schema_policy"])}
-          >
-            <option value="manual">manual approval</option>
-            <option value="propagate_fields">propagate field changes</option>
-            <option value="propagate_all">propagate fields and streams</option>
-            <option value="pause">pause on any change</option>
-          </select>
+            onValueChange={(value) => setSchemaPolicy(value as ConnectionDetailRow["schema_policy"])}
+            options={[
+              { value: "manual", label: "Manual approval" },
+              { value: "propagate_fields", label: "Propagate field changes" },
+              { value: "propagate_all", label: "Propagate fields and streams" },
+              { value: "pause", label: "Pause on any change" },
+            ]}
+          />
         </label>
       </div>
       <ScheduleEditor value={schedule} onChange={setSchedule} />
       <div className="row">
-        <button disabled={!sourceId || busy} onClick={() => void discover()}>
-          {busy ? "Loading…" : "Discover streams"}
-        </button>
-        {catalog ? <span className="muted">{catalog.streams.length} streams found</span> : null}
+        <Button disabled={!sourceId || busy} onClick={() => void discover()}>
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+          {busy ? "Discovering…" : "Discover streams"}
+        </Button>
+        {catalog ? <span className="text-sm text-muted-foreground">{catalog.streams.length} streams found</span> : null}
       </div>
       {catalog ? (
         <StreamPicker streams={catalog.streams} choices={choices} setChoices={setChoices} />
       ) : (
-        <p className="muted">Choose a source, then discover its streams.</p>
+        <p className="py-10 text-center text-muted-foreground">Choose a source, then discover its streams.</p>
       )}
       <div className="row">
-        <button className="primary" disabled={busy || selected === 0} onClick={() => void submit()}>
+        <Button variant="default" disabled={busy || selected === 0} onClick={() => void submit()}>
           Create connection ({selected} streams)
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -513,67 +599,63 @@ function StreamPicker(props: {
   return (
     <div className="stream-picker">
       <div className="streams">
-        <table>
-          <thead>
-            <tr>
-              <th />
-              <th>Stream</th>
-              <th>Read</th>
-              <th>Write</th>
-              <th>Cursor</th>
-              <th>Primary key</th>
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead />
+              <TableHead>Stream</TableHead>
+              <TableHead>Read</TableHead>
+              <TableHead>Write</TableHead>
+              <TableHead>Cursor</TableHead>
+              <TableHead>Primary key</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {props.streams.map((stream) => {
               const key = keyOf(stream);
               const choice = props.choices[key]!;
               return (
-                <tr key={key}>
-                  <td>
-                    <input
-                      type="checkbox"
-                      checked={choice.enabled}
-                      onChange={(event) => update(key, { enabled: event.target.checked })}
+                <TableRow key={key}>
+                  <TableCell>
+                    <Checkbox checked={choice.enabled} onCheckedChange={(checked) => update(key, { enabled: checked === true })} />
+                  </TableCell>
+                  <TableCell>{key}</TableCell>
+                  <TableCell>
+                    <SelectField
+                      value={choice.read}
+                      onValueChange={(value) => update(key, { read: value })}
+                      className="min-w-[140px]"
+                      options={stream.supportedReadModes.map((mode) => ({
+                        value: mode,
+                        label: modeLabel(READ_MODES, mode),
+                      }))}
                     />
-                  </td>
-                  <td>{key}</td>
-                  <td>
-                    <select value={choice.read} onChange={(event) => update(key, { read: event.target.value })}>
-                      {stream.supportedReadModes.map((mode) => (
-                        <option key={mode} value={mode}>
-                          {modeLabel(READ_MODES, mode)}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    <select value={choice.write} onChange={(event) => update(key, { write: event.target.value })}>
-                      {WRITE_MODES.map((mode) => (
-                        <option key={mode.value} value={mode.value}>
-                          {mode.label}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    <select value={choice.cursor} onChange={(event) => update(key, { cursor: event.target.value })}>
-                      <option value="">None</option>
-                      {stream.cursorFields.map((field) => (
-                        <option key={field} value={field}>
-                          {field}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td>
-                    <input value={choice.pk} onChange={(event) => update(key, { pk: event.target.value })} />
-                  </td>
-                </tr>
+                  </TableCell>
+                  <TableCell>
+                    <SelectField
+                      value={choice.write}
+                      onValueChange={(value) => update(key, { write: value })}
+                      className="min-w-[170px]"
+                      options={WRITE_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <SelectField
+                      value={choice.cursor}
+                      onValueChange={(value) => update(key, { cursor: value })}
+                      placeholder="None"
+                      className="min-w-[130px]"
+                      options={stream.cursorFields.map((field) => ({ value: field, label: field }))}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <Input value={choice.pk} onChange={(event) => update(key, { pk: event.target.value })} />
+                  </TableCell>
+                </TableRow>
               );
             })}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
       <ModeGuide />
     </div>
@@ -634,16 +716,19 @@ function SecretSelect(props: {
   if (props.secrets.length === 0) return null;
   const current = typeof props.value === "string" && props.value.startsWith(SECRET_PREFIX) ? props.value : "";
   const known = new Set(props.secrets.map((secret) => `${SECRET_PREFIX}${secret.name}`));
+  const options = props.secrets.map((secret) => ({
+    value: `${SECRET_PREFIX}${secret.name}`,
+    label: `${secret.name} (${secret.kind})`,
+  }));
+  if (current && !known.has(current)) options.unshift({ value: current, label: current });
   return (
-    <select className="secret-picker" value={current} onChange={(event) => props.onChange(event.target.value)}>
-      <option value="">use inline value</option>
-      {current && !known.has(current) ? <option value={current}>{current}</option> : null}
-      {props.secrets.map((secret) => (
-        <option key={secret.name} value={`${SECRET_PREFIX}${secret.name}`}>
-          secret: {secret.name} ({secret.kind})
-        </option>
-      ))}
-    </select>
+    <SelectField
+      value={current}
+      onValueChange={props.onChange}
+      placeholder="Use inline value"
+      options={options}
+      className="mt-1 h-8 text-xs"
+    />
   );
 }
 
@@ -664,7 +749,7 @@ function ConfigField(props: {
     return (
       <label className="config-checkbox">
         <span>
-          <input type="checkbox" checked={value === true} onChange={(event) => onChange(event.target.checked)} /> {label}
+          <Checkbox checked={value === true} onCheckedChange={(checked) => onChange(checked === true)} /> {label}
         </span>
         {hint}
       </label>
@@ -675,14 +760,12 @@ function ConfigField(props: {
     return (
       <label>
         {label}
-        <select value={String(value ?? "")} onChange={(event) => onChange(event.target.value)}>
-          <option value="">select…</option>
-          {schema.enum.map((option) => (
-            <option key={String(option)} value={String(option)}>
-              {String(option)}
-            </option>
-          ))}
-        </select>
+        <SelectField
+          value={String(value ?? "")}
+          onValueChange={onChange}
+          placeholder="Select…"
+          options={schema.enum.map((option) => ({ value: String(option), label: String(option) }))}
+        />
         {hint}
       </label>
     );
@@ -692,7 +775,7 @@ function ConfigField(props: {
     return (
       <label>
         {label}
-        <textarea
+        <Textarea
           rows={4}
           value={String(value ?? "")}
           onChange={(event) => onChange(event.target.value)}
@@ -707,7 +790,7 @@ function ConfigField(props: {
     return (
       <label>
         {label}
-        <input
+        <Input
           value={String(value ?? "")}
           onChange={(event) => onChange(event.target.value)}
           placeholder="comma-separated values"
@@ -720,7 +803,7 @@ function ConfigField(props: {
   return (
     <label>
       {label}
-      <input
+      <Input
         type={schema.format === "password" ? "password" : type === "integer" || type === "number" ? "number" : "text"}
         value={String(value ?? "")}
         onChange={(event) => onChange(event.target.value)}
@@ -744,7 +827,7 @@ function DynamicConfigForm(props: {
   const [urlError, setUrlError] = useState<string | null>(null);
 
   if (properties.length === 0) {
-    return <p className="muted">This connector has no configuration fields.</p>;
+    return <p className="py-10 text-center text-muted-foreground">This connector has no configuration fields.</p>;
   }
 
   const splitUrl = () => {
@@ -769,9 +852,9 @@ function DynamicConfigForm(props: {
             onChange={(value) => onChange({ ...values, [name]: value })}
           />
           {name === "url" && schema.properties?.host ? (
-            <button type="button" className="ghost small" onClick={splitUrl}>
+            <Button type="button" variant="ghost" size="sm" onClick={splitUrl}>
               Split URL into fields
-            </button>
+            </Button>
           ) : null}
         </div>
       ))}
@@ -831,60 +914,68 @@ function Secrets(props: {
   return (
     <section>
       <div className="section-head">
-        <h2>Secrets</h2>
-        <span className="muted small">Encrypted at rest. Values are never displayed after creation.</span>
+        <div>
+          <h2>Secrets</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Encrypted at rest. Values are never displayed after creation.
+          </p>
+        </div>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Type</th>
-            <th>Reference</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Name</TableHead>
+            <TableHead>Type</TableHead>
+            <TableHead>Reference</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {props.secrets.map((secret) => (
-            <tr key={secret.name}>
-              <td>{secret.name}</td>
-              <td><span className="badge">{secret.kind}</span></td>
-              <td className="mono small">{`secret://${secret.name}`}</td>
-              <td>
-                <button className="ghost" onClick={() => void remove(secret.name)}>
+            <TableRow key={secret.name}>
+              <TableCell>{secret.name}</TableCell>
+              <TableCell><UiBadge variant="secondary">{secret.kind}</UiBadge></TableCell>
+              <TableCell className="mono small">{`secret://${secret.name}`}</TableCell>
+              <TableCell>
+                <Button variant="ghost" onClick={() => void remove(secret.name)}>
                   Delete
-                </button>
-              </td>
-            </tr>
+                </Button>
+              </TableCell>
+            </TableRow>
           ))}
           {props.secrets.length === 0 ? (
-            <tr>
-              <td colSpan={4} className="muted">
+            <TableRow>
+              <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
                 No secrets yet.
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ) : null}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
 
       <div className="card">
         <h3>Add secret</h3>
         <div className="grid-2">
           <label>
             Name
-            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="gcp-bigquery" />
+            <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="gcp-bigquery" />
           </label>
           <label>
             Type
-            <select value={kind} onChange={(event) => setKind(event.target.value as SecretKind)}>
-              <option value="string">string</option>
-              <option value="number">number</option>
-              <option value="json">json</option>
-            </select>
+            <SelectField
+              value={kind}
+              onValueChange={(value) => setKind(value as SecretKind)}
+              options={[
+                { value: "string", label: "String" },
+                { value: "number", label: "Number" },
+                { value: "json", label: "JSON" },
+              ]}
+            />
           </label>
         </div>
         <label>
           Value
-          <textarea
+          <Textarea
             rows={5}
             value={value}
             onChange={(event) => setValue(event.target.value)}
@@ -902,9 +993,9 @@ function Secrets(props: {
         <p className="muted small">
           Select a secret from any configuration field that supports it, or enter <code>secret://name</code> directly.
         </p>
-        <button className="primary" disabled={busy || !name || !value} onClick={() => void create()}>
+        <Button variant="default" disabled={busy || !name || !value} onClick={() => void create()}>
           Save secret
-        </button>
+        </Button>
       </div>
     </section>
   );
@@ -1070,12 +1161,12 @@ function Endpoints(props: {
 
   const checkBadge = (row: SourceRow | DestinationRow) => {
     if (row.last_check_ok === true) {
-      return <Badge status="succeeded" label="working" title={row.last_check_message ?? "last check succeeded"} />;
+      return <StatusBadge status="succeeded" label="working" title={row.last_check_message ?? "last check succeeded"} />;
     }
     if (row.last_check_ok === false) {
-      return <Badge status="failed" label="failed" title={row.last_check_message ?? "last check failed"} />;
+      return <StatusBadge status="failed" label="failed" title={row.last_check_message ?? "last check failed"} />;
     }
-    return <Badge status="pending" label="not tested" title="Test the connection to verify it" />;
+    return <StatusBadge status="pending" label="not tested" title="Test the connection to verify it" />;
   };
 
   return (
@@ -1083,64 +1174,73 @@ function Endpoints(props: {
       {!formOpen ? (
         <>
           <div className="section-head">
-            <h2>{props.kind === "sources" ? "Sources" : "Destinations"}</h2>
+            <div>
+              <h2>{props.kind === "sources" ? "Sources" : "Destinations"}</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {props.kind === "sources"
+                  ? "Databases and APIs that Gasbyte reads from."
+                  : "Warehouses and stores that Gasbyte writes to."}
+              </p>
+            </div>
             <div className="section-actions">
-              <button className="ghost" onClick={props.onOpenSecrets}>
+              <Button variant="ghost" onClick={props.onOpenSecrets}>
+                <KeyRound className="h-4 w-4" />
                 Manage secrets
-              </button>
-              <button className="primary" onClick={openCreate}>
+              </Button>
+              <Button onClick={openCreate}>
+                <Plus className="h-4 w-4" />
                 Add {singular}
-              </button>
+              </Button>
             </div>
           </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Connector</th>
-                <th>Connection</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Connector</TableHead>
+                <TableHead>Connection</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
               {props.rows.map((row) => (
-                <tr key={row.id}>
-                  <td>{row.name}</td>
-                  <td>{connectorLabel(row.connector)}</td>
-                  <td>{checkBadge(row)}</td>
-                  <td>
+                <TableRow key={row.id}>
+                  <TableCell>{row.name}</TableCell>
+                  <TableCell>{connectorLabel(row.connector)}</TableCell>
+                  <TableCell>{checkBadge(row)}</TableCell>
+                  <TableCell>
                     <div className="row-actions">
-                      <button
+                      <Button
                         type="button"
-                        className="icon-button"
+                        variant="ghost" size="icon"
                         title={`Edit ${row.name}`}
                         aria-label={`Edit ${row.name}`}
                         onClick={() => openEdit(row)}
                       >
-                        <PencilIcon />
-                      </button>
-                      <button
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                      <Button
                         type="button"
-                        className="icon-button danger"
+                        variant="ghost" size="icon" className="text-destructive hover:text-destructive"
                         title={`Delete ${row.name}`}
                         aria-label={`Delete ${row.name}`}
                         onClick={() => void remove(row.id)}
                       >
-                        <TrashIcon />
-                      </button>
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
                     </div>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ))}
               {props.rows.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="muted">
+                <TableRow>
+                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
                     No {props.kind} yet.
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
               ) : null}
-            </tbody>
-          </table>
+            </TableBody>
+          </Table>
         </>
       ) : null}
 
@@ -1148,33 +1248,31 @@ function Endpoints(props: {
         <>
           <div className="section-head">
             <h2>{editing ? `Edit ${singular}` : `Add ${singular}`}</h2>
-            <button type="button" className="ghost" onClick={closeForm}>
+            <Button type="button" variant="ghost" onClick={closeForm}>
               Back to {props.kind}
-            </button>
+            </Button>
           </div>
           <div className="card">
           {editing?.last_check_message ? <p className="muted small">{editing.last_check_message}</p> : null}
           <div className="grid-2">
             <label>
               Name
-              <input value={name} onChange={(event) => setName(event.target.value)} />
+              <Input value={name} onChange={(event) => setName(event.target.value)} />
             </label>
             <label>
               Connector
-              <select
+              <SelectField
                 value={connector}
-                onChange={(event) => {
-                  const next = props.connectors.find((item) => item.name === event.target.value);
-                  setConnector(event.target.value);
+                onValueChange={(value) => {
+                  const next = props.connectors.find((item) => item.name === value);
+                  setConnector(value);
                   setValues(defaultFormValues(next?.connectionSpecification ?? {}));
                 }}
-              >
-                {props.connectors.map((item) => (
-                  <option key={item.name} value={item.name}>
-                    {connectorLabel(item.name)}
-                  </option>
-                ))}
-              </select>
+                options={props.connectors.map((item) => ({
+                  value: item.name,
+                  label: connectorLabel(item.name),
+                }))}
+              />
             </label>
           </div>
           {selected?.description ? <p className="muted small">{selected.description}</p> : null}
@@ -1188,17 +1286,23 @@ function Endpoints(props: {
             Reference a saved secret by selecting it under a field; it is submitted as <code>secret://name</code>.
           </p>
           <div className="row">
-            <button type="button" disabled={busy || testing || !connector} onClick={() => void check()}>
-              {testing ? "Testing…" : "Test connection"}
-            </button>
-            <button
+            <Button
               type="button"
-              className="primary"
+              variant="outline"
+              disabled={busy || testing || !connector}
+              onClick={() => void check()}
+            >
+              {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlugZap className="h-4 w-4" />}
+              {testing ? "Testing…" : "Test connection"}
+            </Button>
+            <Button
+              type="button"
               disabled={busy || testing || !name || !connector}
               onClick={() => void submit()}
             >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
               {editing ? "Save changes" : `Create ${singular}`}
-            </button>
+            </Button>
           </div>
           {testResult ? (
             <div className={`test-result ${testResult.ok ? "ok" : "failed"}`}>
@@ -1266,18 +1370,18 @@ function JobLogs({ jobId }: { jobId: string }) {
     <div>
       <div className="section-head">
         <h2>
-          Logs <Badge status={status || "pending"} />
+          Logs <StatusBadge status={status || "pending"} />
         </h2>
         <span className="muted mono small">{jobId}</span>
       </div>
       <pre className="logs">
         {lines.map((line) => (
           <div key={line.id}>
-            <span className="muted">{new Date(line.ts).toLocaleTimeString()}</span>{" "}
+            <span className="py-10 text-center text-muted-foreground">{new Date(line.ts).toLocaleTimeString()}</span>{" "}
             <span className={`level-${line.level}`}>{line.level}</span> {line.message}
           </div>
         ))}
-        {lines.length === 0 ? <span className="muted">Waiting for logs…</span> : null}
+        {lines.length === 0 ? <span className="py-10 text-center text-muted-foreground">Waiting for logs…</span> : null}
         <div ref={bottom} />
       </pre>
     </div>
@@ -1290,24 +1394,24 @@ function ScheduleEditor(props: { value: Schedule; onChange: (value: Schedule) =>
     <div className="grid-3">
       <label>
         Schedule
-        <select
+        <SelectField
           value={value.type}
-          onChange={(event) => {
-            const mode = event.target.value;
+          onValueChange={(mode) => {
             if (mode === "manual") onChange({ type: "manual" });
             else if (mode === "interval") onChange({ type: "interval", minutes: 15 });
             else onChange({ type: "cron", expression: "*/15 * * * *", timezone: "UTC" });
           }}
-        >
-          <option value="manual">manual</option>
-          <option value="interval">interval</option>
-          <option value="cron">cron</option>
-        </select>
+          options={[
+            { value: "manual", label: "Manual" },
+            { value: "interval", label: "Interval" },
+            { value: "cron", label: "Cron" },
+          ]}
+        />
       </label>
       {value.type === "interval" ? (
         <label>
           Every (minutes)
-          <input
+          <Input
             type="number"
             min={1}
             value={value.minutes}
@@ -1319,14 +1423,14 @@ function ScheduleEditor(props: { value: Schedule; onChange: (value: Schedule) =>
         <>
           <label>
             Cron expression
-            <input
+            <Input
               value={value.expression}
               onChange={(event) => onChange({ type: "cron", expression: event.target.value, timezone: value.timezone })}
             />
           </label>
           <label>
             Timezone
-            <input
+            <Input
               value={value.timezone}
               onChange={(event) => onChange({ type: "cron", expression: value.expression, timezone: event.target.value })}
             />
@@ -1420,12 +1524,12 @@ function ConnectionDetail(props: {
       <section>
         <div className="section-head">
           <h2>Connection</h2>
-          <button type="button" className="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose}>
             Back to connections
-          </button>
+          </Button>
         </div>
         <div className="card">
-          <p className="muted">Loading connection…</p>
+          <p className="py-10 text-center text-muted-foreground">Loading connection…</p>
         </div>
       </section>
     );
@@ -1435,7 +1539,7 @@ function ConnectionDetail(props: {
     <div className="card detail">
       <div className="section-head">
         <h3>
-          {bundle.connection.name} <Badge status={bundle.connection.status} />
+          {bundle.connection.name} <StatusBadge status={bundle.connection.status} />
         </h3>
         <div className="section-actions">
           <span className="muted small">
@@ -1444,91 +1548,93 @@ function ConnectionDetail(props: {
               ? ` · next run ${new Date(bundle.connection.next_run_at).toLocaleString()}`
               : " · manual schedule"}
           </span>
-          <button type="button" className="ghost" onClick={onClose}>
+          <Button type="button" variant="ghost" onClick={onClose}>
             Back to connections
-          </button>
+          </Button>
         </div>
       </div>
 
       <div className="grid-3">
         <label>
           Status
-          <select value={status} onChange={(event) => setStatus(event.target.value as "active" | "paused")}>
-            <option value="active">active</option>
-            <option value="paused">paused</option>
-          </select>
+          <SelectField
+            value={status}
+            onValueChange={(value) => setStatus(value as "active" | "paused")}
+            options={[
+              { value: "active", label: "Active" },
+              { value: "paused", label: "Paused" },
+            ]}
+          />
         </label>
         <label>
           Schema policy
-          <select
+          <SelectField
             value={policy}
-            onChange={(event) => setPolicy(event.target.value as ConnectionDetailRow["schema_policy"])}
-          >
-            <option value="manual">manual approval</option>
-            <option value="propagate_fields">propagate field changes</option>
-            <option value="propagate_all">propagate fields and streams</option>
-            <option value="pause">pause on any change</option>
-          </select>
+            onValueChange={(value) => setPolicy(value as ConnectionDetailRow["schema_policy"])}
+            options={[
+              { value: "manual", label: "Manual approval" },
+              { value: "propagate_fields", label: "Propagate field changes" },
+              { value: "propagate_all", label: "Propagate fields and streams" },
+              { value: "pause", label: "Pause on any change" },
+            ]}
+          />
         </label>
         <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={autoBackfill}
-            onChange={(event) => setAutoBackfill(event.target.checked)}
-          />
+          <Checkbox checked={autoBackfill} onCheckedChange={(checked) => setAutoBackfill(checked === true)} />
           backfill new columns
         </label>
       </div>
       <ScheduleEditor value={schedule} onChange={setSchedule} />
       <div className="row">
-        <button className="primary" disabled={busy} onClick={() => void saveSettings()}>
+        <Button disabled={busy} onClick={() => void saveSettings()}>
           Save settings
-        </button>
-        <button disabled={busy} onClick={() => void refreshSchema()}>
+        </Button>
+        <Button variant="outline" disabled={busy} onClick={() => void refreshSchema()}>
+          <RefreshCw className="h-4 w-4" />
           Refresh schema
-        </button>
+        </Button>
         {bundle.connection.pending_catalog ? (
-          <button className="primary" disabled={busy} onClick={() => void applySchema()}>
+          <Button disabled={busy} onClick={() => void applySchema()}>
             Apply pending changes
-          </button>
+          </Button>
         ) : null}
       </div>
 
       {evaluation ? (
         <div className="diff">
           <div className="row">
-            <strong>Schema check:</strong> <Badge status={evaluation.status} />
+            <strong>Schema check:</strong> <StatusBadge status={evaluation.status} />
             <span className="muted small">
               {evaluation.diff.changes.length} changes
               {evaluation.diff.breaking ? " (breaking)" : ""}
             </span>
             {evaluation.status === "pending" || evaluation.status === "paused" ? (
-              <button disabled={busy} onClick={() => void applySchema()}>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => void applySchema()}>
                 Apply
-              </button>
+              </Button>
             ) : null}
           </div>
           {evaluation.diff.changes.length > 0 ? (
-            <table>
-              <thead>
-                <tr>
-                  <th>Change</th>
-                  <th>Stream</th>
-                  <th>Field</th>
-                  <th>Breaking</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Change</TableHead>
+                  <TableHead>Stream</TableHead>
+                  <TableHead>Field</TableHead>
+                  <TableHead>Breaking</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {evaluation.diff.changes.map((change, index) => (
-                  <tr key={`${change.kind}-${change.stream}-${change.field ?? index}`}>
-                    <td>{change.kind}</td>
-                    <td>{change.stream}</td>
-                    <td>{change.field ?? ""}</td>
-                    <td>{change.breaking ? "yes" : "no"}</td>
-                  </tr>
+                  <TableRow key={`${change.kind}-${change.stream}-${change.field ?? index}`}>
+                    <TableCell>{change.kind}</TableCell>
+                    <TableCell>{change.stream}</TableCell>
+                    <TableCell>{change.field ?? ""}</TableCell>
+                    <TableCell>{change.breaking ? "yes" : "no"}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           ) : (
             <p className="muted small">Schema is up to date.</p>
           )}
@@ -1540,22 +1646,22 @@ function ConnectionDetail(props: {
         </div>
       ) : null}
 
-      <table>
-        <thead>
-          <tr>
-            <th>On</th>
-            <th>Stream</th>
-            <th>Read</th>
-            <th>Write</th>
-            <th>Cursor</th>
-            <th>Primary key</th>
-            <th>Fields</th>
-            <th>Hashed fields</th>
-            <th>Delete mode</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>On</TableHead>
+            <TableHead>Stream</TableHead>
+            <TableHead>Read</TableHead>
+            <TableHead>Write</TableHead>
+            <TableHead>Cursor</TableHead>
+            <TableHead>Primary key</TableHead>
+            <TableHead>Fields</TableHead>
+            <TableHead>Hashed fields</TableHead>
+            <TableHead>Delete mode</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {bundle.streams.map((row) => (
             <StreamEditorRow
               key={`${row.namespace}.${row.stream}`}
@@ -1568,8 +1674,8 @@ function ConnectionDetail(props: {
               onError={onError}
             />
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
       <ModeGuide includeDelete />
     </div>
   );
@@ -1623,76 +1729,69 @@ function StreamEditorRow(props: {
   };
 
   return (
-    <tr>
-      <td>
-        <input type="checkbox" checked={selected} onChange={(event) => setSelected(event.target.checked)} />
-      </td>
-      <td>
+    <TableRow>
+      <TableCell>
+        <Checkbox checked={selected} onCheckedChange={(checked) => setSelected(checked === true)} />
+      </TableCell>
+      <TableCell>
         {row.namespace}.{row.stream}
-      </td>
-      <td>
-        <select value={read} onChange={(event) => setRead(event.target.value as StreamConfigRow["read_mode"])}>
-          {READ_MODES.map((mode) => (
-            <option key={mode.value} value={mode.value}>
-              {mode.label}
-            </option>
-          ))}
-        </select>
-      </td>
-      <td>
-        <select value={write} onChange={(event) => setWrite(event.target.value as StreamConfigRow["write_mode"])}>
-          {WRITE_MODES.map((mode) => (
-            <option key={mode.value} value={mode.value}>
-              {mode.label}
-            </option>
-          ))}
-        </select>
-      </td>
-      <td>
-        <select value={cursor} onChange={(event) => setCursor(event.target.value)}>
-          <option value="">None</option>
-          {fields.map((field) => (
-            <option key={field} value={field}>
-              {field}
-            </option>
-          ))}
-        </select>
-      </td>
-      <td>
-        <input value={pk} onChange={(event) => setPk(event.target.value)} />
-      </td>
-      <td>
-        <input
+      </TableCell>
+      <TableCell>
+        <SelectField
+          value={read}
+          onValueChange={(value) => setRead(value as StreamConfigRow["read_mode"])}
+          className="min-w-[140px]"
+          options={READ_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
+        />
+      </TableCell>
+      <TableCell>
+        <SelectField
+          value={write}
+          onValueChange={(value) => setWrite(value as StreamConfigRow["write_mode"])}
+          className="min-w-[170px]"
+          options={WRITE_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
+        />
+      </TableCell>
+      <TableCell>
+        <SelectField
+          value={cursor}
+          onValueChange={setCursor}
+          placeholder="None"
+          className="min-w-[130px]"
+          options={fields.map((field) => ({ value: field, label: field }))}
+        />
+      </TableCell>
+      <TableCell>
+        <Input value={pk} onChange={(event) => setPk(event.target.value)} />
+      </TableCell>
+      <TableCell>
+        <Input
           value={fieldsSelected}
           placeholder="all"
           onChange={(event) => setFieldsSelected(event.target.value)}
         />
-      </td>
-      <td>
-        <input
+      </TableCell>
+      <TableCell>
+        <Input
           value={hashedFields}
           placeholder="none"
           onChange={(event) => setHashedFields(event.target.value)}
         />
-      </td>
-      <td>
-        <select
+      </TableCell>
+      <TableCell>
+        <SelectField
           value={deleteMode}
-          onChange={(event) => setDeleteMode(event.target.value as StreamConfigRow["delete_mode"])}
-        >
-          {DELETE_MODES.map((mode) => (
-            <option key={mode.value} value={mode.value}>
-              {mode.label}
-            </option>
-          ))}
-        </select>
-      </td>
-      <td>
-        <button disabled={busy} onClick={() => void save()}>
+          onValueChange={(value) => setDeleteMode(value as StreamConfigRow["delete_mode"])}
+          className="min-w-[130px]"
+          options={DELETE_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
+        />
+      </TableCell>
+      <TableCell>
+        <Button size="sm" disabled={busy} onClick={() => void save()}>
           Save
-        </button>
-      </td>
-    </tr>
+        </Button>
+      </TableCell>
+    </TableRow>
   );
 }
 
@@ -1807,10 +1906,16 @@ function Connectors(props: {
     <section className="connectors-layout">
       <div>
         <div className="section-head">
-          <h2>Connectors</h2>
+          <div>
+            <h2>Connectors</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Built-in and custom connector manifests.
+            </p>
+          </div>
           <div className="segmented">
-            <button
-              className={actorType === "source" ? "active" : ""}
+            <Button
+              variant={actorType === "source" ? "secondary" : "ghost"}
+              size="sm"
               onClick={() => {
                 setActorType("source");
                 setSelected(null);
@@ -1818,9 +1923,10 @@ function Connectors(props: {
               }}
             >
               Sources
-            </button>
-            <button
-              className={actorType === "destination" ? "active" : ""}
+            </Button>
+            <Button
+              variant={actorType === "destination" ? "secondary" : "ghost"}
+              size="sm"
               onClick={() => {
                 setActorType("destination");
                 setSelected(null);
@@ -1828,58 +1934,62 @@ function Connectors(props: {
               }}
             >
               Destinations
-            </button>
+            </Button>
           </div>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Version</th>
-              <th>Support</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Version</TableHead>
+              <TableHead>Support</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {visible.map((connector) => (
-              <tr
+              <TableRow
                 key={connector.name}
-                className={connector.name === selected ? "selected" : ""}
+                data-state={connector.name === selected ? "selected" : undefined}
+                className="cursor-pointer"
                 onClick={() => void loadConnector(connector.name)}
               >
-                <td>
-                  {connectorLabel(connector.name)}
-                  <div className="muted small">{connector.description ?? ""}</div>
-                </td>
-                <td>{connector.version}</td>
-                <td>
-                  <Badge status={connector.supportLevel ?? "certified"} />
-                </td>
-                <td>
+                <TableCell>
+                  <div className="font-medium">{connectorLabel(connector.name)}</div>
+                  <div className="text-xs text-muted-foreground">{connector.description ?? ""}</div>
+                </TableCell>
+                <TableCell className="font-mono text-xs">{connector.version}</TableCell>
+                <TableCell>
+                  <StatusBadge status={connector.supportLevel ?? "certified"} />
+                </TableCell>
+                <TableCell>
                   {connector.supportLevel === "custom" ? (
-                    <button
-                      className="ghost"
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-destructive hover:text-destructive"
+                      aria-label={`Delete ${connector.name}`}
                       onClick={(event) => {
                         event.stopPropagation();
                         setSelected(connector.name);
                         void remove();
                       }}
                     >
-                      Delete
-                    </button>
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
                   ) : null}
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ))}
             {visible.length === 0 ? (
-              <tr>
-                <td colSpan={4} className="muted">
+              <TableRow>
+                <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
                   No {actorType} connectors.
-                </td>
-              </tr>
+                </TableCell>
+              </TableRow>
             ) : null}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
 
       <div className="builder">
@@ -1887,7 +1997,7 @@ function Connectors(props: {
           <h3>Manifest</h3>
           {message ? <span className="muted small">{message}</span> : null}
         </div>
-        <textarea
+        <Textarea
           className="manifest-editor"
           value={manifest}
           onChange={(event) => setManifest(event.target.value)}
@@ -1895,45 +2005,52 @@ function Connectors(props: {
         />
         <div className="row">
           <label className="checkbox">
-            <input type="checkbox" checked={force} onChange={(event) => setForce(event.target.checked)} />
+            <Checkbox checked={force} onCheckedChange={(checked) => setForce(checked === true)} />
             force breaking / same-version update
           </label>
-          <button disabled={busy} onClick={() => void save()}>
+          <Button disabled={busy} onClick={() => void save()}>
             Save connector
-          </button>
-          <button disabled={busy || !selected} onClick={() => void test()}>
+          </Button>
+          <Button variant="outline" disabled={busy || !selected} onClick={() => void test()}>
+            <PlugZap className="h-4 w-4" />
             Test
-          </button>
-          <button disabled={busy || !selected} className="ghost" onClick={() => void remove()}>
+          </Button>
+          <Button
+            disabled={busy || !selected}
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            onClick={() => void remove()}
+          >
+            <Trash2 className="h-4 w-4" />
             Delete
-          </button>
+          </Button>
         </div>
 
         <h3>Test config</h3>
-        <textarea rows={5} value={config} onChange={(event) => setConfig(event.target.value)} spellCheck={false} />
+        <Textarea rows={5} value={config} onChange={(event) => setConfig(event.target.value)} spellCheck={false} />
         {result ? (
           <div className="diff">
             <div className="row">
-              <strong>Certification:</strong> <Badge status={result.ok ? "succeeded" : "failed"} />
+              <strong>Certification:</strong> <StatusBadge status={result.ok ? "succeeded" : "failed"} />
             </div>
-            <table>
-              <thead>
-                <tr>
-                  <th>Check</th>
-                  <th>Result</th>
-                  <th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Check</TableHead>
+                  <TableHead>Result</TableHead>
+                  <TableHead>Detail</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {result.checks.map((check) => (
-                  <tr key={check.name}>
-                    <td>{check.name}</td>
-                    <td>{check.ok ? "pass" : "fail"}</td>
-                    <td className="muted small">{check.detail}</td>
-                  </tr>
+                  <TableRow key={check.name}>
+                    <TableCell>{check.name}</TableCell>
+                    <TableCell>{check.ok ? "pass" : "fail"}</TableCell>
+                    <TableCell className="muted small">{check.detail}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
         ) : null}
       </div>
