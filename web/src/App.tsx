@@ -13,11 +13,21 @@ import type {
   DestinationRow,
   Job,
   LogLine,
+  SecretInfo,
+  SecretKind,
   SourceRow,
   StreamSchema,
 } from "./api.ts";
 import { Unauthorized, api, getToken, setToken } from "./api.ts";
-import { SECRET_PREFIX, configFromForm, defaultFormValues, redactConfig, schemaType, splitConnectionUrl } from "./config-form.ts";
+import {
+  SECRET_PREFIX,
+  configFromForm,
+  connectorLabel,
+  defaultFormValues,
+  redactConfig,
+  schemaType,
+  splitConnectionUrl,
+} from "./config-form.ts";
 
 type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets";
 
@@ -49,7 +59,7 @@ export function App() {
   const [destinations, setDestinations] = useState<DestinationRow[]>([]);
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [connectors, setConnectors] = useState<ConnectorSpec[]>([]);
-  const [secrets, setSecrets] = useState<string[]>([]);
+  const [secrets, setSecrets] = useState<SecretInfo[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [activeJob, setActiveJob] = useState<string | null>(null);
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
@@ -64,7 +74,7 @@ export function App() {
         api<{ connections: ConnectionSummary[] }>("/connections"),
         api<{ connectors: ConnectorSpec[] }>("/connectors"),
         api<{ jobs: Job[] }>("/jobs?limit=50"),
-        api<{ secrets: string[] }>("/secrets"),
+        api<{ secrets: SecretInfo[] }>("/secrets"),
       ]);
     setSources(sourceResponse.sources);
     setDestinations(destinationResponse.destinations);
@@ -148,7 +158,7 @@ export function App() {
           Gasbyte <span className="muted">v{__APP_VERSION__}</span>
         </div>
         <nav>
-          {(["connections", "sources", "destinations", "connectors", "jobs"] as Tab[]).map((name) => (
+          {(["connections", "sources", "destinations", "connectors", "secrets", "jobs"] as Tab[]).map((name) => (
             <button key={name} className={tab === name ? "active" : ""} onClick={() => setTab(name)}>
               {name}
             </button>
@@ -253,6 +263,7 @@ export function App() {
             connectors={connectors.filter((connector) => connector.actorType === (tab === "sources" ? "source" : "destination"))}
             rows={tab === "sources" ? sources : destinations}
             secrets={secrets}
+            onOpenSecrets={() => setTab("secrets")}
             onChanged={load}
             onError={setError}
           />
@@ -404,7 +415,7 @@ function NewConnection(props: {
             <option value="">select source</option>
             {props.sources.map((source) => (
               <option key={source.id} value={source.id}>
-                {source.name} ({source.connector})
+                {source.name} ({connectorLabel(source.connector)})
               </option>
             ))}
           </select>
@@ -415,7 +426,7 @@ function NewConnection(props: {
             <option value="">select destination</option>
             {props.destinations.map((destination) => (
               <option key={destination.id} value={destination.id}>
-                {destination.name} ({destination.connector})
+                {destination.name} ({connectorLabel(destination.connector)})
               </option>
             ))}
           </select>
@@ -532,20 +543,20 @@ function StreamPicker(props: {
 }
 
 function SecretSelect(props: {
-  secrets: string[];
+  secrets: SecretInfo[];
   value: unknown;
   onChange: (value: string) => void;
 }) {
   if (props.secrets.length === 0) return null;
   const current = typeof props.value === "string" && props.value.startsWith(SECRET_PREFIX) ? props.value : "";
-  const known = new Set(props.secrets.map((name) => `${SECRET_PREFIX}${name}`));
+  const known = new Set(props.secrets.map((secret) => `${SECRET_PREFIX}${secret.name}`));
   return (
     <select className="secret-picker" value={current} onChange={(event) => props.onChange(event.target.value)}>
       <option value="">use inline value</option>
       {current && !known.has(current) ? <option value={current}>{current}</option> : null}
-      {props.secrets.map((name) => (
-        <option key={name} value={`${SECRET_PREFIX}${name}`}>
-          secret: {name}
+      {props.secrets.map((secret) => (
+        <option key={secret.name} value={`${SECRET_PREFIX}${secret.name}`}>
+          secret: {secret.name} ({secret.kind})
         </option>
       ))}
     </select>
@@ -557,7 +568,7 @@ function ConfigField(props: {
   schema: ConfigSchema;
   value: unknown;
   required: boolean;
-  secrets: string[];
+  secrets: SecretInfo[];
   onChange: (value: unknown) => void;
 }) {
   const { name, schema, value, required, secrets, onChange } = props;
@@ -641,7 +652,7 @@ function ConfigField(props: {
 function DynamicConfigForm(props: {
   schema: ConfigSchema;
   values: Record<string, unknown>;
-  secrets: string[];
+  secrets: SecretInfo[];
   onChange: (values: Record<string, unknown>) => void;
 }) {
   const { schema, values, secrets, onChange } = props;
@@ -686,12 +697,13 @@ function DynamicConfigForm(props: {
 }
 
 function Secrets(props: {
-  secrets: string[];
+  secrets: SecretInfo[];
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
+  const [kind, setKind] = useState<SecretKind>("string");
   const [busy, setBusy] = useState(false);
 
   const create = async () => {
@@ -701,9 +713,20 @@ function Secrets(props: {
         throw new Error("secret names may contain letters, numbers, dot, dash and underscore");
       }
       if (!value) throw new Error("secret value is empty");
-      await api("/secrets", { method: "POST", body: JSON.stringify({ name, value }) });
+      if (kind === "number" && !Number.isFinite(Number(value))) {
+        throw new Error("number secrets require a numeric value");
+      }
+      if (kind === "json") {
+        try {
+          JSON.parse(value);
+        } catch {
+          throw new Error("json secrets require valid JSON");
+        }
+      }
+      await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind }) });
       setName("");
       setValue("");
+      setKind("string");
       await props.onChanged();
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
@@ -731,17 +754,19 @@ function Secrets(props: {
         <thead>
           <tr>
             <th>Name</th>
+            <th>Type</th>
             <th>Reference</th>
             <th />
           </tr>
         </thead>
         <tbody>
           {props.secrets.map((secret) => (
-            <tr key={secret}>
-              <td>{secret}</td>
-              <td className="mono small">{`secret://${secret}`}</td>
+            <tr key={secret.name}>
+              <td>{secret.name}</td>
+              <td><span className="badge">{secret.kind}</span></td>
+              <td className="mono small">{`secret://${secret.name}`}</td>
               <td>
-                <button className="ghost" onClick={() => void remove(secret)}>
+                <button className="ghost" onClick={() => void remove(secret.name)}>
                   Delete
                 </button>
               </td>
@@ -749,7 +774,7 @@ function Secrets(props: {
           ))}
           {props.secrets.length === 0 ? (
             <tr>
-              <td colSpan={3} className="muted">
+              <td colSpan={4} className="muted">
                 No secrets yet.
               </td>
             </tr>
@@ -764,6 +789,14 @@ function Secrets(props: {
             Name
             <input value={name} onChange={(event) => setName(event.target.value)} placeholder="gcp-bigquery" />
           </label>
+          <label>
+            Type
+            <select value={kind} onChange={(event) => setKind(event.target.value as SecretKind)}>
+              <option value="string">string</option>
+              <option value="number">number</option>
+              <option value="json">json</option>
+            </select>
+          </label>
         </div>
         <label>
           Value
@@ -771,7 +804,13 @@ function Secrets(props: {
             rows={5}
             value={value}
             onChange={(event) => setValue(event.target.value)}
-            placeholder="Paste the service account JSON, password, token, or other secret"
+            placeholder={
+              kind === "json"
+                ? "Paste a JSON object or array"
+                : kind === "number"
+                  ? "Paste a numeric value"
+                  : "Paste a password, token, URL, or other secret"
+            }
             autoComplete="off"
             spellCheck={false}
           />
@@ -791,7 +830,8 @@ function Endpoints(props: {
   kind: "sources" | "destinations";
   connectors: ConnectorSpec[];
   rows: Array<SourceRow | DestinationRow>;
-  secrets: string[];
+  secrets: SecretInfo[];
+  onOpenSecrets: () => void;
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -801,16 +841,23 @@ function Endpoints(props: {
   const [busy, setBusy] = useState(false);
   const selected = props.connectors.find((item) => item.name === connector);
   const schema = selected?.connectionSpecification ?? { type: "object", properties: {} };
+  const connectorSignature = selected
+    ? `${props.kind}:${selected.name}:${selected.version}`
+    : `${props.kind}:${connector}`;
 
   useEffect(() => {
     setName("");
-    setConnector(props.connectors[0]?.name ?? "");
-  }, [props.kind, props.connectors]);
+    setConnector("");
+  }, [props.kind]);
+
+  useEffect(() => {
+    setConnector((current) => current || props.connectors[0]?.name || "");
+  }, [props.connectors]);
 
   useEffect(() => {
     const next = props.connectors.find((item) => item.name === connector);
     setValues(defaultFormValues(next?.connectionSpecification ?? {}));
-  }, [connector, props.connectors]);
+  }, [connectorSignature]);
 
   const submit = async () => {
     setBusy(true);
@@ -844,6 +891,9 @@ function Endpoints(props: {
     <section>
       <div className="section-head">
         <h2>{props.kind === "sources" ? "Sources" : "Destinations"}</h2>
+        <button className="ghost" onClick={props.onOpenSecrets}>
+          Manage secrets
+        </button>
       </div>
       <table>
         <thead>
@@ -858,7 +908,7 @@ function Endpoints(props: {
           {props.rows.map((row) => (
             <tr key={row.id}>
               <td>{row.name}</td>
-              <td>{row.connector}</td>
+              <td>{connectorLabel(row.connector)}</td>
               <td className="mono small">{redactConfig(row.config)}</td>
               <td>
                 <button className="ghost" onClick={() => void remove(row.id)}>
@@ -889,7 +939,7 @@ function Endpoints(props: {
             <select value={connector} onChange={(event) => setConnector(event.target.value)}>
               {props.connectors.map((item) => (
                 <option key={item.name} value={item.name}>
-                  {item.name}
+                  {connectorLabel(item.name)}
                 </option>
               ))}
             </select>
@@ -1395,11 +1445,13 @@ function Connectors(props: {
   const [manifest, setManifest] = useState(SAMPLE_MANIFEST);
   const [config, setConfig] = useState('{\n  "base_url": "https://api.example.com",\n  "token": "secret"\n}');
   const [selected, setSelected] = useState<string | null>(null);
+  const [actorType, setActorType] = useState<"source" | "destination">("source");
   const [result, setResult] = useState<CertifyResult | null>(null);
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
+  const visible = props.connectors.filter((connector) => connector.actorType === actorType);
   const fail = (caught: unknown) => props.onError(caught instanceof Error ? caught.message : String(caught));
 
   const loadConnector = async (name: string) => {
@@ -1474,29 +1526,49 @@ function Connectors(props: {
       <div>
         <div className="section-head">
           <h2>Connectors</h2>
+          <div className="segmented">
+            <button
+              className={actorType === "source" ? "active" : ""}
+              onClick={() => {
+                setActorType("source");
+                setSelected(null);
+                setResult(null);
+              }}
+            >
+              Sources
+            </button>
+            <button
+              className={actorType === "destination" ? "active" : ""}
+              onClick={() => {
+                setActorType("destination");
+                setSelected(null);
+                setResult(null);
+              }}
+            >
+              Destinations
+            </button>
+          </div>
         </div>
         <table>
           <thead>
             <tr>
               <th>Name</th>
-              <th>Type</th>
               <th>Version</th>
               <th>Support</th>
               <th />
             </tr>
           </thead>
           <tbody>
-            {props.connectors.map((connector) => (
+            {visible.map((connector) => (
               <tr
                 key={connector.name}
                 className={connector.name === selected ? "selected" : ""}
                 onClick={() => void loadConnector(connector.name)}
               >
                 <td>
-                  {connector.name}
+                  {connectorLabel(connector.name)}
                   <div className="muted small">{connector.description ?? ""}</div>
                 </td>
-                <td>{connector.actorType}</td>
                 <td>{connector.version}</td>
                 <td>
                   <Badge status={connector.supportLevel ?? "certified"} />
@@ -1517,6 +1589,13 @@ function Connectors(props: {
                 </td>
               </tr>
             ))}
+            {visible.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="muted">
+                  No {actorType} connectors.
+                </td>
+              </tr>
+            ) : null}
           </tbody>
         </table>
       </div>

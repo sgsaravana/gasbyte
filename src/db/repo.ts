@@ -452,16 +452,24 @@ export async function saveCdcStatus(
   );
 }
 
+export type SecretKind = "string" | "number" | "json";
+
+export interface SecretRow {
+  name: string;
+  kind: SecretKind;
+}
+
 export async function putSecret(
   db: Db,
   workspaceId: string,
   name: string,
   encrypted: EncryptedValue,
+  kind: SecretKind = "string",
 ): Promise<void> {
   await db.query(
-    `insert into secrets (workspace_id, name, encrypted) values ($1, $2, $3)
-     on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, created_at = now()`,
-    [workspaceId, name, encrypted],
+    `insert into secrets (workspace_id, name, encrypted, kind) values ($1, $2, $3, $4)
+     on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, kind = excluded.kind, created_at = now()`,
+    [workspaceId, name, encrypted, kind],
   );
 }
 
@@ -473,11 +481,12 @@ export async function loadSecrets(db: Db, workspaceId: string): Promise<Map<stri
   return new Map(rows.rows.map((row) => [row.name, row.encrypted]));
 }
 
-export async function listSecretNames(db: Db, workspaceId: string): Promise<string[]> {
-  const rows = await db.query<{ name: string }>("select name from secrets where workspace_id = $1 order by name", [
-    workspaceId,
-  ]);
-  return rows.rows.map((row) => row.name);
+export async function listSecrets(db: Db, workspaceId: string): Promise<SecretRow[]> {
+  const rows = await db.query<SecretRow>(
+    "select name, kind from secrets where workspace_id = $1 order by name",
+    [workspaceId],
+  );
+  return rows.rows;
 }
 
 export async function deleteSecret(db: Db, workspaceId: string, name: string): Promise<boolean> {
