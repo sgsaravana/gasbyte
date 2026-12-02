@@ -19,6 +19,7 @@ import type {
   StreamSchema,
 } from "./api.ts";
 import { Unauthorized, api, getToken, setToken } from "./api.ts";
+import { DELETE_MODES, READ_MODES, WRITE_MODES, modeLabel } from "./stream-modes.ts";
 import {
   SECRET_PREFIX,
   configFromForm,
@@ -211,12 +212,21 @@ export function App() {
 
       <main>
         {tab === "connections" ? (
-          <section>
-            <div className="section-head">
-              <h2>Connections</h2>
-              <button onClick={() => setShowNew((value) => !value)}>{showNew ? "Cancel" : "New connection"}</button>
-            </div>
-            {showNew ? (
+          selectedConnection ? (
+            <ConnectionDetail
+              id={selectedConnection}
+              onClose={() => setSelectedConnection(null)}
+              onChanged={load}
+              onError={setError}
+            />
+          ) : showNew ? (
+            <section>
+              <div className="section-head">
+                <h2>New connection</h2>
+                <button type="button" className="ghost" onClick={() => setShowNew(false)}>
+                  Back to connections
+                </button>
+              </div>
               <NewConnection
                 sources={sources}
                 destinations={destinations}
@@ -226,56 +236,56 @@ export function App() {
                 }}
                 onError={setError}
               />
-            ) : null}
-            <table>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Source</th>
-                  <th>Destination</th>
-                  <th>Streams</th>
-                  <th>Status</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {connections.map((connection) => (
-                  <tr
-                    key={connection.id}
-                    className={connection.id === selectedConnection ? "selected" : ""}
-                    onClick={() => setSelectedConnection(connection.id)}
-                  >
-                    <td>{connection.name}</td>
-                    <td>{connection.source_name}</td>
-                    <td>{connection.destination_name}</td>
-                    <td>{connection.stream_count}</td>
-                    <td>{connection.status}</td>
-                    <td>
-                      <button
-                        className="primary"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void runSync(connection);
-                        }}
-                      >
-                        Run sync now
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {connections.length === 0 ? (
+            </section>
+          ) : (
+            <section>
+              <div className="section-head">
+                <h2>Connections</h2>
+                <button onClick={() => setShowNew(true)}>New connection</button>
+              </div>
+              <table>
+                <thead>
                   <tr>
-                    <td colSpan={6} className="muted">
-                      No connections yet.
-                    </td>
+                    <th>Name</th>
+                    <th>Source</th>
+                    <th>Destination</th>
+                    <th>Streams</th>
+                    <th>Status</th>
+                    <th />
                   </tr>
-                ) : null}
-              </tbody>
-            </table>
-            {selectedConnection ? (
-              <ConnectionDetail id={selectedConnection} onChanged={load} onError={setError} />
-            ) : null}
-          </section>
+                </thead>
+                <tbody>
+                  {connections.map((connection) => (
+                    <tr key={connection.id} onClick={() => setSelectedConnection(connection.id)}>
+                      <td>{connection.name}</td>
+                      <td>{connection.source_name}</td>
+                      <td>{connection.destination_name}</td>
+                      <td>{connection.stream_count}</td>
+                      <td>{connection.status}</td>
+                      <td>
+                        <button
+                          className="primary"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void runSync(connection);
+                          }}
+                        >
+                          Run sync now
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {connections.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="muted">
+                        No connections yet.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </section>
+          )
         ) : null}
 
         {tab === "connectors" ? (
@@ -501,68 +511,117 @@ function StreamPicker(props: {
     props.setChoices((previous) => ({ ...previous, [key]: { ...previous[key]!, ...patch } }));
   };
   return (
-    <div className="streams">
-      <table>
-        <thead>
-          <tr>
-            <th />
-            <th>Stream</th>
-            <th>Read</th>
-            <th>Write</th>
-            <th>Cursor</th>
-            <th>Primary key</th>
-          </tr>
-        </thead>
-        <tbody>
-          {props.streams.map((stream) => {
-            const key = keyOf(stream);
-            const choice = props.choices[key]!;
-            return (
-              <tr key={key}>
-                <td>
-                  <input
-                    type="checkbox"
-                    checked={choice.enabled}
-                    onChange={(event) => update(key, { enabled: event.target.checked })}
-                  />
-                </td>
-                <td>{key}</td>
-                <td>
-                  <select value={choice.read} onChange={(event) => update(key, { read: event.target.value })}>
-                    {stream.supportedReadModes.map((mode) => (
-                      <option key={mode} value={mode}>
-                        {mode}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td>
-                  <select value={choice.write} onChange={(event) => update(key, { write: event.target.value })}>
-                    {["append", "overwrite", "append_deduped", "overwrite_deduped"].map((mode) => (
-                      <option key={mode} value={mode}>
-                        {mode}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td>
-                  <select value={choice.cursor} onChange={(event) => update(key, { cursor: event.target.value })}>
-                    <option value="">none</option>
-                    {stream.cursorFields.map((field) => (
-                      <option key={field} value={field}>
-                        {field}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td>
-                  <input value={choice.pk} onChange={(event) => update(key, { pk: event.target.value })} />
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+    <div className="stream-picker">
+      <div className="streams">
+        <table>
+          <thead>
+            <tr>
+              <th />
+              <th>Stream</th>
+              <th>Read</th>
+              <th>Write</th>
+              <th>Cursor</th>
+              <th>Primary key</th>
+            </tr>
+          </thead>
+          <tbody>
+            {props.streams.map((stream) => {
+              const key = keyOf(stream);
+              const choice = props.choices[key]!;
+              return (
+                <tr key={key}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={choice.enabled}
+                      onChange={(event) => update(key, { enabled: event.target.checked })}
+                    />
+                  </td>
+                  <td>{key}</td>
+                  <td>
+                    <select value={choice.read} onChange={(event) => update(key, { read: event.target.value })}>
+                      {stream.supportedReadModes.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {modeLabel(READ_MODES, mode)}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select value={choice.write} onChange={(event) => update(key, { write: event.target.value })}>
+                      {WRITE_MODES.map((mode) => (
+                        <option key={mode.value} value={mode.value}>
+                          {mode.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <select value={choice.cursor} onChange={(event) => update(key, { cursor: event.target.value })}>
+                      <option value="">None</option>
+                      {stream.cursorFields.map((field) => (
+                        <option key={field} value={field}>
+                          {field}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td>
+                    <input value={choice.pk} onChange={(event) => update(key, { pk: event.target.value })} />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <ModeGuide />
+    </div>
+  );
+}
+
+function ModeGuide({ includeDelete = false }: { includeDelete?: boolean }) {
+  const sections = [
+    { title: "Read modes", options: READ_MODES },
+    { title: "Write modes", options: WRITE_MODES },
+    ...(includeDelete ? [{ title: "Delete modes", options: DELETE_MODES }] : []),
+  ];
+
+  return (
+    <div className="mode-guide">
+      <div className="mode-guide-intro">
+        <h4>Stream mode guide</h4>
+        <p className="muted small">
+          Read mode controls how data leaves the source. Write mode controls how it lands in the destination.
+          Available read modes depend on the source connector.
+        </p>
+      </div>
+      {sections.map((section) => (
+        <section key={section.title}>
+          <h5>{section.title}</h5>
+          <dl>
+            {section.options.map((option) => (
+              <div key={option.value}>
+                <dt>{option.label}</dt>
+                <dd>{option.description}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ))}
+      <section>
+        <h5>Cursor and primary key</h5>
+        <dl>
+          <div>
+            <dt>Cursor</dt>
+            <dd>The column used by incremental reads to remember the last processed value.</dd>
+          </div>
+          <div>
+            <dt>Primary key</dt>
+            <dd>Comma-separated columns used to identify rows for dedupe, upsert, and delete handling.</dd>
+          </div>
+        </dl>
+      </section>
     </div>
   );
 }
@@ -867,10 +926,11 @@ function Endpoints(props: {
   );
   const [editing, setEditing] = useState<SourceRow | DestinationRow | null>(null);
   const [formRequested, setFormRequested] = useState(false);
+  const [emptyDismissed, setEmptyDismissed] = useState(false);
   const [testResult, setTestResult] = useState<CertifyResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
-  const formOpen = formRequested || props.rows.length === 0;
+  const formOpen = formRequested || (props.rows.length === 0 && !emptyDismissed);
   const selected = props.connectors.find((item) => item.name === connector);
   const schema = selected?.connectionSpecification ?? { type: "object", properties: {} };
   const singular = props.kind === "sources" ? "source" : "destination";
@@ -883,7 +943,12 @@ function Endpoints(props: {
     setValues(defaultFormValues(first?.connectionSpecification ?? {}));
     setTestResult(null);
     setFormRequested(false);
+    setEmptyDismissed(false);
   }, [props.kind]);
+
+  useEffect(() => {
+    if (props.rows.length > 0) setEmptyDismissed(false);
+  }, [props.rows.length]);
 
   useEffect(() => {
     if (editing) return;
@@ -906,6 +971,7 @@ function Endpoints(props: {
     setValues(defaultFormValues(first?.connectionSpecification ?? {}));
     setTestResult(null);
     setFormRequested(true);
+    setEmptyDismissed(false);
   };
 
   const openEdit = (row: SourceRow | DestinationRow) => {
@@ -916,6 +982,14 @@ function Endpoints(props: {
     setValues(formValuesFromConfig(item?.connectionSpecification ?? {}, row.config));
     setTestResult(null);
     setFormRequested(true);
+    setEmptyDismissed(false);
+  };
+
+  const closeForm = () => {
+    setFormRequested(false);
+    setEditing(null);
+    setTestResult(null);
+    setEmptyDismissed(true);
   };
 
   const check = async () => {
@@ -972,6 +1046,7 @@ function Endpoints(props: {
       setFormRequested(false);
       setEditing(null);
       setTestResult(null);
+      setEmptyDismissed(false);
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -982,6 +1057,7 @@ function Endpoints(props: {
   const remove = async (id: string) => {
     try {
       await api(`/${props.kind}/${id}`, { method: "DELETE" });
+      setEmptyDismissed(false);
       if (editing?.id === id) {
         setEditing(null);
         setFormRequested(false);
@@ -1004,76 +1080,80 @@ function Endpoints(props: {
 
   return (
     <section>
-      <div className="section-head">
-        <h2>{props.kind === "sources" ? "Sources" : "Destinations"}</h2>
-        <div className="section-actions">
-          <button className="ghost" onClick={props.onOpenSecrets}>
-            Manage secrets
-          </button>
-          {!formOpen ? (
-            <button className="primary" onClick={openCreate}>
-              Add {singular}
-            </button>
-          ) : null}
-        </div>
-      </div>
-      <table>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Connector</th>
-            <th>Connection</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {props.rows.map((row) => (
-            <tr key={row.id}>
-              <td>{row.name}</td>
-              <td>{connectorLabel(row.connector)}</td>
-              <td>{checkBadge(row)}</td>
-              <td>
-                <div className="row-actions">
-                  <button
-                    type="button"
-                    className="icon-button"
-                    title={`Edit ${row.name}`}
-                    aria-label={`Edit ${row.name}`}
-                    onClick={() => openEdit(row)}
-                  >
-                    <PencilIcon />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-button danger"
-                    title={`Delete ${row.name}`}
-                    aria-label={`Delete ${row.name}`}
-                    onClick={() => void remove(row.id)}
-                  >
-                    <TrashIcon />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          ))}
-          {props.rows.length === 0 ? (
-            <tr>
-              <td colSpan={4} className="muted">
-                No {props.kind} yet.
-              </td>
-            </tr>
-          ) : null}
-        </tbody>
-      </table>
+      {!formOpen ? (
+        <>
+          <div className="section-head">
+            <h2>{props.kind === "sources" ? "Sources" : "Destinations"}</h2>
+            <div className="section-actions">
+              <button className="ghost" onClick={props.onOpenSecrets}>
+                Manage secrets
+              </button>
+              <button className="primary" onClick={openCreate}>
+                Add {singular}
+              </button>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Connector</th>
+                <th>Connection</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {props.rows.map((row) => (
+                <tr key={row.id}>
+                  <td>{row.name}</td>
+                  <td>{connectorLabel(row.connector)}</td>
+                  <td>{checkBadge(row)}</td>
+                  <td>
+                    <div className="row-actions">
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={`Edit ${row.name}`}
+                        aria-label={`Edit ${row.name}`}
+                        onClick={() => openEdit(row)}
+                      >
+                        <PencilIcon />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button danger"
+                        title={`Delete ${row.name}`}
+                        aria-label={`Delete ${row.name}`}
+                        onClick={() => void remove(row.id)}
+                      >
+                        <TrashIcon />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {props.rows.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="muted">
+                    No {props.kind} yet.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </>
+      ) : null}
 
       {formOpen ? (
-        <div className="card">
+        <>
           <div className="section-head">
-            <h3>{editing ? `Edit ${singular}` : `Add ${singular}`}</h3>
-            {editing?.last_check_message ? (
-              <span className="muted small">{editing.last_check_message}</span>
-            ) : null}
+            <h2>{editing ? `Edit ${singular}` : `Add ${singular}`}</h2>
+            <button type="button" className="ghost" onClick={closeForm}>
+              Back to {props.kind}
+            </button>
           </div>
+          <div className="card">
+          {editing?.last_check_message ? <p className="muted small">{editing.last_check_message}</p> : null}
           <div className="grid-2">
             <label>
               Name
@@ -1119,19 +1199,6 @@ function Endpoints(props: {
             >
               {editing ? "Save changes" : `Create ${singular}`}
             </button>
-            {props.rows.length > 0 ? (
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => {
-                  setFormRequested(false);
-                  setEditing(null);
-                  setTestResult(null);
-                }}
-              >
-                Cancel
-              </button>
-            ) : null}
           </div>
           {testResult ? (
             <div className={`test-result ${testResult.ok ? "ok" : "failed"}`}>
@@ -1145,7 +1212,8 @@ function Endpoints(props: {
               </ul>
             </div>
           ) : null}
-        </div>
+          </div>
+        </>
       ) : null}
     </section>
   );
@@ -1271,10 +1339,11 @@ function ScheduleEditor(props: { value: Schedule; onChange: (value: Schedule) =>
 
 function ConnectionDetail(props: {
   id: string;
+  onClose: () => void;
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
-  const { id, onChanged, onError } = props;
+  const { id, onClose, onChanged, onError } = props;
   const [bundle, setBundle] = useState<ConnectionBundle | null>(null);
   const [evaluation, setEvaluation] = useState<SchemaEvaluation | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1346,7 +1415,21 @@ function ConnectionDetail(props: {
     }
   };
 
-  if (!bundle) return <div className="card"><p className="muted">Loading connection…</p></div>;
+  if (!bundle) {
+    return (
+      <section>
+        <div className="section-head">
+          <h2>Connection</h2>
+          <button type="button" className="ghost" onClick={onClose}>
+            Back to connections
+          </button>
+        </div>
+        <div className="card">
+          <p className="muted">Loading connection…</p>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <div className="card detail">
@@ -1354,12 +1437,17 @@ function ConnectionDetail(props: {
         <h3>
           {bundle.connection.name} <Badge status={bundle.connection.status} />
         </h3>
-        <span className="muted small">
-          {bundle.source.name} → {bundle.destination.name}
-          {bundle.connection.next_run_at
-            ? ` · next run ${new Date(bundle.connection.next_run_at).toLocaleString()}`
-            : " · manual schedule"}
-        </span>
+        <div className="section-actions">
+          <span className="muted small">
+            {bundle.source.name} → {bundle.destination.name}
+            {bundle.connection.next_run_at
+              ? ` · next run ${new Date(bundle.connection.next_run_at).toLocaleString()}`
+              : " · manual schedule"}
+          </span>
+          <button type="button" className="ghost" onClick={onClose}>
+            Back to connections
+          </button>
+        </div>
       </div>
 
       <div className="grid-3">
@@ -1482,6 +1570,7 @@ function ConnectionDetail(props: {
           ))}
         </tbody>
       </table>
+      <ModeGuide includeDelete />
     </div>
   );
 }
@@ -1543,22 +1632,25 @@ function StreamEditorRow(props: {
       </td>
       <td>
         <select value={read} onChange={(event) => setRead(event.target.value as StreamConfigRow["read_mode"])}>
-          <option value="full_refresh">full_refresh</option>
-          <option value="incremental">incremental</option>
-          <option value="cdc">cdc</option>
+          {READ_MODES.map((mode) => (
+            <option key={mode.value} value={mode.value}>
+              {mode.label}
+            </option>
+          ))}
         </select>
       </td>
       <td>
         <select value={write} onChange={(event) => setWrite(event.target.value as StreamConfigRow["write_mode"])}>
-          <option value="append">append</option>
-          <option value="overwrite">overwrite</option>
-          <option value="append_deduped">append_deduped</option>
-          <option value="overwrite_deduped">overwrite_deduped</option>
+          {WRITE_MODES.map((mode) => (
+            <option key={mode.value} value={mode.value}>
+              {mode.label}
+            </option>
+          ))}
         </select>
       </td>
       <td>
         <select value={cursor} onChange={(event) => setCursor(event.target.value)}>
-          <option value="">none</option>
+          <option value="">None</option>
           {fields.map((field) => (
             <option key={field} value={field}>
               {field}
@@ -1588,9 +1680,11 @@ function StreamEditorRow(props: {
           value={deleteMode}
           onChange={(event) => setDeleteMode(event.target.value as StreamConfigRow["delete_mode"])}
         >
-          <option value="soft">soft</option>
-          <option value="hard">hard</option>
-          <option value="ignore">ignore</option>
+          {DELETE_MODES.map((mode) => (
+            <option key={mode.value} value={mode.value}>
+              {mode.label}
+            </option>
+          ))}
         </select>
       </td>
       <td>
