@@ -31,6 +31,7 @@ import {
 import { stableHash, toJsonValue } from "../core/json.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { collectSecretValues, redact, resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
+import { assertRequiredConfig } from "../core/config.ts";
 import type { SecretBox } from "../core/crypto.ts";
 import { getDestinationConnector, resolveSourceConnector } from "../connectors/registry.ts";
 
@@ -183,6 +184,8 @@ export async function createConnectionFromSelection(
   );
   const sourceConnector = await resolveSourceConnector(deps.db, source.connector);
   const destinationConnector = getDestinationConnector(destination.connector);
+  assertRequiredConfig(sourceConnector.spec, sourceConfig);
+  assertRequiredConfig(destinationConnector.spec, destinationConfig);
 
   const destinationCheck = await destinationConnector.check(destinationConfig);
   if (destinationCheck.status !== "SUCCEEDED") {

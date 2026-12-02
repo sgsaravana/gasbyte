@@ -98,6 +98,107 @@ describe("REST API", () => {
     expect(list.find((entry) => entry.name === "api-sync")?.stream_count).toBe(1);
   }, 120_000);
 
+  it("updates endpoints and records connectivity checks", async () => {
+    const sourceResponse = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: auth,
+      payload: {
+        name: "editable-src",
+        connector: "source-postgres",
+        config: { url: env.url, schemas: ["src"] },
+        check: true,
+      },
+    });
+    expect(sourceResponse.statusCode).toBe(201);
+    const source = (await json(sourceResponse)).source as {
+      id: string;
+      name: string;
+      last_check_ok: boolean | null;
+    };
+    expect(source.last_check_ok).toBe(true);
+
+    const sourceUpdate = await app.inject({
+      method: "PUT",
+      url: `/api/sources/${source.id}`,
+      headers: auth,
+      payload: {
+        name: "editable-src-renamed",
+        connector: "source-postgres",
+        config: { url: env.url, schemas: ["src"] },
+        check: true,
+      },
+    });
+    expect(sourceUpdate.statusCode).toBe(200);
+    expect((await json(sourceUpdate)).source).toMatchObject({ name: "editable-src-renamed" });
+
+    const destinationResponse = await app.inject({
+      method: "POST",
+      url: "/api/destinations",
+      headers: auth,
+      payload: {
+        name: "editable-dw",
+        connector: "destination-postgres",
+        config: { url: env.url, schema: "edit_dest" },
+        check: true,
+      },
+    });
+    expect(destinationResponse.statusCode).toBe(201);
+    const destination = (await json(destinationResponse)).destination as {
+      id: string;
+      last_check_ok: boolean | null;
+    };
+    expect(destination.last_check_ok).toBe(true);
+
+    const destinationUpdate = await app.inject({
+      method: "PUT",
+      url: `/api/destinations/${destination.id}`,
+      headers: auth,
+      payload: {
+        name: "editable-dw-renamed",
+        connector: "destination-postgres",
+        config: { url: env.url, schema: "edit_dest" },
+        check: true,
+      },
+    });
+    expect(destinationUpdate.statusCode).toBe(200);
+    expect((await json(destinationUpdate)).destination).toMatchObject({ name: "editable-dw-renamed" });
+
+    const check = await app.inject({
+      method: "POST",
+      url: "/api/connectors/source-postgres/check",
+      headers: auth,
+      payload: { config: { url: env.url, schemas: ["src"] } },
+    });
+    expect(check.statusCode).toBe(200);
+    expect((await json(check)).ok).toBe(true);
+
+    const destinationCheck = await app.inject({
+      method: "POST",
+      url: "/api/connectors/destination-postgres/check",
+      headers: auth,
+      payload: { config: { url: env.url, schema: "edit_dest" } },
+    });
+    expect(destinationCheck.statusCode).toBe(200);
+    expect((await json(destinationCheck)).ok).toBe(true);
+  }, 120_000);
+
+  it("rejects endpoint configs with missing required fields", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/destinations",
+      headers: auth,
+      payload: {
+        name: "bad-bigquery",
+        connector: "destination-bigquery",
+        config: { project_id: "project-only" },
+        check: false,
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.body).toContain("dataset");
+  });
+
   it("rejects invalid sync mode combinations before writing anything", async () => {
     const response = await app.inject({
       method: "POST",

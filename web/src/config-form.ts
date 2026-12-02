@@ -23,6 +23,28 @@ export function defaultFormValues(schema: ConfigSchema): Record<string, unknown>
   return values;
 }
 
+export function formValuesFromConfig(
+  schema: ConfigSchema,
+  config: Record<string, unknown>,
+): Record<string, unknown> {
+  const values = defaultFormValues(schema);
+  for (const [name, property] of Object.entries(schema.properties ?? {})) {
+    if (config[name] === undefined) continue;
+    const value = config[name];
+    const type = schemaType(property);
+    if (type === "boolean") {
+      values[name] = value === true;
+    } else if (Array.isArray(value)) {
+      values[name] = value.join(", ");
+    } else if (value !== null && typeof value === "object") {
+      values[name] = JSON.stringify(value, null, 2);
+    } else {
+      values[name] = value === null ? "" : String(value);
+    }
+  }
+  return values;
+}
+
 export function configFromForm(schema: ConfigSchema, values: Record<string, unknown>): Record<string, unknown> {
   const config: Record<string, unknown> = {};
   for (const [name, property] of Object.entries(schema.properties ?? {})) {
@@ -64,14 +86,6 @@ export function configFromForm(schema: ConfigSchema, values: Record<string, unkn
     if (config[name] === undefined) throw new Error(`${name} is required`);
   }
   return config;
-}
-
-export function redactConfig(config: Record<string, unknown>): string {
-  const redacted: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(config)) {
-    redacted[key] = /password|secret|credential|token|api_key/i.test(key) ? "***" : value;
-  }
-  return JSON.stringify(redacted);
 }
 
 /** Convert a postgres/mysql URL into the connector's individual fields. */

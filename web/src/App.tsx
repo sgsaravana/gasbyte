@@ -24,7 +24,7 @@ import {
   configFromForm,
   connectorLabel,
   defaultFormValues,
-  redactConfig,
+  formValuesFromConfig,
   schemaType,
   splitConnectionUrl,
 } from "./config-form.ts";
@@ -47,8 +47,33 @@ function flattenPk(primaryKey: string[][]): string {
   return (primaryKey[0] ?? []).join(",");
 }
 
-function Badge({ status }: { status: string }) {
-  return <span className={`badge badge-${status}`}>{status}</span>;
+function Badge({ status, label, title }: { status: string; label?: string; title?: string }) {
+  return (
+    <span className={`badge badge-${status}`} title={title}>
+      {label ?? status}
+    </span>
+  );
+}
+
+function PencilIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 6h18" />
+      <path d="M8 6V4h8v2" />
+      <path d="m19 6-1 14H6L5 6" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+    </svg>
+  );
 }
 
 export function App() {
@@ -837,40 +862,116 @@ function Endpoints(props: {
 }) {
   const [name, setName] = useState("");
   const [connector, setConnector] = useState(props.connectors[0]?.name ?? "");
-  const [values, setValues] = useState<Record<string, unknown>>({});
+  const [values, setValues] = useState<Record<string, unknown>>(() =>
+    defaultFormValues(props.connectors[0]?.connectionSpecification ?? {}),
+  );
+  const [editing, setEditing] = useState<SourceRow | DestinationRow | null>(null);
+  const [formRequested, setFormRequested] = useState(false);
+  const [testResult, setTestResult] = useState<CertifyResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const formOpen = formRequested || props.rows.length === 0;
   const selected = props.connectors.find((item) => item.name === connector);
   const schema = selected?.connectionSpecification ?? { type: "object", properties: {} };
-  const connectorSignature = selected
-    ? `${props.kind}:${selected.name}:${selected.version}`
-    : `${props.kind}:${connector}`;
+  const singular = props.kind === "sources" ? "source" : "destination";
 
   useEffect(() => {
+    const first = props.connectors[0];
+    setEditing(null);
     setName("");
-    setConnector("");
+    setConnector(first?.name ?? "");
+    setValues(defaultFormValues(first?.connectionSpecification ?? {}));
+    setTestResult(null);
+    setFormRequested(false);
   }, [props.kind]);
 
   useEffect(() => {
-    setConnector((current) => current || props.connectors[0]?.name || "");
-  }, [props.connectors]);
+    if (editing) return;
+    if (props.connectors.some((item) => item.name === connector)) return;
+    const first = props.connectors[0];
+    if (!first) return;
+    setConnector(first.name);
+    setValues(defaultFormValues(first.connectionSpecification));
+  }, [props.connectors, connector, editing]);
 
   useEffect(() => {
-    const next = props.connectors.find((item) => item.name === connector);
-    setValues(defaultFormValues(next?.connectionSpecification ?? {}));
-  }, [connectorSignature]);
+    setTestResult(null);
+  }, [name, connector, values]);
+
+  const openCreate = () => {
+    const first = props.connectors[0];
+    setEditing(null);
+    setName("");
+    setConnector(first?.name ?? "");
+    setValues(defaultFormValues(first?.connectionSpecification ?? {}));
+    setTestResult(null);
+    setFormRequested(true);
+  };
+
+  const openEdit = (row: SourceRow | DestinationRow) => {
+    const item = props.connectors.find((candidate) => candidate.name === row.connector);
+    setEditing(row);
+    setName(row.name);
+    setConnector(row.connector);
+    setValues(formValuesFromConfig(item?.connectionSpecification ?? {}, row.config));
+    setTestResult(null);
+    setFormRequested(true);
+  };
+
+  const check = async () => {
+    setTesting(true);
+    try {
+      if (!connector) throw new Error("select a connector first");
+      const parsed = configFromForm(schema, values);
+      if (Object.keys(parsed).length === 0) throw new Error("configure at least one field");
+      const result = await api<CertifyResult>(`/connectors/${encodeURIComponent(connector)}/check`, {
+        method: "POST",
+        body: JSON.stringify({ config: parsed }),
+      });
+      setTestResult(result);
+    } catch (caught) {
+      setTestResult({
+        name: connector,
+        ok: false,
+        checks: [{ name: "config", ok: false, detail: caught instanceof Error ? caught.message : String(caught) }],
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
 
   const submit = async () => {
     setBusy(true);
     try {
       const parsed = configFromForm(schema, values);
       if (Object.keys(parsed).length === 0) throw new Error("configure at least one field");
-      await api(`/${props.kind}`, {
-        method: "POST",
-        body: JSON.stringify({ name, connector, config: parsed }),
-      });
-      setName("");
-      setValues(defaultFormValues(schema));
+      const response = await api<{ source?: SourceRow; destination?: DestinationRow }>(
+        editing ? `/${props.kind}/${editing.id}` : `/${props.kind}`,
+        {
+          method: editing ? "PUT" : "POST",
+          body: JSON.stringify({ name, connector, config: parsed, check: true }),
+        },
+      );
+      const saved = response.source ?? response.destination;
       await props.onChanged();
+      if (saved && saved.last_check_ok === false) {
+        setEditing(saved);
+        setTestResult({
+          name: saved.connector,
+          ok: false,
+          checks: [
+            {
+              name: "check",
+              ok: false,
+              detail: saved.last_check_message ?? "connection check failed",
+            },
+          ],
+        });
+        return;
+      }
+      setFormRequested(false);
+      setEditing(null);
+      setTestResult(null);
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -881,26 +982,47 @@ function Endpoints(props: {
   const remove = async (id: string) => {
     try {
       await api(`/${props.kind}/${id}`, { method: "DELETE" });
+      if (editing?.id === id) {
+        setEditing(null);
+        setFormRequested(false);
+      }
       await props.onChanged();
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
     }
   };
 
+  const checkBadge = (row: SourceRow | DestinationRow) => {
+    if (row.last_check_ok === true) {
+      return <Badge status="succeeded" label="working" title={row.last_check_message ?? "last check succeeded"} />;
+    }
+    if (row.last_check_ok === false) {
+      return <Badge status="failed" label="failed" title={row.last_check_message ?? "last check failed"} />;
+    }
+    return <Badge status="pending" label="not tested" title="Test the connection to verify it" />;
+  };
+
   return (
     <section>
       <div className="section-head">
         <h2>{props.kind === "sources" ? "Sources" : "Destinations"}</h2>
-        <button className="ghost" onClick={props.onOpenSecrets}>
-          Manage secrets
-        </button>
+        <div className="section-actions">
+          <button className="ghost" onClick={props.onOpenSecrets}>
+            Manage secrets
+          </button>
+          {!formOpen ? (
+            <button className="primary" onClick={openCreate}>
+              Add {singular}
+            </button>
+          ) : null}
+        </div>
       </div>
       <table>
         <thead>
           <tr>
             <th>Name</th>
             <th>Connector</th>
-            <th>Config</th>
+            <th>Connection</th>
             <th />
           </tr>
         </thead>
@@ -909,56 +1031,122 @@ function Endpoints(props: {
             <tr key={row.id}>
               <td>{row.name}</td>
               <td>{connectorLabel(row.connector)}</td>
-              <td className="mono small">{redactConfig(row.config)}</td>
+              <td>{checkBadge(row)}</td>
               <td>
-                <button className="ghost" onClick={() => void remove(row.id)}>
-                  Delete
-                </button>
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={`Edit ${row.name}`}
+                    aria-label={`Edit ${row.name}`}
+                    onClick={() => openEdit(row)}
+                  >
+                    <PencilIcon />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button danger"
+                    title={`Delete ${row.name}`}
+                    aria-label={`Delete ${row.name}`}
+                    onClick={() => void remove(row.id)}
+                  >
+                    <TrashIcon />
+                  </button>
+                </div>
               </td>
             </tr>
           ))}
           {props.rows.length === 0 ? (
             <tr>
               <td colSpan={4} className="muted">
-                None yet.
+                No {props.kind} yet.
               </td>
             </tr>
           ) : null}
         </tbody>
       </table>
 
-      <div className="card">
-        <h3>Add {props.kind === "sources" ? "source" : "destination"}</h3>
-        <div className="grid-2">
-          <label>
-            Name
-            <input value={name} onChange={(event) => setName(event.target.value)} />
-          </label>
-          <label>
-            Connector
-            <select value={connector} onChange={(event) => setConnector(event.target.value)}>
-              {props.connectors.map((item) => (
-                <option key={item.name} value={item.name}>
-                  {connectorLabel(item.name)}
-                </option>
-              ))}
-            </select>
-          </label>
+      {formOpen ? (
+        <div className="card">
+          <div className="section-head">
+            <h3>{editing ? `Edit ${singular}` : `Add ${singular}`}</h3>
+            {editing?.last_check_message ? (
+              <span className="muted small">{editing.last_check_message}</span>
+            ) : null}
+          </div>
+          <div className="grid-2">
+            <label>
+              Name
+              <input value={name} onChange={(event) => setName(event.target.value)} />
+            </label>
+            <label>
+              Connector
+              <select
+                value={connector}
+                onChange={(event) => {
+                  const next = props.connectors.find((item) => item.name === event.target.value);
+                  setConnector(event.target.value);
+                  setValues(defaultFormValues(next?.connectionSpecification ?? {}));
+                }}
+              >
+                {props.connectors.map((item) => (
+                  <option key={item.name} value={item.name}>
+                    {connectorLabel(item.name)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {selected?.description ? <p className="muted small">{selected.description}</p> : null}
+          <DynamicConfigForm
+            schema={schema}
+            values={values}
+            secrets={props.secrets}
+            onChange={setValues}
+          />
+          <p className="muted small">
+            Reference a saved secret by selecting it under a field; it is submitted as <code>secret://name</code>.
+          </p>
+          <div className="row">
+            <button type="button" disabled={busy || testing || !connector} onClick={() => void check()}>
+              {testing ? "Testing…" : "Test connection"}
+            </button>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || testing || !name || !connector}
+              onClick={() => void submit()}
+            >
+              {editing ? "Save changes" : `Create ${singular}`}
+            </button>
+            {props.rows.length > 0 ? (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setFormRequested(false);
+                  setEditing(null);
+                  setTestResult(null);
+                }}
+              >
+                Cancel
+              </button>
+            ) : null}
+          </div>
+          {testResult ? (
+            <div className={`test-result ${testResult.ok ? "ok" : "failed"}`}>
+              <strong>{testResult.ok ? "Connection working" : "Connection failed"}</strong>
+              <ul className="check-list">
+                {testResult.checks.map((item) => (
+                  <li key={item.name} className={item.ok ? "muted" : "error"}>
+                    {item.name}: {item.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
-        {selected?.description ? <p className="muted small">{selected.description}</p> : null}
-        <DynamicConfigForm
-          schema={schema}
-          values={values}
-          secrets={props.secrets}
-          onChange={setValues}
-        />
-        <p className="muted small">
-          Reference a saved secret by selecting it under a field; it is submitted as <code>secret://name</code>.
-        </p>
-        <button className="primary" disabled={busy || !name || !connector} onClick={() => void submit()}>
-          Create {props.kind === "sources" ? "source" : "destination"}
-        </button>
-      </div>
+      ) : null}
     </section>
   );
 }

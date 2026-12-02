@@ -15,8 +15,16 @@ export interface SourceRow {
   connector: string;
   name: string;
   config: JsonObject;
+  last_checked_at: Date | null;
+  last_check_ok: boolean | null;
+  last_check_message: string | null;
   created_at: Date;
   updated_at: Date;
+}
+
+export interface EndpointCheckResult {
+  ok: boolean;
+  message: string;
 }
 
 export interface DestinationRow extends SourceRow {}
@@ -140,6 +148,37 @@ export async function createSource(
   return row.rows[0]!;
 }
 
+export async function updateSource(
+  db: Db,
+  workspaceId: string,
+  id: string,
+  input: { connector: string; name: string; config: JsonObject },
+): Promise<SourceRow | null> {
+  const row = await db.query<SourceRow>(
+    `update sources
+        set connector = $3, name = $4, config = $5, updated_at = now(),
+            last_checked_at = null, last_check_ok = null, last_check_message = null
+      where workspace_id = $1 and id = $2
+      returning *`,
+    [workspaceId, id, input.connector, input.name, input.config],
+  );
+  return row.rows[0] ?? null;
+}
+
+export async function setSourceCheck(
+  db: Db,
+  workspaceId: string,
+  id: string,
+  result: EndpointCheckResult | null,
+): Promise<void> {
+  await db.query(
+    `update sources
+        set last_checked_at = $3, last_check_ok = $4, last_check_message = $5
+      where workspace_id = $1 and id = $2`,
+    [workspaceId, id, result ? new Date() : null, result?.ok ?? null, result?.message ?? null],
+  );
+}
+
 export async function listSources(db: Db, workspaceId: string): Promise<SourceRow[]> {
   return (await db.query<SourceRow>("select * from sources where workspace_id = $1 order by name", [workspaceId])).rows;
 }
@@ -173,6 +212,37 @@ export async function createDestination(
     [randomUUID(), workspaceId, input.connector, input.name, input.config],
   );
   return row.rows[0]!;
+}
+
+export async function updateDestination(
+  db: Db,
+  workspaceId: string,
+  id: string,
+  input: { connector: string; name: string; config: JsonObject },
+): Promise<DestinationRow | null> {
+  const row = await db.query<DestinationRow>(
+    `update destinations
+        set connector = $3, name = $4, config = $5, updated_at = now(),
+            last_checked_at = null, last_check_ok = null, last_check_message = null
+      where workspace_id = $1 and id = $2
+      returning *`,
+    [workspaceId, id, input.connector, input.name, input.config],
+  );
+  return row.rows[0] ?? null;
+}
+
+export async function setDestinationCheck(
+  db: Db,
+  workspaceId: string,
+  id: string,
+  result: EndpointCheckResult | null,
+): Promise<void> {
+  await db.query(
+    `update destinations
+        set last_checked_at = $3, last_check_ok = $4, last_check_message = $5
+      where workspace_id = $1 and id = $2`,
+    [workspaceId, id, result ? new Date() : null, result?.ok ?? null, result?.message ?? null],
+  );
 }
 
 export async function listDestinations(db: Db, workspaceId: string): Promise<DestinationRow[]> {

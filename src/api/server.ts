@@ -21,6 +21,11 @@ import {
   listLogs,
   listSecrets,
   listSources,
+  loadSecrets,
+  setDestinationCheck,
+  setSourceCheck,
+  updateDestination,
+  updateSource,
   createAlertChannel,
   createApiToken,
   deleteAlertChannel,
@@ -56,9 +61,10 @@ import {
 import { runQualityChecks } from "../runtime/quality.ts";
 import { runTransforms } from "../runtime/transforms.ts";
 import { buildLineageGraph } from "../runtime/lineage.ts";
-import type { SecretBox } from "../core/crypto.ts";
+import { resolveSecretRefs, type SecretBox } from "../core/crypto.ts";
 import { ConnectorError, publicError } from "../core/errors.ts";
-import type { JsonObject } from "../core/types.ts";
+import { assertRequiredConfig } from "../core/config.ts";
+import type { ConnectorSpec, JsonObject } from "../core/types.ts";
 import { findConnectorSpec, getDestinationConnector, listAllConnectorSpecs, resolveSourceConnector } from "../connectors/registry.ts";
 import { deleteCustomConnector, getConnectorDef, upsertCustomConnector } from "../connectors/custom.ts";
 import { resolveConnectionConfigs } from "../runtime/engine.ts";
@@ -85,9 +91,52 @@ const sourceBody = z.object({
   name: z.string().min(1).max(120),
   connector: z.string().min(1),
   config: z.record(z.string(), z.unknown()),
+  check: z.boolean().optional(),
 });
 
 const destinationBody = sourceBody;
+
+type EndpointKind = "source" | "destination";
+
+async function requireEndpointSpec(
+  options: ServerOptions,
+  connector: string,
+  kind: EndpointKind,
+): Promise<ConnectorSpec> {
+  const spec = await findConnectorSpec(options.db, connector);
+  if (!spec) throw new ConnectorError("config", `unknown connector "${connector}"`);
+  if (spec.actorType !== kind) {
+    throw new ConnectorError("config", `"${connector}" is not a ${kind} connector`);
+  }
+  return spec;
+}
+
+async function resolveEndpointConfig(options: ServerOptions, config: JsonObject): Promise<JsonObject> {
+  const secrets = await loadSecrets(options.db, options.workspaceId);
+  const decrypted = new Map<string, string>();
+  for (const [name, encrypted] of secrets) decrypted.set(name, options.secretBox.decrypt(encrypted));
+  return resolveSecretRefs(config, (name) => decrypted.get(name) ?? null) as JsonObject;
+}
+
+async function endpointCheck(
+  options: ServerOptions,
+  connector: string,
+  kind: EndpointKind,
+  config: JsonObject,
+): Promise<{ ok: boolean; message: string }> {
+  const spec = await requireEndpointSpec(options, connector, kind);
+  assertRequiredConfig(spec, config);
+  const resolved = await resolveEndpointConfig(options, config);
+  try {
+    const result =
+      kind === "source"
+        ? await (await resolveSourceConnector(options.db, connector)).check(resolved)
+        : await getDestinationConnector(connector).check(resolved);
+    return { ok: result.status === "SUCCEEDED", message: result.message };
+  } catch (error) {
+    return { ok: false, message: publicError(error) };
+  }
+}
 
 const connectionBody = z.object({
   name: z.string().min(1).max(120),
@@ -363,16 +412,37 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { name, ...result };
   });
 
+  app.post("/api/connectors/:name/check", async (request) => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    const body = z.object({ config: z.record(z.string(), z.unknown()) }).parse(request.body ?? {});
+    const spec = await findConnectorSpec(options.db, name);
+    if (!spec) throw new ConnectorError("config", `unknown connector "${name}"`);
+    const result = await endpointCheck(options, name, spec.actorType, body.config as JsonObject);
+    return {
+      name,
+      ok: result.ok,
+      checks: [{ name: "check", ok: result.ok, detail: result.message }],
+    };
+  });
+
   app.get("/api/openapi.json", async () => openApiDocument);
 
   app.get("/api/sources", async () => ({ sources: await listSources(options.db, options.workspaceId) }));
   app.post("/api/sources", async (request, reply) => {
     const body = sourceBody.parse(request.body);
-    const row = await createSource(options.db, options.workspaceId, {
+    const config = body.config as JsonObject;
+    const spec = await requireEndpointSpec(options, body.connector, "source");
+    assertRequiredConfig(spec, config);
+    const check = body.check ? await endpointCheck(options, body.connector, "source", config) : null;
+    let row = await createSource(options.db, options.workspaceId, {
       connector: body.connector,
       name: body.name,
-      config: body.config as JsonObject,
+      config,
     });
+    if (check) {
+      await setSourceCheck(options.db, options.workspaceId, row.id, check);
+      row = (await getSource(options.db, options.workspaceId, row.id))!;
+    }
     await audit(options.db, {
       workspaceId: options.workspaceId,
       action: "source.create",
@@ -381,6 +451,33 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       detail: { name: row.name, connector: row.connector },
     });
     await reply.code(201).send({ source: row });
+  });
+  app.put("/api/sources/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = sourceBody.parse(request.body);
+    const config = body.config as JsonObject;
+    const spec = await requireEndpointSpec(options, body.connector, "source");
+    assertRequiredConfig(spec, config);
+    const check = body.check ? await endpointCheck(options, body.connector, "source", config) : null;
+    const updated = await updateSource(options.db, options.workspaceId, id, {
+      connector: body.connector,
+      name: body.name,
+      config,
+    });
+    if (!updated) {
+      await reply.code(404).send({ error: "source not found" });
+      return;
+    }
+    if (check) await setSourceCheck(options.db, options.workspaceId, id, check);
+    const row = (await getSource(options.db, options.workspaceId, id))!;
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "source.update",
+      objectType: "source",
+      objectId: row.id,
+      detail: { name: row.name, connector: row.connector },
+    });
+    return { source: row };
   });
   app.get("/api/sources/:id", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
@@ -403,11 +500,19 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   }));
   app.post("/api/destinations", async (request, reply) => {
     const body = destinationBody.parse(request.body);
-    const row = await createDestination(options.db, options.workspaceId, {
+    const config = body.config as JsonObject;
+    const spec = await requireEndpointSpec(options, body.connector, "destination");
+    assertRequiredConfig(spec, config);
+    const check = body.check ? await endpointCheck(options, body.connector, "destination", config) : null;
+    let row = await createDestination(options.db, options.workspaceId, {
       connector: body.connector,
       name: body.name,
-      config: body.config as JsonObject,
+      config,
     });
+    if (check) {
+      await setDestinationCheck(options.db, options.workspaceId, row.id, check);
+      row = (await getDestination(options.db, options.workspaceId, row.id))!;
+    }
     await audit(options.db, {
       workspaceId: options.workspaceId,
       action: "destination.create",
@@ -416,6 +521,33 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       detail: { name: row.name, connector: row.connector },
     });
     await reply.code(201).send({ destination: row });
+  });
+  app.put("/api/destinations/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = destinationBody.parse(request.body);
+    const config = body.config as JsonObject;
+    const spec = await requireEndpointSpec(options, body.connector, "destination");
+    assertRequiredConfig(spec, config);
+    const check = body.check ? await endpointCheck(options, body.connector, "destination", config) : null;
+    const updated = await updateDestination(options.db, options.workspaceId, id, {
+      connector: body.connector,
+      name: body.name,
+      config,
+    });
+    if (!updated) {
+      await reply.code(404).send({ error: "destination not found" });
+      return;
+    }
+    if (check) await setDestinationCheck(options.db, options.workspaceId, id, check);
+    const row = (await getDestination(options.db, options.workspaceId, id))!;
+    await audit(options.db, {
+      workspaceId: options.workspaceId,
+      action: "destination.update",
+      objectType: "destination",
+      objectId: row.id,
+      detail: { name: row.name, connector: row.connector },
+    });
+    return { destination: row };
   });
   app.get("/api/destinations/:id", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
