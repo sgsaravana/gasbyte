@@ -493,10 +493,63 @@ tr.selected {
   background: var(--selected);
 }
 
+.stream-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .streams {
   max-height: 340px;
   overflow: auto;
   border-radius: var(--radius);
+}
+
+.mode-guide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px 24px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.mode-guide-intro {
+  grid-column: 1 / -1;
+}
+
+.mode-guide h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.mode-guide h5 {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.25px;
+}
+
+.mode-guide dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.mode-guide dt {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.mode-guide dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .badge {
