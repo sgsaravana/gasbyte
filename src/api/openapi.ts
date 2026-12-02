@@ -41,6 +41,24 @@ export const openApiDocument = {
     "/connectors": {
       get: { summary: "List connector definitions", responses: { "200": { description: "connector specs" } } },
     },
+    "/connectors/{name}/check": {
+      post: {
+        summary: "Check connector connectivity without saving",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: { config: { type: "object" } },
+                required: ["config"],
+              },
+            },
+          },
+        },
+        responses: { "200": { description: "check result" }, "400": { description: "invalid" } },
+      },
+    },
     "/sources": {
       get: { summary: "List sources", responses: { "200": { description: "sources" } } },
       post: {
@@ -55,6 +73,7 @@ export const openApiDocument = {
                   name: { type: "string" },
                   connector: { type: "string" },
                   config: { type: "object" },
+                  check: { type: "boolean" },
                 },
                 required: ["name", "connector", "config"],
               },
@@ -66,6 +85,7 @@ export const openApiDocument = {
     },
     "/sources/{id}": {
       get: { summary: "Get a source", responses: { "200": { description: "source" } } },
+      put: { summary: "Update a source", responses: { "200": { description: "updated" }, "404": { description: "not found" } } },
       delete: { summary: "Delete a source", responses: { "204": { description: "deleted" }, "404": { description: "not found" } } },
     },
     "/sources/{id}/discover": {
@@ -74,6 +94,11 @@ export const openApiDocument = {
     "/destinations": {
       get: { summary: "List destinations", responses: { "200": { description: "destinations" } } },
       post: { summary: "Create a destination", responses: { "201": { description: "created" } } },
+    },
+    "/destinations/{id}": {
+      get: { summary: "Get a destination", responses: { "200": { description: "destination" } } },
+      put: { summary: "Update a destination", responses: { "200": { description: "updated" }, "404": { description: "not found" } } },
+      delete: { summary: "Delete a destination", responses: { "204": { description: "deleted" }, "404": { description: "not found" } } },
     },
     "/connections": {
       get: { summary: "List connections", responses: { "200": { description: "connections" } } },

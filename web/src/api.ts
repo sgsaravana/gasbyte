@@ -79,6 +79,9 @@ export interface SourceRow {
   name: string;
   connector: string;
   config: Record<string, unknown>;
+  last_checked_at: string | null;
+  last_check_ok: boolean | null;
+  last_check_message: string | null;
 }
 
 export interface DestinationRow extends SourceRow {}
