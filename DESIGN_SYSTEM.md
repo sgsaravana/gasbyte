@@ -1,11 +1,11 @@
 ---
-name: "Conduit"
+name: "GasByte"
 description: "A high-clarity, technical design system for a self-hosted open-source BI connector and data pipeline platform."
 ---
 
 ## Overview
 
-Conduit is a self-hosted, open-source BI connector tool built for data engineers, platform teams, and analytics engineers who manage EL/ELT pipelines across Postgres, Snowflake, BigQuery, S3, and SaaS APIs. The interface prioritizes operational clarity over marketing gloss: engineers should be able to spot a failing sync, inspect schema drift, or trace a stack trace in seconds without visual fatigue.
+GasByte is a self-hosted, open-source BI connector tool built for data engineers, platform teams, and analytics engineers who manage EL/ELT pipelines across Postgres, Snowflake, BigQuery, S3, and SaaS APIs. The interface prioritizes operational clarity over marketing gloss: engineers should be able to spot a failing sync, inspect schema drift, or trace a stack trace in seconds without visual fatigue.
 
 The visual language blends **Modern Technical** precision with **Utilitarian Minimalism**—crisp 1px structural borders, tonal surface hierarchy, tabular monospace figures for throughput and timestamps, and restrained semantic color reserved strictly for pipeline state and primary actions. Light mode is the default workspace polarity for daytime clarity, paired with a deliberate, low-glare dark mode for extended log inspection and terminal-adjacent workflows.
 
@@ -110,7 +110,7 @@ colors:
 
 ## Typography
 
-Conduit uses a three-family technical type system: **Wix Madefor Display** for page and section headings, **Instrument Sans** for dense UI controls, forms, and body copy, and **Red Hat Mono** for connection strings, cron expressions, JSON/YAML payloads, and sync logs.
+GasByte uses a three-family technical type system: **Wix Madefor Display** for page and section headings, **Instrument Sans** for dense UI controls, forms, and body copy, and **Red Hat Mono** for connection strings, cron expressions, JSON/YAML payloads, and sync logs.
 
 All numeric metrics in tables (row counts, byte sizes, durations) use `tabular-nums` so columns align vertically during live sync updates. Body text remains legible at 200% zoom, with `12px` as the minimum label size.
 
@@ -211,7 +211,7 @@ spacing:
 
 ## Elevation & Depth
 
-Conduit avoids heavy drop shadows in favor of **tonal surface layering** and **1px low-contrast borders** (`outline-variant`). The page background (`surface`) sits behind crisp `surface-container-lowest` cards and tables, while nested panels (such as inline JSON schema previews or log drawers) step up to `surface-container-low` or `surface-container`.
+GasByte avoids heavy drop shadows in favor of **tonal surface layering** and **1px low-contrast borders** (`outline-variant`). The page background (`surface`) sits behind crisp `surface-container-lowest` cards and tables, while nested panels (such as inline JSON schema previews or log drawers) step up to `surface-container-low` or `surface-container`.
 
 Shadows are reserved exclusively for floating overlays—dropdown menus, tooltips, and confirmation modals—using a tight, cool-tinted ambient shadow (`0 8px 24px -4px rgba(13, 28, 46, 0.12)` in light mode, and a `1px` `outline` border in dark mode where shadows disappear).
 

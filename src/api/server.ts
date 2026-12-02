@@ -19,7 +19,7 @@ import {
   listConnections,
   listDestinations,
   listLogs,
-  listSecretNames,
+  listSecrets,
   listSources,
   createAlertChannel,
   createApiToken,
@@ -956,17 +956,35 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return reply;
   });
 
-  app.get("/api/secrets", async () => ({ secrets: await listSecretNames(options.db, options.workspaceId) }));
+  app.get("/api/secrets", async () => ({ secrets: await listSecrets(options.db, options.workspaceId) }));
   app.post("/api/secrets", async (request, reply) => {
-    const body = z.object({ name: z.string().regex(/^[A-Za-z0-9_.-]+$/), value: z.string().min(1) }).parse(request.body);
-    await putSecret(options.db, options.workspaceId, body.name, options.secretBox.encrypt(body.value));
+    const body = z
+      .object({
+        name: z.string().regex(/^[A-Za-z0-9_.-]+$/),
+        value: z.string().min(1),
+        kind: z.enum(["string", "number", "json"]).default("string"),
+      })
+      .superRefine((value, ctx) => {
+        if (value.kind === "number" && !Number.isFinite(Number(value.value))) {
+          ctx.addIssue({ code: "custom", path: ["value"], message: "number secrets require a numeric value" });
+        }
+        if (value.kind === "json") {
+          try {
+            JSON.parse(value.value);
+          } catch {
+            ctx.addIssue({ code: "custom", path: ["value"], message: "json secrets require valid JSON" });
+          }
+        }
+      })
+      .parse(request.body);
+    await putSecret(options.db, options.workspaceId, body.name, options.secretBox.encrypt(body.value), body.kind);
     await audit(options.db, {
       workspaceId: options.workspaceId,
       action: "secret.put",
       objectType: "secret",
       objectId: body.name,
     });
-    await reply.code(201).send({ name: body.name });
+    await reply.code(201).send({ name: body.name, kind: body.kind });
   });
   app.delete("/api/secrets/:name", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);

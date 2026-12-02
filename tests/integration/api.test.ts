@@ -125,9 +125,26 @@ describe("REST API", () => {
     });
     expect(secretResponse.statusCode).toBe(201);
 
+    const typed = await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { name: "json-secret", value: "{\"a\":1}", kind: "json" },
+    });
+    expect(typed.statusCode).toBe(201);
+    const invalid = await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { name: "bad-json", value: "{", kind: "json" },
+    });
+    expect(invalid.statusCode).toBe(400);
+
     const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
     expect(list.body).toContain("pgurl");
     expect(list.body).not.toContain(env.url);
+    expect(list.json().secrets).toContainEqual({ name: "pgurl", kind: "string" });
+    expect(list.json().secrets).toContainEqual({ name: "json-secret", kind: "json" });
 
     const sourceResponse = await app.inject({
       method: "POST",

@@ -106,8 +106,9 @@ In the Gasbyte UI:
 
 1. Open the **secrets** tab.
 2. Name the secret `gcp-bigquery`.
-3. Paste the full service account JSON into **Value**.
-4. Click **Save secret**.
+3. Choose type **json**.
+4. Paste the full service account JSON into **Value**.
+5. Click **Save secret**.
 
 The value is encrypted at rest and never displayed again. The destination form can
 now select `secret: gcp-bigquery` for the `credentials_json` field, which submits the
@@ -118,7 +119,7 @@ For automation, the same secret can be created through the API:
 ```bash
 export GASBYTE_API_TOKEN=dev-token-change-me   # match .env / compose
 
-jq -Rs '{name:"gcp-bigquery", value:.}' ./gasbyte-bigquery-key.json \
+jq -Rs '{name:"gcp-bigquery", kind:"json", value:.}' ./gasbyte-bigquery-key.json \
   | curl -fsS -X POST http://localhost:3000/api/secrets \
       -H "Authorization: Bearer $GASBYTE_API_TOKEN" \
       -H "Content-Type: application/json" \

@@ -101,3 +101,41 @@ export function splitConnectionUrl(
   next.url = "";
   return next;
 }
+
+const CONNECTOR_LABELS: Record<string, string> = {
+  "source-postgres": "Postgres",
+  "destination-postgres": "Postgres",
+  "source-mysql": "MySQL",
+  "destination-mysql": "MySQL",
+  "source-bigquery": "BigQuery",
+  "destination-bigquery": "BigQuery",
+  "source-postgres-cdc": "Postgres CDC",
+  "source-http": "HTTP",
+  "source-singer": "Singer",
+};
+
+const CONNECTOR_ACRONYMS: Record<string, string> = {
+  api: "API",
+  bigquery: "BigQuery",
+  cdc: "CDC",
+  gcs: "GCS",
+  http: "HTTP",
+  https: "HTTPS",
+  json: "JSON",
+  mysql: "MySQL",
+  postgres: "Postgres",
+  s3: "S3",
+  sql: "SQL",
+};
+
+/** Human-facing connector label, e.g. source-bigquery → BigQuery. */
+export function connectorLabel(name: string): string {
+  const known = CONNECTOR_LABELS[name];
+  if (known) return known;
+  const base = name.replace(/^(source|destination)-/, "");
+  return base
+    .split("-")
+    .filter(Boolean)
+    .map((word) => CONNECTOR_ACRONYMS[word.toLowerCase()] ?? `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
+    .join(" ");
+}
