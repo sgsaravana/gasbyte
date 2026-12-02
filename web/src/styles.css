@@ -137,11 +137,11 @@
   }
 
   .app > header {
-    @apply flex flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-3 lg:sticky lg:top-0 lg:h-screen lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-6 lg:border-b-0 lg:border-r lg:px-4 lg:py-6;
+    @apply flex flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-3 lg:sticky lg:top-0 lg:col-start-1 lg:row-start-1 lg:h-screen lg:flex-col lg:flex-nowrap lg:items-stretch lg:gap-6 lg:border-b-0 lg:border-r lg:px-4 lg:py-6;
   }
 
   .app > main {
-    @apply mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8;
+    @apply mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 lg:col-start-2 lg:row-start-1 lg:px-8 lg:py-8;
   }
 
   label {
@@ -379,21 +379,5 @@
     top: 0;
     z-index: 40;
     backdrop-filter: blur(12px);
-  }
-}
-
-@media (min-width: 1024px) {
-  .app > header {
-    grid-row: 1 / span 2;
-  }
-
-  .app > main {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
-  .app > .banner {
-    grid-column: 2;
-    grid-row: 1;
   }
 }

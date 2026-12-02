@@ -237,16 +237,15 @@ export function App() {
         </Button>
       </header>
 
-      {error ? (
-        <div className="banner error-banner">
-          {error}
-          <Button variant="ghost" onClick={() => setError(null)}>
-            Dismiss
-          </Button>
-        </div>
-      ) : null}
-
       <main>
+        {error ? (
+          <div className="error-banner mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+            {error}
+            <Button variant="ghost" size="sm" onClick={() => setError(null)}>
+              Dismiss
+            </Button>
+          </div>
+        ) : null}
         {tab === "connections" ? (
           selectedConnection ? (
             <ConnectionDetail
