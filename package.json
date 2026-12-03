@@ -18,6 +18,7 @@
     "test:integration": "bun test tests/integration",
     "typecheck": "tsc --noEmit",
     "verify": "node scripts/verify.mjs",
+    "verify:ha-process": "bun run scripts/ha-verify.ts",
     "set-version": "node scripts/set-version.mjs",
     "web:dev": "vite --config web/vite.config.ts",
     "web:build": "vite build --config web/vite.config.ts",

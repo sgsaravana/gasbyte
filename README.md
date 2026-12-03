@@ -311,12 +311,13 @@ The repository's package scripts cover:
 - static type checking;
 - the full automated suite;
 - a real-database, multi-process end-to-end smoke path;
+- a process-level HA kill/failover harness (`bun run verify:ha-process`);
 - the production web build;
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **180 pass locally plus 18 live-service tests in CI**, **end-to-end
-smoke pass**, production UI build passes. The benchmark harness reports roughly 25.7k–27.2k rows/s for 100k rows in this
+Current results: type check clean, **183 pass locally plus 18 live-service tests in CI**,
+**end-to-end smoke pass**, **process-level HA kill/failover pass**, production UI build passes. The benchmark harness reports roughly 25.7k–27.2k rows/s for 100k rows in this
 validation environment, with roughly 106–113 MB peak process memory.
 
 ---
@@ -324,7 +325,8 @@ validation environment, with roughly 106–113 MB peak process memory.
 ## Limits
 
 - Browser interaction, container orchestration, and cluster lifecycle are not verified in the
-  current environment.
+  current environment. Process-level control-plane kill/failover is verified by
+  `bun run verify:ha-process`.
 - Change data capture is implemented for one relational engine; additional engines, replay from an
   arbitrary position, and multiple active change streams per connection remain future work.
 - SQL transforms and quality checks currently target the Postgres destination and run after a sync or
