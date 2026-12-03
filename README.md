@@ -422,6 +422,7 @@ roughly 135–136 MB peak process memory; see
 - [`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md) — plan comparison and gates for a
   stable 1.0 release.
 - [`ROLLBACK.md`](ROLLBACK.md) — image, configuration, and schema rollback behavior and limits.
+- [`TEST_PLAN.md`](TEST_PLAN.md) — cluster, HA, Google Workspace, and staged-observability runbook.
 
 Vendor-specific research and design notes are intentionally local-only and excluded from version
 control.
