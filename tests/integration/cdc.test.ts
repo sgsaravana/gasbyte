@@ -7,6 +7,7 @@ import { createDestination, createSource, updateStreamConfigRow } from "../../sr
 import type { ConnectionBundle } from "../../src/db/repo.ts";
 import { createConnectionFromSelection } from "../../src/runtime/connections.ts";
 import { runSync } from "../../src/runtime/engine.ts";
+import type { EngineDeps } from "../../src/runtime/engine.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
 import { buildServer } from "../../src/api/server.ts";
 import { sourcePostgresCdc } from "../../src/connectors/source-postgres-cdc.ts";
@@ -17,9 +18,9 @@ let bundle: ConnectionBundle;
 let api: FastifyInstance;
 const token = "cdc-token";
 
-async function sync() {
+async function sync(hooks?: EngineDeps["hooks"]) {
   return runSync(
-    { db: env.db, secretBox: env.secretBox, batchSize: 100 },
+    { db: env.db, secretBox: env.secretBox, batchSize: 100, hooks },
     fakeJob(bundle.connection.id, env.workspace.id),
     new AbortController().signal,
   );
@@ -30,6 +31,14 @@ async function rows(): Promise<Array<{ id: number; name: string | null; deleted:
     `select id::int as id, name, _deleted as deleted from cdc_dest.cdc_users order by id`,
   );
   return result.rows;
+}
+
+async function cdcState(): Promise<{ phase: string; lsn: string }> {
+  const result = await env.db.query<{ data: { phase: string; lsn: string } }>(
+    `select data from states where connection_id = $1 and namespace = 'src' and stream = 'cdc_users'`,
+    [bundle.connection.id],
+  );
+  return result.rows[0]!.data;
 }
 
 describe("Postgres logical CDC", () => {
@@ -197,5 +206,59 @@ describe("Postgres logical CDC", () => {
     // Soft-deleted id 3 and hard-deleted id 5 are gone from the source, so they do not come back.
     expect(destination.some((row) => row.id === 3)).toBe(false);
     expect(destination.some((row) => row.id === 7)).toBe(true);
+  }, 60_000);
+
+  it("resumes from durable state after an interrupted streaming run", async () => {
+    const ready = await sync();
+    expect(ready.status).toBe("succeeded");
+
+    const before = await cdcState();
+    expect(before.phase).toBe("stream");
+    expect(before.lsn).toBeTruthy();
+
+    await writer.query("insert into src.cdc_users (id, name, note) values (101, 'resume-a', 'first')");
+    await writer.query("insert into src.cdc_users (id, name, note) values (102, 'resume-b', 'second')");
+    await writer.query("update src.cdc_users set note = 'updated' where id = 101");
+    await writer.query("delete from src.cdc_users where id = 4");
+
+    let crashed = false;
+    const interrupted = await sync({
+      afterBatch: async (info) => {
+        if (info.records > 0 && !crashed) {
+          crashed = true;
+          throw new Error("simulated crash after durable batch");
+        }
+      },
+    });
+    expect(crashed).toBe(true);
+    expect(interrupted.status).toBe("failed");
+
+    // The batch was written and its state committed before the crash hook ran.
+    const afterCrash = await cdcState();
+    expect(afterCrash.phase).toBe("stream");
+    expect(afterCrash.lsn).not.toBe(before.lsn);
+
+    const resumed = await sync();
+    expect(resumed.status).toBe("succeeded");
+
+    const current = await rows();
+    expect(current.find((row) => row.id === 101)?.deleted).toBe(false);
+    expect(current.find((row) => row.id === 102)?.deleted).toBe(false);
+    expect(current.find((row) => row.id === 4)?.deleted).toBe(true);
+
+    const notes = await env.db.query<{ id: number; note: string | null }>(
+      "select id::int as id, note from cdc_dest.cdc_users where id in (101, 102) order by id",
+    );
+    expect(notes.rows).toEqual([
+      { id: 101, note: "updated" },
+      { id: 102, note: "second" },
+    ]);
+
+    // Every source row that is still live made it to the destination; none were lost.
+    const counts = await env.db.query<{ source: string; destination: string }>(
+      `select (select count(*)::text from src.cdc_users) as source,
+              (select count(*)::text from cdc_dest.cdc_users where _deleted = false) as destination`,
+    );
+    expect(Number(counts.rows[0]!.destination)).toBe(Number(counts.rows[0]!.source));
   }, 60_000);
 });
