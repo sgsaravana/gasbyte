@@ -59,7 +59,7 @@ The core invariants across all phases:
 | Gate | Result |
 |---|---|
 | Type check | clean |
-| Automated suite | 212 tests across 25 files; 18 need live database credentials |
+| Automated suite | 213 tests across 25 files; 18 need live database credentials |
 | End-to-end smoke | pass |
 | Production UI build | pass |
 | Deployment manifest parse | pass |

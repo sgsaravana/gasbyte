@@ -4,6 +4,7 @@ import { seedItems, startEnv } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
 import { ProxyAllowlist } from "../../src/api/auth.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
+import type { EncryptedValue } from "../../src/core/crypto.ts";
 import type { FastifyInstance } from "fastify";
 
 let env: TestEnv;
@@ -299,6 +300,73 @@ describe("REST API", () => {
     const body = await json(discover);
     const catalog = body.catalog as { streams: Array<{ name: string }> };
     expect(catalog.streams.some((stream) => stream.name === "items")).toBe(true);
+  });
+
+  it("overwrites only a secret value and keeps its name and kind", async () => {
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { name: "rotate-me", value: "{\"a\":1}", kind: "json" },
+    });
+    expect(created.statusCode).toBe(201);
+
+    const updated = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/rotate-me",
+      headers: auth,
+      payload: { value: "{\"a\":2}" },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(await json(updated)).toMatchObject({ name: "rotate-me", kind: "json" });
+
+    const stored = await env.db.query<{ encrypted: EncryptedValue; kind: string }>(
+      "select encrypted, kind from secrets where name = $1",
+      ["rotate-me"],
+    );
+    expect(stored.rows[0]!.kind).toBe("json");
+    expect(env.secretBox.decrypt(stored.rows[0]!.encrypted)).toBe("{\"a\":2}");
+
+    const extra = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/rotate-me",
+      headers: auth,
+      payload: { value: "{\"a\":3}", name: "renamed", kind: "string" },
+    });
+    expect(extra.statusCode).toBe(200);
+    const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
+    expect(list.json().secrets).toContainEqual({ name: "rotate-me", kind: "json" });
+    expect(list.body).not.toContain("renamed");
+
+    const invalid = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/rotate-me",
+      headers: auth,
+      payload: { value: "{" },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    const missing = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/does-not-exist",
+      headers: auth,
+      payload: { value: "x" },
+    });
+    expect(missing.statusCode).toBe(404);
+
+    await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { name: "counter", value: "1", kind: "number" },
+    });
+    const badNumber = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/counter",
+      headers: auth,
+      payload: { value: "not-a-number" },
+    });
+    expect(badNumber.statusCode).toBe(400);
   });
 
   it("cancels a queued job", async () => {
