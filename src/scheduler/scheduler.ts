@@ -24,9 +24,11 @@ export interface SchedulerResult {
 export async function runSchedulerOnce(db: Db, options: SchedulerOptions = {}): Promise<SchedulerResult> {
   const client = await db.pool.connect();
   const result: SchedulerResult = { due: 0, enqueued: 0, skippedMissed: 0, initialized: 0 };
+  let acquired = false;
   try {
     const lock = await client.query<{ locked: boolean }>("select pg_try_advisory_lock(hashtext('gasbyte.scheduler')) as locked");
     if (!lock.rows[0]?.locked) return result;
+    acquired = true;
 
     const now = options.now ?? new Date();
     const grace = (options.graceSeconds ?? 300) * 1000;
@@ -82,7 +84,9 @@ export async function runSchedulerOnce(db: Db, options: SchedulerOptions = {}): 
       }
     }
   } finally {
-    await client.query("select pg_advisory_unlock(hashtext('gasbyte.scheduler'))").catch(() => undefined);
+    if (acquired) {
+      await client.query("select pg_advisory_unlock(hashtext('gasbyte.scheduler'))").catch(() => undefined);
+    }
     client.release();
   }
   return result;

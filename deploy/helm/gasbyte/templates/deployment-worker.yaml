@@ -17,6 +17,7 @@ spec:
         {{- include "gasbyte.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: worker
     spec:
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGraceSeconds }}
       containers:
         - name: worker
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"

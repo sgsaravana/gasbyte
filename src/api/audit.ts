@@ -102,7 +102,7 @@ export function auditRoutePath(request: FastifyRequest): string {
 }
 
 export function isAuditExempt(path: string): boolean {
-  return path === "/api/health" || path === "/api/metrics";
+  return path === "/api/health" || path === "/api/ready" || path === "/api/metrics";
 }
 
 export function isMutationMethod(method: string): boolean {

@@ -35,11 +35,13 @@ services:
       GASBYTE_WEB_ROOT: /app/web/dist
       GASBYTE_PORT: "3000"
       GASBYTE_HOST: 0.0.0.0
+      GASBYTE_DRAIN_MS: ${GASBYTE_DRAIN_MS:-10000}
       GASBYTE_SCHEMA_CHECK_SECONDS: "86400"
     ports:
       - "${GASBYTE_PORT:-3000}:3000"
     volumes:
       - gasbyte-data:/app/data
+    stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy
@@ -59,6 +61,7 @@ services:
       GASBYTE_LOG_RETENTION_DAYS: "14"
     volumes:
       - gasbyte-data:/app/data
+    stop_grace_period: 5m
     depends_on:
       db:
         condition: service_healthy
@@ -79,6 +82,7 @@ services:
       GASBYTE_SCHEDULE_GRACE_SECONDS: "300"
     volumes:
       - gasbyte-data:/app/data
+    stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy

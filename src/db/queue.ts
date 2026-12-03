@@ -86,16 +86,25 @@ export async function claimJob(db: Db): Promise<JobRow | null> {
   }
 }
 
-export async function markRunning(db: Db, jobId: string): Promise<void> {
-  await db.query("update jobs set status = 'running' where id = $1 and status = 'claimed'", [jobId]);
+export async function markRunning(db: Db, jobId: string, expectedAttempt?: number): Promise<boolean> {
+  const result = await db.query(
+    `update jobs set status = 'running'
+     where id = $1 and status = 'claimed'
+       and ($2::int is null or attempts = $2)`,
+    [jobId, expectedAttempt ?? null],
+  );
+  return (result.rowCount ?? 0) > 0;
 }
 
-export async function heartbeat(db: Db, jobId: string): Promise<void> {
-  await db.query(
+export async function heartbeat(db: Db, jobId: string, expectedAttempt?: number): Promise<boolean> {
+  const result = await db.query(
     `update jobs set lease_expires_at = now() + interval '${LEASE_SECONDS} seconds'
-     where id = $1 and status in ('claimed', 'running')`,
-    [jobId],
+     where id = $1
+       and status in ('claimed', 'running')
+       and ($2::int is null or attempts = $2)`,
+    [jobId, expectedAttempt ?? null],
   );
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function isCancelRequested(db: Db, jobId: string): Promise<boolean> {
@@ -117,14 +126,17 @@ export async function finishJob(
   jobId: string,
   status: "succeeded" | "failed" | "cancelled",
   error?: { class: string; message: string },
-): Promise<void> {
-  await db.query(
+  expectedAttempt?: number,
+): Promise<boolean> {
+  const result = await db.query(
     `update jobs
      set status = $2, finished_at = now(), lease_expires_at = null,
          error_class = $3, error_message = $4
-     where id = $1`,
-    [jobId, status, error?.class ?? null, error?.message ?? null],
+     where id = $1
+       and ($5::int is null or (attempts = $5 and status in ('claimed', 'running')))`,
+    [jobId, status, error?.class ?? null, error?.message ?? null, expectedAttempt ?? null],
   );
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function scheduleRetry(
@@ -132,14 +144,17 @@ export async function scheduleRetry(
   jobId: string,
   error: { class: string; message: string },
   delaySeconds: number,
-): Promise<void> {
-  await db.query(
+  expectedAttempt?: number,
+): Promise<boolean> {
+  const result = await db.query(
     `update jobs
      set status = 'pending', visible_at = now() + ($2 || ' seconds')::interval,
          lease_expires_at = null, error_class = $3, error_message = $4
-     where id = $1`,
-    [jobId, String(Math.max(1, Math.round(delaySeconds))), error.class, error.message],
+     where id = $1
+       and ($5::int is null or (attempts = $5 and status in ('claimed', 'running')))`,
+    [jobId, String(Math.max(1, Math.round(delaySeconds))), error.class, error.message, expectedAttempt ?? null],
   );
+  return (result.rowCount ?? 0) > 0;
 }
 
 export async function getJob(db: Db, workspaceId: string, jobId: string): Promise<JobWithConnection | null> {

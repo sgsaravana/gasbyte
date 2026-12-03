@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
 reporting.
 
-**Status:** `1.0.0-beta.12`. The automated suite has 198 tests across 22 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.0.0-beta.12`. The automated suite has 201 tests across 22 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -201,6 +201,7 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_SECRET_KEY` | generated | Key material for secret encryption; share across processes |
 | `GASBYTE_DATA_DIR` | `data` | Generated token/key storage |
 | `GASBYTE_PORT` / `GASBYTE_HOST` | `3000` / `0.0.0.0` | API listen address |
+| `GASBYTE_DRAIN_MS` | `10000` | Readiness drain window before the API closes its listener on SIGTERM |
 | `GASBYTE_WEB_ROOT` | `web/dist` | Static web UI root |
 | `GASBYTE_BATCH_SIZE` | `1000` | Records per commit |
 | `GASBYTE_WORKER_POLL_MS` | `1000` | Worker idle poll |
@@ -270,9 +271,28 @@ A complete nginx-ingress + oauth2-proxy Google Workspace example, including the
 manifests that inject `X-Auth-Request-Email`, is in
 [`deploy/helm/gasbyte/examples/oauth2-proxy/`](deploy/helm/gasbyte/examples/oauth2-proxy/README.md).
 
+### High availability
+
+- API replicas are stateless. Readiness is `GET /api/ready`; it returns `503` while draining and
+  checks the metadata database. Liveness stays on `GET /api/health`. On SIGTERM the API flips
+  readiness, waits `GASBYTE_DRAIN_MS`, then closes the listener so in-flight requests finish.
+- Workers claim jobs with a 90-second lease and heartbeat every 15 seconds. Every completion,
+  retry, and heartbeat is fenced by the job attempt, so a worker whose lease expired cannot
+  overwrite the job after a peer reclaims it.
+- Scheduler replicas coordinate through a PostgreSQL advisory lock. If the lock holder exits,
+  another replica takes the next pass; missed runs are skipped rather than replayed in a burst.
+- The Helm chart defaults to one replica per workload. Raise `api.replicas`, `worker.replicas`,
+  and `scheduler.replicas` to scale; all replicas share the metadata database and require no
+  sticky sessions.
+- `terminationGracePeriodSeconds` is 60 for the API, 300 for workers, and 60 for the scheduler.
+  API shutdown waits for in-flight requests only up to that grace period; long-lived streams can
+  be cut off at the deadline. A worker killed after its grace period resumes on a peer once the
+  lease expires. Deduplicated write modes bound duplicate application; append-only streams can
+  repeat the interrupted batch.
+
 ### API surface
 
-- Health, connector catalog, API description, metrics.
+- Health, readiness, connector catalog, API description, metrics.
 - Sources, destinations, connections, streams, jobs, secrets, tokens, alerts, and the filtered
   audit log.
 - Schema approval and per-stream refresh.

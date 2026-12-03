@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { FastifyInstance } from "fastify";
+import { Client } from "pg";
 import type { TestEnv } from "../helpers/env.ts";
 import { createPgEndpoints, destCount, fakeJob, startEnv } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
@@ -102,6 +103,28 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
 
     const again = await runSchedulerOnce(env.db, { now: new Date(), graceSeconds: 300 });
     expect(again.enqueued).toBe(0);
+  }, 120_000);
+
+  it("fails scheduler leadership over when the lock holder exits", async () => {
+    const { bundle } = await connect("sched-failover", "src.drift", { schedule: { type: "interval", minutes: 5 } });
+    await env.db.query("update connections set next_run_at = now() - interval '10 seconds' where id = $1", [
+      bundle.connection.id,
+    ]);
+
+    const locker = new Client({ connectionString: env.url });
+    await locker.connect();
+    try {
+      await locker.query("select pg_advisory_lock(hashtext('gasbyte.scheduler'))");
+      const blocked = await runSchedulerOnce(env.db, { now: new Date(), graceSeconds: 300 });
+      expect(blocked.due).toBe(0);
+      expect(blocked.enqueued).toBe(0);
+    } finally {
+      await locker.query("select pg_advisory_unlock(hashtext('gasbyte.scheduler'))").catch(() => undefined);
+      await locker.end();
+    }
+
+    const pass = await runSchedulerOnce(env.db, { now: new Date(), graceSeconds: 300 });
+    expect(pass.enqueued).toBeGreaterThanOrEqual(1);
   }, 120_000);
 
   it("enforces viewer/editor/admin roles", async () => {

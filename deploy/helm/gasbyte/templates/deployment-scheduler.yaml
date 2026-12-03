@@ -17,6 +17,7 @@ spec:
         {{- include "gasbyte.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: scheduler
     spec:
+      terminationGracePeriodSeconds: {{ .Values.scheduler.terminationGraceSeconds }}
       containers:
         - name: scheduler
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"

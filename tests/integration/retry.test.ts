@@ -2,7 +2,16 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test"
 import type { TestEnv } from "../helpers/env.ts";
 import { createPgEndpoints, seedItems, startEnv } from "../helpers/env.ts";
 import { createConnectionFromSelection } from "../../src/runtime/connections.ts";
-import { backoffSeconds, claimJob, enqueueJob, reapExpiredLeases, scheduleRetry } from "../../src/db/queue.ts";
+import {
+  backoffSeconds,
+  claimJob,
+  enqueueJob,
+  finishJob,
+  heartbeat,
+  markRunning,
+  reapExpiredLeases,
+  scheduleRetry,
+} from "../../src/db/queue.ts";
 
 let env: TestEnv;
 let connectionId: string;
@@ -70,6 +79,50 @@ describe("queue retry and lease recovery", () => {
     const claimed = await claimJob(env.db);
     expect(claimed?.id).toBe(job.id);
     expect(claimed?.attempts).toBe(2);
+  });
+
+  it("fences a worker whose lease was requeued or reclaimed", async () => {
+    const { job } = await enqueueJob(env.db, env.workspace.id, connectionId);
+    const first = await claimJob(env.db);
+    expect(first?.id).toBe(job.id);
+    expect(first?.attempts).toBe(1);
+
+    await env.db.query(
+      "update jobs set lease_expires_at = now() - interval '1 minute' where id = $1",
+      [job.id],
+    );
+    const reaped = await reapExpiredLeases(env.db);
+    expect(reaped.requeued).toBe(1);
+
+    // The reaper requeued the job, so the original attempt no longer owns it.
+    expect(await heartbeat(env.db, job.id, first!.attempts)).toBe(false);
+    expect(
+      await scheduleRetry(env.db, job.id, { class: "transient", message: "stale" }, 60, first!.attempts),
+    ).toBe(false);
+    expect(await finishJob(env.db, job.id, "succeeded", undefined, first!.attempts)).toBe(false);
+    const pending = await env.db.query<{ status: string; attempts: number }>(
+      "select status, attempts from jobs where id = $1",
+      [job.id],
+    );
+    expect(pending.rows[0]).toEqual({ status: "pending", attempts: 1 });
+
+    await env.db.query("update jobs set visible_at = now() - interval '1 second' where id = $1", [job.id]);
+    const second = await claimJob(env.db);
+    expect(second?.id).toBe(job.id);
+    expect(second?.attempts).toBe(2);
+    expect(await markRunning(env.db, job.id, first!.attempts)).toBe(false);
+    expect(await markRunning(env.db, job.id, second!.attempts)).toBe(true);
+
+    // The original attempt cannot heartbeat over or finish the new owner's job.
+    expect(await heartbeat(env.db, job.id, first!.attempts)).toBe(false);
+    expect(
+      await scheduleRetry(env.db, job.id, { class: "transient", message: "stale" }, 60, first!.attempts),
+    ).toBe(false);
+    expect(await finishJob(env.db, job.id, "failed", undefined, first!.attempts)).toBe(false);
+    expect(await finishJob(env.db, job.id, "succeeded", undefined, second!.attempts)).toBe(true);
+
+    const terminal = await env.db.query<{ status: string }>("select status from jobs where id = $1", [job.id]);
+    expect(terminal.rows[0]?.status).toBe("succeeded");
   });
 
   it("requeues expired leases and fails after maximum attempts", async () => {
