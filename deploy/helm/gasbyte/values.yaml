@@ -20,10 +20,28 @@ scheduler:
 
 # Required. Example: postgres://gasbyte:secret@postgres:5432/gasbyte
 databaseUrl: ""
-# Required. Any long random string; clients send it as a Bearer token.
+# Required when auth.mode=token. Any long random string; clients send it as a Bearer token.
 apiToken: ""
 # Required and shared by all pods. Generate with: openssl rand -base64 32
 secretKey: ""
+
+# Authentication mode: token (default), proxy, or none.
+# proxy trusts an identity header injected by an authenticating ingress.
+auth:
+  mode: token
+  # Accept GASBYTE_API_TOKEN bearer tokens while in proxy mode.
+  allowToken: false
+  # proxy mode identity header. Google IAP: X-Goog-Authenticated-User-Email
+  header: X-Auth-Request-Email
+  # Required in proxy mode. Comma-separated ingress/proxy CIDRs. Use * only on a trusted network.
+  trustedProxies: ""
+  # Exact emails or globs (for example *@example.com).
+  adminEmails: ""
+  editorEmails: ""
+  # Role for authenticated users not listed above: viewer, editor, or admin.
+  defaultRole: viewer
+  # Optional external sign-out URL opened by the web UI.
+  signOutUrl: ""
 
 schemaCheckSeconds: 86400
 

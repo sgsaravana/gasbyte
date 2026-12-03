@@ -66,7 +66,8 @@ reporting.
 
 ### Interfaces and deployment
 
-- REST API with token authentication and role checks.
+- REST API with configurable authentication (bearer token, trusted ingress identity, or disabled) and
+  role checks.
 - Web UI for connections, schema-driven connector forms, secret management, stream editing,
   schedules, schema review, jobs, logs, quality, transforms, and usage.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
@@ -188,6 +189,14 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 |---|---|---|
 | `DATABASE_URL` | required | Metadata database connection string |
 | `GASBYTE_API_TOKEN` | generated | Bootstrap administrative bearer token |
+| `GASBYTE_AUTH_MODE` | `token` | Authentication mode: `token`, `proxy`, or `none` |
+| `GASBYTE_AUTH_ALLOW_TOKEN` | `false` | Accept bearer tokens in `proxy` mode |
+| `GASBYTE_AUTH_HEADER` | `X-Auth-Request-Email` | Identity header trusted in `proxy` mode |
+| `GASBYTE_AUTH_TRUSTED_PROXIES` | required for `proxy` | Comma-separated ingress/proxy CIDRs, or `*` |
+| `GASBYTE_AUTH_ADMIN_EMAILS` | empty | Proxy identities granted `admin` |
+| `GASBYTE_AUTH_EDITOR_EMAILS` | empty | Proxy identities granted `editor` |
+| `GASBYTE_AUTH_DEFAULT_ROLE` | `viewer` | Role for other authenticated proxy identities |
+| `GASBYTE_AUTH_SIGN_OUT_URL` | empty | External sign-out URL shown by the web UI |
 | `GASBYTE_SECRET_KEY` | generated | Key material for secret encryption; share across processes |
 | `GASBYTE_DATA_DIR` | `data` | Generated token/key storage |
 | `GASBYTE_PORT` / `GASBYTE_HOST` | `3000` / `0.0.0.0` | API listen address |
@@ -207,6 +216,58 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_COST_PER_GB` | `0` | Optional flat rate for usage estimates |
 
 Optional lineage delivery is configured through the deployment environment.
+
+### Authentication
+
+`GASBYTE_AUTH_MODE` selects how API callers are authenticated:
+
+| Mode | Behavior |
+|---|---|
+| `token` | Bearer tokens: `GASBYTE_API_TOKEN` or tokens created with `gb token create`. |
+| `proxy` | The ingress authenticates users and injects an identity header; the API maps that identity to a role. |
+| `none` | No authentication. Only use on an isolated, trusted network. |
+
+For Google Workspace SSO behind an authenticating ingress, use `proxy` mode. The ingress must
+verify the login and set an identity header; the API does not perform the OAuth flow itself.
+Configure the header your proxy emits:
+
+| Ingress | Header |
+|---|---|
+| Google IAP | `X-Goog-Authenticated-User-Email` |
+| oauth2-proxy | `X-Auth-Request-Email` |
+| Cloudflare Access | `Cf-Access-Authenticated-User-Email` |
+
+Example with Google IAP:
+
+```bash
+GASBYTE_AUTH_MODE=proxy
+GASBYTE_AUTH_HEADER=X-Goog-Authenticated-User-Email
+GASBYTE_AUTH_TRUSTED_PROXIES=10.0.0.0/8
+GASBYTE_AUTH_ADMIN_EMAILS=alice@example.com
+GASBYTE_AUTH_EDITOR_EMAILS=*@example.com
+GASBYTE_AUTH_DEFAULT_ROLE=viewer
+GASBYTE_AUTH_ALLOW_TOKEN=false
+GASBYTE_AUTH_SIGN_OUT_URL=https://sso.example.com/oauth2/sign_out
+```
+
+- `GASBYTE_AUTH_TRUSTED_PROXIES` is required in `proxy` mode. The API only honors the identity
+  header when the TCP peer is in one of these CIDRs. `*` disables that peer check and is unsafe
+  unless the network is already restricted.
+- Configure the ingress to strip client-supplied copies of the identity header before adding its
+  own.
+- `GASBYTE_AUTH_ADMIN_EMAILS` and `GASBYTE_AUTH_EDITOR_EMAILS` accept exact addresses or globs such
+  as `*@example.com`; the default role handles everyone else.
+- Set `GASBYTE_AUTH_ALLOW_TOKEN=true` to keep using the CLI and API tokens alongside proxy
+  identities. When false, bearer tokens are ignored in `proxy` mode.
+- `GASBYTE_AUTH_SIGN_OUT_URL` points the web UI sign-out button at the ingress logout endpoint.
+  Without it, the UI cannot terminate an ingress session.
+
+The public `GET /api/auth/config` endpoint tells the web UI whether to ask for a token or rely on
+the ingress identity.
+
+A complete nginx-ingress + oauth2-proxy Google Workspace example, including the
+manifests that inject `X-Auth-Request-Email`, is in
+[`deploy/helm/gasbyte/examples/oauth2-proxy/`](deploy/helm/gasbyte/examples/oauth2-proxy/README.md).
 
 ### API surface
 

@@ -73,7 +73,14 @@ import { certifySource } from "../cdk/certify.ts";
 import { metrics } from "../runtime/metrics.ts";
 import { checkConnection, createConnectionFromSelection, discoverSource, refreshCatalog } from "../runtime/connections.ts";
 import { applyPendingSchema } from "../runtime/schema.ts";
-import { authenticate, can, hashToken, requiredRole } from "./auth.ts";
+import {
+  authenticateRequest,
+  can,
+  hashToken,
+  requiredRole,
+  tokenAuthConfig,
+  type AuthConfig,
+} from "./auth.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { validateConfiguredStream } from "../core/catalog.ts";
 import { openApiDocument } from "./openapi.ts";
@@ -83,6 +90,7 @@ export interface ServerOptions {
   secretBox: SecretBox;
   workspaceId: string;
   apiToken?: string;
+  auth?: AuthConfig;
   webRoot?: string;
   logger?: boolean;
 }
@@ -247,20 +255,23 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     disableRequestLogging: true,
   });
 
+  const authConfig = options.auth ?? tokenAuthConfig();
+
   app.decorateRequest("auth", null);
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.url.startsWith("/api/")) return;
-    if (request.url === "/api/health") return;
-    if (!options.apiToken) {
-      // Local/dev mode: no token configured means full access. Never set this in production.
-      request.auth = { role: "admin", actor: "dev" };
-      return;
-    }
+    const path = request.url.split("?")[0];
+    if (path === "/api/health" || path === "/api/auth/config") return;
+
     const header = request.headers.authorization;
-    const token = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
-    const auth = await authenticate(options.db, options.apiToken, token);
+    const bearerToken = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
+    const { auth, error } = await authenticateRequest(options.db, options.apiToken, authConfig, {
+      bearerToken,
+      remoteAddress: request.socket.remoteAddress,
+      identityHeader: authConfig.mode === "proxy" ? request.headers[authConfig.header.toLowerCase()] : undefined,
+    });
     if (!auth) {
-      await reply.code(401).send({ error: "invalid or missing API token" });
+      await reply.code(401).send({ error: error ?? "invalid or missing credentials" });
       return reply;
     }
     request.auth = auth;
@@ -277,6 +288,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   app.get("/api/health", async () => ({ status: "ok", version: VERSION }));
+
+  app.get("/api/auth/config", async () => ({
+    mode: authConfig.mode,
+    token_required: authConfig.mode === "token" && Boolean(options.apiToken),
+    token_accepted: authConfig.mode === "token" || (authConfig.mode === "proxy" && authConfig.allowToken),
+    identity_header: authConfig.mode === "proxy" ? authConfig.header : null,
+    sign_out_url: authConfig.signOutUrl,
+  }));
 
   app.get("/api/metrics", async (_request, reply) => {
     const [jobRows, attemptRow, scheduleRow, connectionRows, cdcRows] = await Promise.all([

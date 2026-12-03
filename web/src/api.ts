@@ -1,5 +1,13 @@
 const TOKEN_KEY = "gasbyte.token";
 
+export interface AuthConfig {
+  mode: "token" | "proxy" | "none";
+  token_required: boolean;
+  token_accepted: boolean;
+  identity_header: string | null;
+  sign_out_url: string | null;
+}
+
 export class Unauthorized extends Error {
   constructor() {
     super("unauthorized");

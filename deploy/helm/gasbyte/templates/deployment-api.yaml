@@ -35,6 +35,22 @@ spec:
               value: {{ .Values.api.port | quote }}
             - name: GASBYTE_DATA_DIR
               value: /app/data
+            - name: GASBYTE_AUTH_MODE
+              value: {{ .Values.auth.mode | quote }}
+            - name: GASBYTE_AUTH_ALLOW_TOKEN
+              value: {{ .Values.auth.allowToken | quote }}
+            - name: GASBYTE_AUTH_HEADER
+              value: {{ .Values.auth.header | quote }}
+            - name: GASBYTE_AUTH_TRUSTED_PROXIES
+              value: {{ .Values.auth.trustedProxies | quote }}
+            - name: GASBYTE_AUTH_ADMIN_EMAILS
+              value: {{ .Values.auth.adminEmails | quote }}
+            - name: GASBYTE_AUTH_EDITOR_EMAILS
+              value: {{ .Values.auth.editorEmails | quote }}
+            - name: GASBYTE_AUTH_DEFAULT_ROLE
+              value: {{ .Values.auth.defaultRole | quote }}
+            - name: GASBYTE_AUTH_SIGN_OUT_URL
+              value: {{ .Values.auth.signOutUrl | quote }}
             - name: GASBYTE_SCHEMA_CHECK_SECONDS
               value: {{ .Values.schemaCheckSeconds | quote }}
           readinessProbe:
