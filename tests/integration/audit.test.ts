@@ -1,0 +1,235 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import type { FastifyInstance } from "fastify";
+import type { Db } from "../../src/db/client.ts";
+import type { TestEnv } from "../helpers/env.ts";
+import { startEnv } from "../helpers/env.ts";
+import { buildServer } from "../../src/api/server.ts";
+import { hashToken } from "../../src/api/auth.ts";
+import { createApiToken } from "../../src/db/repo.ts";
+
+let env: TestEnv;
+let app: FastifyInstance;
+const token = "audit-token";
+const viewerToken = "audit-viewer-token";
+const auth = { authorization: `Bearer ${token}` };
+const viewerAuth = { authorization: `Bearer ${viewerToken}` };
+
+interface AuditRecord {
+  id: number;
+  actor: string;
+  role: string | null;
+  auth_mode: string | null;
+  action: string;
+  object_type: string | null;
+  object_id: string | null;
+  detail: unknown;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  request_id: string | null;
+  duration_ms: number | null;
+}
+
+async function auditRows(): Promise<AuditRecord[]> {
+  return (await env.db.query<AuditRecord>("select * from audit_log order by id")).rows;
+}
+
+describe("audit logging", () => {
+  beforeAll(async () => {
+    env = await startEnv();
+    await createApiToken(env.db, env.workspace.id, {
+      name: "audit-viewer",
+      role: "viewer",
+      tokenHash: hashToken(viewerToken),
+    });
+    app = await buildServer({
+      db: env.db,
+      secretBox: env.secretBox,
+      workspaceId: env.workspace.id,
+      apiToken: token,
+      logger: false,
+      webRoot: "/nonexistent",
+    });
+  }, 120_000);
+
+  beforeEach(async () => {
+    await env.db.query("delete from audit_log");
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await env?.stop();
+  });
+
+  it("audits a successful read with actor, role, mode, path, and status", async () => {
+    const response = await app.inject({ method: "GET", url: "/api/connections", headers: auth });
+    expect(response.statusCode).toBe(200);
+
+    const rows = await auditRows();
+    const row = rows.find((record) => record.action === "connection.list")!;
+    expect(row).toMatchObject({
+      actor: "env-token",
+      role: "admin",
+      auth_mode: "token",
+      method: "GET",
+      path: "/api/connections",
+      status: 200,
+      object_type: "connection",
+    });
+    expect(row.request_id).toBeTruthy();
+    expect(row.duration_ms).toBeGreaterThanOrEqual(0);
+  });
+
+  it("audits authentication failures", async () => {
+    const response = await app.inject({ method: "GET", url: "/api/connections" });
+    expect(response.statusCode).toBe(401);
+
+    const rows = await auditRows();
+    expect(rows.find((row) => row.status === 401)).toMatchObject({
+      actor: "anonymous",
+      role: null,
+      auth_mode: "token",
+      action: "connection.list",
+      method: "GET",
+      path: "/api/connections",
+    });
+  });
+
+  it("audits authorization denials", async () => {
+    const response = await app.inject({ method: "GET", url: "/api/tokens", headers: viewerAuth });
+    expect(response.statusCode).toBe(403);
+
+    const rows = await auditRows();
+    expect(rows.find((row) => row.status === 403)).toMatchObject({
+      actor: "token:audit-viewer",
+      role: "viewer",
+      auth_mode: "token",
+      action: "token.list",
+      path: "/api/tokens",
+    });
+  });
+
+  it("enriches a mutation with its semantic action without a duplicate row", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: auth,
+      payload: { name: "audit-source", connector: "source-postgres", config: { url: env.url, schemas: ["src"] } },
+    });
+    expect(response.statusCode).toBe(201);
+    const source = JSON.parse(response.body) as { source: { id: string } };
+
+    const rows = await auditRows();
+    const matching = rows.filter((row) => row.method === "POST" && row.path === "/api/sources");
+    expect(matching).toHaveLength(1);
+    expect(matching[0]).toMatchObject({
+      action: "source.create",
+      object_type: "source",
+      object_id: source.source.id,
+      actor: "env-token",
+      role: "admin",
+      status: 201,
+    });
+  });
+
+  it("audits failed mutations with the failed status", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: auth,
+      payload: { connector: "source-postgres", config: {} },
+    });
+    expect(response.statusCode).toBe(400);
+
+    const rows = await auditRows();
+    const matching = rows.filter((row) => row.method === "POST" && row.path === "/api/sources");
+    expect(matching).toHaveLength(1);
+    expect(matching[0]).toMatchObject({ action: "source.create", status: 400 });
+  });
+
+  it("redacts sensitive query values and does not store secret values", async () => {
+    await app.inject({ method: "GET", url: "/api/connections?token=query-secret", headers: auth });
+    await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { name: "audit-secret", value: "body-secret-value", kind: "string" },
+    });
+
+    const rows = await auditRows();
+    const read = rows.find((row) => row.path === "/api/connections")!;
+    expect(JSON.stringify(read.detail)).toContain("[redacted]");
+    expect(JSON.stringify(read.detail)).not.toContain("query-secret");
+    expect(JSON.stringify(rows)).not.toContain("body-secret-value");
+  });
+
+  it("supports filtered and paginated audit queries", async () => {
+    await app.inject({ method: "GET", url: "/api/connections", headers: auth });
+    await app.inject({ method: "GET", url: "/api/connections", headers: auth });
+    await app.inject({ method: "GET", url: "/api/connections", headers: auth });
+
+    const first = await app.inject({
+      method: "GET",
+      url: "/api/audit?action=connection.list&limit=2&offset=0",
+      headers: auth,
+    });
+    expect(first.statusCode).toBe(200);
+    const firstPage = JSON.parse(first.body) as { audit: AuditRecord[]; has_more: boolean; next_offset: number };
+    expect(firstPage.audit).toHaveLength(2);
+    expect(firstPage.has_more).toBe(true);
+    expect(firstPage.next_offset).toBe(2);
+
+    const second = await app.inject({
+      method: "GET",
+      url: `/api/audit?action=connection.list&limit=2&offset=${firstPage.next_offset}`,
+      headers: auth,
+    });
+    const secondPage = JSON.parse(second.body) as { audit: AuditRecord[]; has_more: boolean };
+    expect(secondPage.audit).toHaveLength(1);
+    expect(secondPage.has_more).toBe(false);
+
+    const denied = await app.inject({ method: "GET", url: "/api/audit", headers: viewerAuth });
+    expect(denied.statusCode).toBe(403);
+  });
+
+  it("exempts health and metrics from request auditing", async () => {
+    await app.inject({ method: "GET", url: "/api/health" });
+    await app.inject({ method: "GET", url: "/api/metrics", headers: auth });
+    expect(await auditRows()).toHaveLength(0);
+  });
+
+  it("fails closed when a mutation cannot be audited", async () => {
+    const failingDb = new Proxy(env.db, {
+      get(target, property, receiver) {
+        if (property === "query") {
+          return async (text: string, values: unknown[] = []) => {
+            if (text.includes("insert into audit_log")) throw new Error("audit unavailable");
+            return target.query(text, values);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    }) as Db;
+    const failingApp = await buildServer({
+      db: failingDb,
+      secretBox: env.secretBox,
+      workspaceId: env.workspace.id,
+      apiToken: token,
+      logger: false,
+      webRoot: "/nonexistent",
+    });
+    try {
+      const response = await failingApp.inject({
+        method: "POST",
+        url: "/api/sources",
+        headers: auth,
+        payload: { name: "audit-blocked", connector: "source-postgres", config: { url: env.url } },
+      });
+      expect(response.statusCode).toBe(503);
+      const created = await env.db.query("select 1 from sources where name = 'audit-blocked'");
+      expect(created.rows).toHaveLength(0);
+    } finally {
+      await failingApp.close();
+    }
+  });
+});
