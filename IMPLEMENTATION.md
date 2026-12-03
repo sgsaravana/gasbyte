@@ -4,7 +4,7 @@ What exists, how it is verified, and where it diverges from the product plan.
 
 **Status:** `1.0.0-beta.12`. The current release adds data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
-reporting to the CDC and scale work. **108 automated tests across 17 files plus a three-process end-to-end smoke pass.**
+reporting to the CDC and scale work. **191 automated tests across 21 files plus a three-process end-to-end smoke pass.**
 
 ---
 
@@ -98,7 +98,7 @@ The project's package scripts run:
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 90 pass plus 18 live-service tests in CI, end-to-end smoke pass, UI build passes.**
+Last run: **type check clean, 173 pass plus 18 live-service tests in CI, end-to-end smoke pass, UI build passes.**
 
 ### Test coverage
 
