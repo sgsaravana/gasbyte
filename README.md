@@ -318,6 +318,8 @@ validation environment, with roughly 106–113 MB peak process memory.
 
 - [`PRD.md`](PRD.md) — product requirements and acceptance criteria.
 - [`PLAN.md`](PLAN.md) — phase status, remaining roadmap, risks, and release checklist.
+- [`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md) — plan comparison and gates for a
+  stable 1.0 release.
 
 Vendor-specific research and design notes are intentionally local-only and excluded from version
 control.

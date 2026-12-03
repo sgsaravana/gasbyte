@@ -1,0 +1,192 @@
+# Gasbyte 1.0 stable release checklist
+
+**Current version:** `1.0.0-beta.10`  
+**Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
+**Last cross-checked:** 2026-12-03 against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md) at `1.0.0-beta.10`.  
+**Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
+requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
+
+Maintenance: before every push, re-check the plan and roadmap and update the last-reviewed stamp,
+blockers, scope decisions, and deferrals here. See [`AGENTS.md`](AGENTS.md).
+
+A stable release means the v1 PRD scope is met and every PLAN item is either shipped, explicitly
+required below, or explicitly deferred with an accepted risk. Completing the roadmap is not required;
+presenting unfinished behavior as complete is.
+
+## 0. Scope decisions to make before release work starts
+
+- [ ] Freeze the v1 support matrix: supported source engines, destination engines, CDC engines, and
+      transform/quality destinations.
+- [ ] Decide whether v1 is single-workspace or multi-workspace. If single-workspace, document it as a
+      product limit; if multi-workspace, implement and test cross-workspace isolation.
+- [ ] Decide whether v1 claims high availability. If yes, complete drain/failover verification; if no,
+      document the availability model and do not advertise HA.
+- [ ] Decide the v1 throughput target. Current measured throughput is roughly 26k rows/s against the
+      implementation's original 100k target; either close the gap or re-baseline the published target.
+- [ ] Decide whether any additional warehouse or object-storage destination is required for v1.
+- [ ] Record every deferred PLAN item in the deferral register in section 4, with an owner and date.
+
+## 1. Comparison against PLAN delivery
+
+### Delivered phases
+
+| Phase | PLAN status | Stable-release treatment |
+|---|---|---|
+| P0 Foundation | Delivered | Regression testing only. |
+| P1 Minimum viable product | Delivered | Regression testing only. |
+| P2 Operational product | Delivered | Regression testing only. |
+| P3 Connector ecosystem | Delivered | Regression testing only. |
+
+### P4 scale and reliability — Partial
+
+| PLAN item | Priority | Stable gate | Acceptance |
+|---|---|---|---|
+| Parallel streams, resumable full refresh, state offload, queue fairness, metrics, benchmark | Delivered | Regression | Re-run the relevant tests on the release commit. |
+| Binary columnar transport | Medium | Defer or required | Defer unless needed to meet the chosen throughput target. |
+| Bounded state/log compaction | Medium | Defer with limits | Document retention/compaction operation and limits, or implement bounded compaction. |
+| Cluster-native runner | Medium | Required verification | Install the Helm chart and ingress example on a real cluster; verify API, worker, scheduler, and pod recovery. |
+| Multi-workspace isolation | High | Scope decision | Implement cross-workspace isolation, or explicitly declare v1 single-workspace and verify no cross-workspace access path. |
+| Billing-grade metering | Low | Defer | Usage attribution exists; billing reconciliation is out of v1 scope. |
+| High-availability drain/failover | Medium | Scope decision | Test drain/failover for API, worker, and scheduler, or document non-HA behavior and single-replica operation. |
+| Throughput target | Medium | Scope decision | Meet the target or publish a measured, re-baselined target with capacity guidance. |
+| Container-isolated connectors | Medium | Defer | In-process connectors are the v1 model; sandbox isolation is post-1.0. |
+
+### P5 CDC and schema evolution — Partial
+
+| PLAN item | Priority | Stable gate | Acceptance |
+|---|---|---|---|
+| Additional relational CDC engines | High | Defer with matrix | Ship and document the supported CDC engine(s); list others as unsupported. |
+| Additional document-store CDC engine | Medium | Defer | Post-1.0. |
+| Replay from a chosen position or timestamp | Medium | Defer | Last-committed-position resume is the v1 behavior; document no arbitrary replay. |
+| Multiple CDC streams per connection | Medium | Defer | PRD v1 requires one active CDC stream per connection. |
+| Log-retention preflight | High | Required | Add or complete a preflight that fails before sync when retention, slot, or privilege requirements are unsafe, with remediation text. |
+| Type-mapping matrix | Medium | Required | Table-driven tests for every supported source/destination pair and additive schema widening path. |
+| Automatic drop/rename evolution | Low | Defer with limits | Additive DDL only; document that drops become nulls and renames require review. |
+
+### P6 platform add-ons — Partial
+
+| PLAN item | Priority | Stable gate | Acceptance |
+|---|---|---|---|
+| External transform runner | Medium | Defer | Native SQL transforms cover v1; external runtime is post-1.0. |
+| Independent transform scheduling | Medium | Defer | Post-sync and manual runs are the v1 behavior. |
+| Data contracts | Low | Defer | Post-1.0. |
+| Agent integration protocol | Medium | Defer | Post-1.0. |
+| Reverse extract/load | Low | Defer | Post-1.0. |
+| Streaming destinations | Medium | Defer | Post-1.0. |
+| Declarative reconciliation | Medium | Defer | Post-1.0. |
+| Federated identity and provisioning | Medium | Defer with limits | Ingress identity authentication is supported; direct IdP provisioning/deprovisioning is not. Document the supported SSO path. |
+| Edge/single-binary mode | Low | Defer | Post-1.0. |
+| Additional warehouse destinations | High | Scope decision | v1 currently has Postgres, MySQL, and BigQuery destinations; declare the supported matrix. |
+| Object-storage destinations | Medium | Defer | Post-1.0. |
+| Warehouse-credit costing | Low | Defer | Flat-rate estimation is the v1 behavior. |
+
+## 2. Required engineering checklist
+
+### Correctness and recovery
+
+- [ ] Complete the log-retention/slot/privilege preflight for CDC and test each failure path.
+- [ ] Add the supported type-mapping matrix and run it in CI.
+- [ ] Re-run crash/retry tests proving no silent data loss and bounded duplication.
+- [ ] Verify destination-commit-before-checkpoint ordering on all supported write modes.
+- [ ] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
+- [ ] Test migration from the latest beta.10 schema to the release schema.
+- [ ] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
+- [ ] Document and test rollback behavior for the release image and database migration.
+
+### Scale, availability, and deployment
+
+- [ ] Decide and document single-workspace vs multi-workspace; test whichever is claimed.
+- [ ] Decide and document the HA model; if claiming HA, run drain/failover tests for every workload.
+- [ ] Publish the measured throughput target and capacity guidance; remove stale performance claims.
+- [ ] Render the Helm chart with stable values and parse every manifest.
+- [ ] Apply the chart and ingress example to a real cluster.
+- [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
+- [ ] Verify the oauth2-proxy example end to end (see section 3).
+- [ ] Verify compose deployment with the release image.
+- [ ] Verify the published multi-architecture image, not only the local build.
+
+### Security and access control
+
+- [ ] Run a security review of auth modes, trusted proxy handling, RBAC, secrets, and audit.
+- [ ] Confirm `proxy` mode ignores identity headers from untrusted peers and rejects startup without trusted proxies.
+- [ ] Confirm the ingress overrides or strips client-supplied identity headers.
+- [ ] Confirm the Gasbyte Service is reachable only through the intended ingress, with TLS and a NetworkPolicy.
+- [ ] Verify viewer/editor/admin role enforcement for every mutating and admin route.
+- [ ] Verify token, proxy, and none modes through the browser UI, including session expiry and sign-out.
+- [ ] Verify secret encryption, `secret://` resolution, and log redaction.
+- [ ] Confirm quality failure samples are access-controlled and their data-retention behavior is documented.
+
+### Observability and operations
+
+- [ ] Verify structured logs, job history, metrics, alerts, and audit in a staged deployment.
+- [ ] Document retention for logs, jobs, attempts, state blobs, and quality samples.
+- [ ] Document backup/restore cadence and disaster-recovery expectations.
+- [ ] Confirm `GASBYTE_AUTH_TRUSTED_PROXIES=*` and `GASBYTE_AUTH_MODE=none` are never used in the
+      production deployment.
+
+## 3. Authentication release gate (PR #20)
+
+The configurable-auth branch must be merged and validated before the stable release:
+
+- [ ] Merge PR #20 after review.
+- [ ] Deploy the oauth2-proxy example with a real Google Workspace tenant.
+- [ ] Verify Google login, callback, `X-Auth-Request-Email` injection, and role mapping.
+- [ ] Verify an untrusted direct request with a forged header is rejected.
+- [ ] Verify a request through the ingress cannot override the injected header.
+- [ ] Verify admin, editor, and viewer permissions against the real ingress.
+- [ ] Verify session expiry returns the UI to the ingress login flow.
+- [ ] Verify sign-out clears the oauth2-proxy session and uses the configured sign-out URL.
+- [ ] Verify the token mode still works for CLI and API clients.
+- [ ] Verify `proxy` mode with `GASBYTE_AUTH_ALLOW_TOKEN=true` for CLI access via port-forward, if supported.
+- [ ] Verify Helm renders with `auth.mode=proxy` and no `apiToken`.
+- [ ] Confirm the browser UI has no token prompt in proxy mode and still prompts in token mode.
+
+## 4. Deferral register
+
+Every deferred PLAN item must be listed here before tagging. A deferral is not a silent omission.
+
+| Deferred item | Reason | Risk accepted | Owner | Target |
+|---|---|---|---|---|
+| Additional CDC engines | v1 supports one native relational engine | Users needing other engines cannot use CDC | TBD | Post-1.0 |
+| Arbitrary CDC replay | Requires historical diff/dry-run design | Recovery is limited to last committed position | TBD | Post-1.0 |
+| Multiple CDC streams per connection | Single-consumer log model | One active CDC stream per connection | TBD | Post-1.0 |
+| Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames need review | TBD | Post-1.0 |
+| Binary/columnar transport | Throughput optimization | Lower throughput than the original target | TBD | Post-1.0 |
+| Container-isolated connectors | No sandbox runtime in v1 | Connectors run in-process | TBD | Post-1.0 |
+| Billing-grade metering | Not a v1 goal | Usage is attribution-only | TBD | Post-1.0 |
+| External transform runner | Native SQL transforms cover v1 | No external project runtime | TBD | Post-1.0 |
+| Independent transform scheduling | Post-sync/manual only | Transforms cannot run on their own schedule | TBD | Post-1.0 |
+| Data contracts, agent protocol, reverse load, streaming destinations, declarative reconciliation, edge mode | Not in v1 scope | Not available | TBD | Post-1.0 |
+| Additional object-storage and warehouse destinations | v1 matrix is Postgres, MySQL, BigQuery | Unsupported destinations are unavailable | TBD | Post-1.0 |
+| Warehouse-credit costing | Flat-rate estimation only | No provider-credit reconciliation | TBD | Post-1.0 |
+| Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | TBD | Post-1.0 |
+
+## 5. Release gates from PLAN and PRD
+
+These are the non-negotiable gates from PLAN section 8 and PRD section 9. Run them on the exact
+release commit, then again on the tagged commit/image.
+
+- [ ] Set the version to `1.0.0` with `node scripts/set-version.mjs 1.0.0`, covering package metadata,
+      API health, API document, CLI, UI, Dockerfile, Compose, and Helm.
+- [ ] `bun run typecheck`
+- [ ] `bun test`
+- [ ] `bun run scripts/e2e.ts`
+- [ ] `bun run build`
+- [ ] `bun run verify`
+- [ ] CI green on the release commit.
+- [ ] Tag `v1.0.0` and run the release workflow.
+- [ ] Smoke-test the published `1.0.0` image and chart, including the GitHub Container Registry pull path.
+- [ ] Publish release notes with the support matrix, known limits, and accepted deferrals.
+- [ ] Confirm ignored local research documents remain outside version control.
+
+## 6. Exit criteria
+
+A stable release may be tagged only when:
+
+1. Every required item in sections 2 and 3 is checked.
+2. Every scope decision in section 0 is recorded.
+3. Every unshipped PLAN item is in section 4 with an accepted risk.
+4. The PLAN/PRD release gates pass on the tagged commit.
+5. The published image and chart have been smoke-tested.
+6. The release notes match the actual supported matrix and limits.
