@@ -5,7 +5,7 @@ What exists, how it is verified, and where it diverges from the product plan.
 **Status:** `1.0.0-beta.14`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
-reporting. **210 automated tests across 25 files (192 pass locally; 18 live-service tests need
+reporting. **212 automated tests across 25 files (194 pass locally; 18 live-service tests need
 credentials) plus a three-process end-to-end smoke pass.**
 
 ---
@@ -102,7 +102,7 @@ The project's package scripts run:
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 192 pass locally plus 18 live-service tests in CI, end-to-end smoke pass, UI build passes.**
+Last run: **type check clean, 194 pass locally plus 18 live-service tests in CI, end-to-end smoke pass, UI build passes.**
 
 ### Test coverage
 
@@ -142,7 +142,7 @@ provider integration.
 | Additional document-store CDC | Deferred | Requires an engine-specific change stream and resume model |
 | Replay from an arbitrary position or timestamp | Deferred | Requires a historical diff and dry-run surface; resume uses the last committed position |
 | Multiple CDC streams per connection | One active stream per connection | A logical replication slot has a single consumer |
-| Log-retention preflight | Delivered | Preflight fails on standby sources, non-logical `wal_level`, exhausted slots or WAL senders, missing replication privilege, an active/foreign/lost slot, and `max_slot_wal_keep_size=0`. It reports the configured retention size rather than predicting a time window. |
+| Log-retention preflight | Delivered | Preflight fails on standby sources, non-logical `wal_level`, exhausted slots or WAL senders, a user without `REPLICATION`/superuser/`rds_replication` membership, an active/foreign/lost slot, and `max_slot_wal_keep_size=0`. It reports the configured retention size rather than predicting a time window. |
 | Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames appear as drop plus add and require review |
 | PII column exclusion and encryption | Field hashing only | HMAC hashing is implemented; exclusion and column encryption are future work |
 | External transform runner | Native SQL transforms | No external transform runtime is available; native models cover the tested post-load path |

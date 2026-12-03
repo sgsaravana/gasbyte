@@ -7,7 +7,7 @@ function input(overrides: Partial<CdcPreflightInput> = {}): CdcPreflightInput {
     maxReplicationSlots: 10,
     maxWalSenders: 10,
     usedReplicationSlots: 0,
-    role: { rolreplication: true, rolsuper: false },
+    role: { rolreplication: true, rolsuper: false, rdsReplication: false },
     inRecovery: false,
     maxSlotWalKeepSizeMb: -1,
     configuredSlot: "gasbyte_slot",
@@ -35,7 +35,21 @@ describe("CDC preflight", () => {
     expect(evaluateCdcPreflight(input({ maxReplicationSlots: 0 })).message).toContain("max_replication_slots");
     expect(evaluateCdcPreflight(input({ maxWalSenders: 0 })).message).toContain("max_wal_senders");
     expect(evaluateCdcPreflight(input({ role: null })).message).toContain("REPLICATION");
-    expect(evaluateCdcPreflight(input({ role: { rolreplication: false, rolsuper: false } })).status).toBe("FAILED");
+    expect(
+      evaluateCdcPreflight(input({ role: { rolreplication: false, rolsuper: false, rdsReplication: false } }))
+        .message,
+    ).toContain("rds_replication");
+    expect(
+      evaluateCdcPreflight(input({ role: { rolreplication: false, rolsuper: false, rdsReplication: false } })).status,
+    ).toBe("FAILED");
+  });
+
+  it("accepts RDS rds_replication membership without the REPLICATION attribute", () => {
+    const result = evaluateCdcPreflight(
+      input({ role: { rolreplication: false, rolsuper: false, rdsReplication: true } }),
+    );
+    expect(result.status).toBe("SUCCEEDED");
+    expect(result.message).toContain("logical replication available");
   });
 
   it("rejects unavailable or incompatible existing slots", () => {

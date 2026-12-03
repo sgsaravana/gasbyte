@@ -12,7 +12,8 @@ export interface CdcPreflightInput {
   maxReplicationSlots: number;
   maxWalSenders: number;
   usedReplicationSlots: number;
-  role: { rolreplication: boolean; rolsuper: boolean } | null;
+  /** `rdsReplication` is membership in the AWS RDS `rds_replication` role. */
+  role: { rolreplication: boolean; rolsuper: boolean; rdsReplication: boolean } | null;
   inRecovery: boolean;
   /** `max_slot_wal_keep_size` in MB; -1 means unlimited, null means unavailable. */
   maxSlotWalKeepSizeMb: number | null;
@@ -42,8 +43,8 @@ export function evaluateCdcPreflight(input: CdcPreflightInput): CheckResult {
   if (!Number.isFinite(input.maxWalSenders) || input.maxWalSenders < 1) {
     return failed("max_wal_senders must be at least 1; raise it and restart Postgres");
   }
-  if (!input.role?.rolreplication && !input.role?.rolsuper) {
-    return failed("current user needs REPLICATION or superuser");
+  if (!input.role?.rolreplication && !input.role?.rolsuper && !input.role?.rdsReplication) {
+    return failed("current user needs REPLICATION, superuser, or rds_replication membership");
   }
 
   if (input.slot) {

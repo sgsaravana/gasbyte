@@ -186,8 +186,19 @@ async function check(config: JsonObject): Promise<CheckResult> {
     const slots = await client.query<{ max_replication_slots: string }>("show max_replication_slots");
     const senders = await client.query<{ max_wal_senders: string }>("show max_wal_senders");
     const used = await client.query<{ n: number }>("select count(*)::int as n from pg_replication_slots");
-    const identity = await client.query<{ rolreplication: boolean; rolsuper: boolean }>(
-      "select rolreplication, rolsuper from pg_roles where rolname = current_user",
+    const identity = await client.query<{
+      rolreplication: boolean;
+      rolsuper: boolean;
+      rds_replication: boolean;
+    }>(
+      `select r.rolreplication, r.rolsuper,
+              exists (
+                select 1 from pg_roles granted
+                where granted.rolname = 'rds_replication'
+                  and pg_has_role(current_user, granted.oid, 'MEMBER')
+              ) as rds_replication
+       from pg_roles r
+       where r.rolname = current_user`,
     );
     const recovery = await client.query<{ in_recovery: boolean }>("select pg_is_in_recovery() as in_recovery");
     const retention = await client.query<{ setting: string }>(
@@ -205,7 +216,13 @@ async function check(config: JsonObject): Promise<CheckResult> {
       maxReplicationSlots: Number(slots.rows[0]?.max_replication_slots ?? 0),
       maxWalSenders: Number(senders.rows[0]?.max_wal_senders ?? 0),
       usedReplicationSlots: used.rows[0]?.n ?? 0,
-      role: identity.rows[0] ?? null,
+      role: identity.rows[0]
+        ? {
+            rolreplication: identity.rows[0].rolreplication,
+            rolsuper: identity.rows[0].rolsuper,
+            rdsReplication: identity.rows[0].rds_replication,
+          }
+        : null,
       inRecovery: recovery.rows[0]?.in_recovery ?? false,
       maxSlotWalKeepSizeMb: retention.rows[0] ? Number(retention.rows[0].setting) : null,
       configuredSlot: parsed.slot,
