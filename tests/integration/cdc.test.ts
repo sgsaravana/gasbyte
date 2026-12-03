@@ -114,6 +114,23 @@ describe("Postgres logical CDC", () => {
     expect(result.message).toContain("logical replication available");
   });
 
+  it("accepts RDS rds_replication membership without the REPLICATION attribute", async () => {
+    await env.db.query("create role rds_replication nologin");
+    await env.db.query("create role rds_user login password 'pw'");
+    await env.db.query("grant rds_replication to rds_user");
+    const rdsUrl = env.url.replace("postgres://postgres:pw@", "postgres://rds_user:pw@");
+
+    const result = await sourcePostgresCdc.check({
+      url: rdsUrl,
+      schemas: ["src"],
+      publication: "pub_cdc_test",
+      slot: "slot_rds_test",
+    });
+
+    expect(result.status).toBe("SUCCEEDED");
+    expect(result.message).toContain("logical replication available");
+  });
+
   it("snapshots the table, then streams inserts, updates and deletes", async () => {
     const snapshot = await sync();
     expect(snapshot.status).toBe("succeeded");

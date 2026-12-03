@@ -122,6 +122,8 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 ### Correctness and recovery
 
 - [x] Complete the log-retention/slot/privilege preflight for CDC and test each failure path.
+      Accepts `REPLICATION`, superuser, or RDS `rds_replication` membership; covered by the unit
+      matrix and a live CDC test that grants `rds_replication` to a non-superuser.
 - [x] Add the supported type-mapping matrix and run it in CI.
 - [x] Re-run crash/retry tests proving no silent data loss and bounded duplication.
 - [x] Verify destination-commit-before-checkpoint ordering on all supported write modes.
