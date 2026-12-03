@@ -271,6 +271,13 @@ A complete nginx-ingress + oauth2-proxy Google Workspace example, including the
 manifests that inject `X-Auth-Request-Email`, is in
 [`deploy/helm/gasbyte/examples/oauth2-proxy/`](deploy/helm/gasbyte/examples/oauth2-proxy/README.md).
 
+The Helm chart does not ship a NetworkPolicy. To keep the API Service reachable only through the
+ingress, apply
+[`deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml`](deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml)
+and confirm the ingress namespace label, TLS, and readiness probes in your cluster. Proxy mode also
+rejects the identity header from any peer outside `GASBYTE_AUTH_TRUSTED_PROXIES`, so a direct pod
+connection cannot impersonate a user even if the network policy is missing.
+
 ### High availability
 
 - API replicas are stateless. Readiness is `GET /api/ready`; it returns `503` while draining and
@@ -289,6 +296,40 @@ manifests that inject `X-Auth-Request-Email`, is in
   be cut off at the deadline. A worker killed after its grace period resumes on a peer once the
   lease expires. Deduplicated write modes bound duplicate application; append-only streams can
   repeat the interrupted batch.
+
+### Performance and capacity
+
+Measured by `scripts/bench.ts` on a 4 vCPU / 3.8 GiB host with the embedded Postgres on the same
+machine, copying 100,000 narrow rows (`bigint`, `text`, `numeric`, `timestamptz`) with a single
+full-refresh connection:
+
+| Batch size | Sync time | Throughput | Peak RSS |
+|---|---|---|---|
+| 5,000 | 3.71 s | 26,975 rows/s | 135 MB |
+| 10,000 | 3.41 s | 29,343 rows/s | 136 MB |
+
+- The re-baselined v1 commitment is roughly 26k rows/s for this workload; batch 10,000 measured
+  about 29k. These are single-connection reference numbers, not a cluster benchmark.
+- The bottleneck is per-batch row insertion. Memory tracks batch size and the number of concurrent
+  streams, not total rows, so 10,000 is the recommended default; 5,000 trades about 9% throughput
+  for smaller transactions.
+- Scale aggregate throughput with stream concurrency or more worker replicas. Each concurrent
+  stream holds its own batch in memory. There is no columnar or binary transport yet, so wide rows
+  move more bytes per row and reduce rows/s.
+
+### Audit retention and export
+
+- Every API request except the health, readiness, and metrics probes writes one row to `audit_log`;
+  status and duration are finalized on the same row before the response is sent.
+- Gasbyte does not prune or rotate audit rows. Retention and export are operator-managed with
+  database tooling, for example `COPY (SELECT ... FROM audit_log ...) TO ...` or the provider's dump
+  and archiving. Audit data is intentionally excluded from `gb admin export`/`import` bundles.
+- Rows carry no source IP by design. `detail` redacts tokens, passwords, secrets,
+  authorization/cookie headers, and request bodies; it stores request field names, not values.
+- Tamper evidence is delegated to database permissions: grant the application role `SELECT`,
+  `INSERT`, and `UPDATE` on `audit_log` (the request row is enriched once), and revoke `DELETE` and
+  `TRUNCATE`. Retain database WAL/archiving or ship rows to an external sink for independent
+  verification.
 
 ### API surface
 
@@ -316,9 +357,11 @@ The repository's package scripts cover:
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **183 pass locally plus 18 live-service tests in CI**,
-**end-to-end smoke pass**, **process-level HA kill/failover pass**, production UI build passes. The benchmark harness reports roughly 25.7k–27.2k rows/s for 100k rows in this
-validation environment, with roughly 106–113 MB peak process memory.
+Current results: type check clean, **191 pass locally plus 18 live-service tests in CI**,
+**end-to-end smoke pass**, **process-level HA kill/failover pass**, production UI build passes. The
+benchmark harness reports 26,975–29,343 rows/s for 100k rows on the 4 vCPU reference host, with
+roughly 135–136 MB peak process memory; see
+[Performance and capacity](#performance-and-capacity).
 
 ---
 
@@ -334,8 +377,9 @@ validation environment, with roughly 106–113 MB peak process memory.
 - A transform or quality failure is recorded and alerted, but the data-load job remains successful.
 - Quality failure samples may contain source data; access is workspace-scoped, and field redaction is
   future work.
-- Audit logs have no built-in retention or export policy yet; manage archival and pruning at the
-  database level.
+- Audit logs have no built-in retention or export command; retention, export, and tamper-evidence
+  are operator-managed at the database level. See
+  [Audit retention and export](#audit-retention-and-export).
 - The remaining platform scope is described in [`PLAN.md`](PLAN.md).
 
 ---
@@ -346,6 +390,7 @@ validation environment, with roughly 106–113 MB peak process memory.
 - [`PLAN.md`](PLAN.md) — phase status, remaining roadmap, risks, and release checklist.
 - [`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md) — plan comparison and gates for a
   stable 1.0 release.
+- [`ROLLBACK.md`](ROLLBACK.md) — image, configuration, and schema rollback behavior and limits.
 
 Vendor-specific research and design notes are intentionally local-only and excluded from version
 control.

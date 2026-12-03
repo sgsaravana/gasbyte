@@ -45,6 +45,8 @@ The core invariants across all phases:
 - Resumable full refresh for declarative sources; large-state offload.
 - CDC with snapshot handoff, commit-ordered log position advancement, delete policies, additive
   schema evolution, and lag reporting.
+- CDC log-retention, slot, and privilege preflight with remediation text.
+- Source-to-destination type-mapping matrix for the supported pairs.
 - PII field hashing.
 - Data quality checks with thresholds, samples, alerts, and last-good timestamps.
 - Dependency-ordered SQL transform models with failure isolation.
@@ -57,7 +59,7 @@ The core invariants across all phases:
 | Gate | Result |
 |---|---|
 | Type check | clean |
-| Automated suite | 201 tests across 22 files; 18 need live database credentials |
+| Automated suite | 209 tests across 25 files; 18 need live database credentials |
 | End-to-end smoke | pass |
 | Production UI build | pass |
 | Deployment manifest parse | pass |
@@ -77,8 +79,6 @@ or integration tests where possible; they are not claimed as visually or operati
 | Additional document-store CDC engine | Medium | Engine-specific reader | Snapshot and change stream with resume |
 | Replay from a chosen position or timestamp | Medium | Historical diff surface | Replay reproduces deduplicated state; dry-run diff available |
 | Multiple CDC streams per connection | Medium | Multi-consumer log design | Independent stream checkpoints without competing consumers |
-| Log-retention preflight | High | Engine metadata query | Missing retention/slot/privilege fails before sync with remediation |
-| Type-mapping matrix | Medium | Per-engine metadata | Table-driven widening/narrowing tests pass |
 | Automatic drop/rename evolution | Low | Safe DDL policy | Explicit approval path; no silent destructive DDL |
 
 ### 4.2 Scale and reliability
@@ -91,7 +91,7 @@ or integration tests where possible; they are not claimed as visually or operati
 | Multi-workspace isolation | High | Workspace-scoped API and quotas | Cross-workspace access fails closed |
 | Billing-grade metering | Low | Usage reconciliation | Meter reconciles with destination counts |
 | High-availability drain/failover | Medium | Multi-replica test environment | Kill any control-plane replica mid-run; one completion |
-| Throughput target | Medium | Batch/COPY optimization | Measured target in a controlled benchmark |
+| Throughput target | Medium | Batch/COPY optimization | Re-baselined to ~26k rows/s for 100k rows; measured 27k–29k with published capacity guidance |
 | Container-isolated connectors | Medium | Sandbox runtime | Rootless isolation and egress policy verified |
 
 ### 4.3 Add-on modules

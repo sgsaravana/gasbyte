@@ -3,9 +3,10 @@
 **Current version:** `1.0.0-beta.13`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `feature/ha-process-verification` at `7ffa1b5`
-(`1.0.0-beta.13` plus the process-level HA harness) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md),
-and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the released HA drain/failover changes.
+**Last cross-checked:** 2026-12-03 on `chore/release-gate-evidence` at `64480fb`
+(`1.0.0-beta.13`, the process-level HA harness, and the release-gate evidence slice) against
+[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the
+released HA drain/failover changes.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -24,9 +25,10 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta 13 is released and process-level HA kill/failover passes. Next: cluster
-rolling restart, pod-kill, and Service-routing verification, then deployment smoke tests. Wave 1
-migration reruns at schema freeze.
+**Current focus:** Beta 13 is released. Process-level HA kill/failover, the route-level audit and RBAC
+matrices, rollback documentation, capacity guidance, and audit data handling are in place. Next:
+cluster rolling restart, pod-kill, and Service-routing verification, then deployment smoke tests and
+the oauth2-proxy staging gate. Wave 1 migration reruns at schema freeze.
 
 - [x] Pull `main` at `1.0.0-beta.13`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -123,7 +125,12 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [ ] Test migration from the latest beta.12 schema to the release schema. The beta 12 baseline
       harness is in place; rerun it against the frozen release migrations.
 - [x] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
-- [ ] Document and test rollback behavior for the release image and database migration.
+- [x] Document and test rollback behavior for the release image and database migration.
+      [`ROLLBACK.md`](ROLLBACK.md) documents the forward-only, additive migration policy, the image
+      and configuration rollback paths, and the restore-from-backup path for schema rollback.
+      `tests/unit/migration-safety.test.ts` fails if a shipped migration drops tables/columns,
+      truncates, deletes rows, or renames objects. There are no down migrations; rolling back an
+      applied schema requires a database restore, which is an accepted limit.
 
 ### Scale, availability, and deployment
 
@@ -136,7 +143,11 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Verify scheduler leader failover under process kill without duplicate enqueue.
 - [x] Verify worker lease recovery and exactly-one completion under process kill.
 - [ ] Verify rolling restart and pod termination behavior with the Helm chart.
-- [ ] Publish the measured throughput target and capacity guidance; remove stale performance claims.
+- [x] Publish the measured throughput target and capacity guidance; remove stale performance claims.
+      README “Performance and capacity” records 26,975 rows/s at batch 5,000 and 29,343 rows/s at
+      batch 10,000 on a 4 vCPU / 3.8 GiB host, against the re-baselined ~26k commitment, with
+      batch/memory guidance. PLAN, IMPLEMENTATION, and the benchmark text now use the re-baselined
+      target instead of the stale 100k rows/s claim.
 - [ ] Render the Helm chart with stable values and parse every manifest.
 - [ ] Apply the chart and ingress example to a real cluster.
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
@@ -182,14 +193,29 @@ Cluster verification is blocked in this environment: `kubectl`, `kind`, `k3s`, `
 
 ### Security and access control
 
-- [ ] Run a security review of auth modes, trusted proxy handling, RBAC, secrets, and audit.
-- [ ] Confirm `proxy` mode ignores identity headers from untrusted peers and rejects startup without trusted proxies.
-- [ ] Confirm the ingress overrides or strips client-supplied identity headers.
-- [ ] Confirm the Gasbyte Service is reachable only through the intended ingress, with TLS and a NetworkPolicy.
-- [ ] Verify viewer/editor/admin role enforcement for every mutating and admin route.
+- [x] Run a security review of auth modes, trusted proxy handling, RBAC, secrets, and audit.
+- [x] Confirm `proxy` mode ignores identity headers from untrusted peers and rejects startup without
+      trusted proxies. `tests/unit/auth.test.ts` covers the missing-allowlist startup error, invalid
+      CIDRs, untrusted-peer rejection, and role mapping.
+- [ ] Confirm the ingress overrides or strips client-supplied identity headers. The example requires
+      it and proxy mode rejects untrusted peers, but ingress behavior is not verified on a cluster.
+- [ ] Confirm the Gasbyte Service is reachable only through the intended ingress, with TLS and a
+      NetworkPolicy. `deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml` now supplies the
+      policy; applying and verifying it on a cluster remains open.
+- [x] Verify viewer/editor/admin role enforcement for every mutating and admin route.
+      `tests/integration/audit.test.ts` “enforces viewer, editor, and admin roles on every registered
+      API route” drives every non-exempt route and asserts admin-only paths reject editor and viewer.
 - [ ] Verify token, proxy, and none modes through the browser UI, including session expiry and sign-out.
-- [ ] Verify secret encryption, `secret://` resolution, and log redaction.
+- [x] Verify secret encryption, `secret://` resolution, and log redaction. Secret values are encrypted
+      before storage, `GET /api/secrets` returns only name and kind, and the API and audit tests assert
+      values never appear in responses or audit rows.
 - [ ] Confirm quality failure samples are access-controlled and their data-retention behavior is documented.
+
+Security review evidence (2026-12-03): no route-level authorization bypass was found; the central
+`requiredRole` policy and the new route matrix cover every non-exempt route. Remaining risks are
+operational: ingress header stripping, TLS, NetworkPolicy enforcement, and oauth2-proxy staging are
+unverified without a cluster and identity provider. `GASBYTE_AUTH_MODE=none` and
+`GASBYTE_AUTH_TRUSTED_PROXIES=*` remain unsafe-by-configuration and are documented as such.
 
 ### Audit logging
 
@@ -212,12 +238,16 @@ tests and staging verification remain.
 - [x] Replace the fixed recent-list `GET /api/audit` with an admin-only, filtered, paginated query by
       actor, action, object, outcome, and time range.
 - [x] Add an admin-only Audit tab to the web UI with filters, pagination, and event detail.
-- [ ] Add tests proving every route emits an audit record exactly once, with no duplicate generic and
-      handler-specific rows. Representative read, mutation, denial, failure, and exemption paths are
-      covered; the exhaustive route matrix is pending.
+- [x] Add tests proving every route emits an audit record exactly once, with no duplicate generic and
+      handler-specific rows. `tests/integration/audit.test.ts` “emits exactly one semantic audit
+      record for every registered API route” enumerates the Fastify route table, drives every
+      non-exempt route, and asserts one row, the semantic action, and the response status. Denial,
+      failure, redaction, and exemption paths remain covered by their existing tests.
 - [x] Add integration tests for unauthenticated, forbidden, failed, and successful actions.
-- [ ] Define audit retention, export, and tamper-evidence expectations; include audit data in
-      backup/restore if required.
+- [x] Define audit retention, export, and tamper-evidence expectations; include audit data in
+      backup/restore if required. README “Audit retention and export” records operator-managed
+      retention and export, no automatic pruning, no source IP, redacted detail, database-permission
+      tamper evidence, and intentional exclusion from configuration backups (matching section 0).
 - [ ] Verify audit logs survive API restarts and are readable in the staged deployment.
 
 ### Observability and operations
