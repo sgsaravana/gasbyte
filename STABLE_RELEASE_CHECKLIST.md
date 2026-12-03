@@ -18,15 +18,15 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 |---|---|---|---|
 | 0 Baseline | immediate | Pull the beta 12 release; merge PR #20/#21/#22/#23; re-check PLAN/PRD/IMPLEMENTATION; record scope decisions in section 0. | Checklist stamped for beta 12; scope decisions recorded. |
 | 1 Correctness | Wave 0 | Log-retention/slot/privilege preflight; type-mapping matrix; crash/retry, migration, rollback, and backup/restore tests. | Every section 2 correctness item checked; CI green. |
-| 2 Deployment and access | Wave 1 | Audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; HA/multi-workspace decisions; throughput baseline; browser UI tests. | Staging evidence recorded for every deployment, auth, audit, and scale gate. |
+| 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Wave 1 CDC resume, migration, backup/restore, and rollback verification.
+**Current focus:** Wave 2 HA drain/failover implementation and tests; Wave 1 migration rerun at schema freeze.
 
 - [x] Pull `main` at `1.0.0-beta.12`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
 - [x] Merge the configurable-auth, CDC preflight, and audit PRs.
-- [ ] Record the section 0 scope decisions.
+- [x] Record the section 0 scope decisions.
 
 A stable release means the v1 PRD scope is met and every PLAN item is either shipped, explicitly
 required below, or explicitly deferred with an accepted risk. Completing the roadmap is not required;
@@ -34,17 +34,23 @@ presenting unfinished behavior as complete is.
 
 ## 0. Scope decisions to make before release work starts
 
-- [ ] Freeze the v1 support matrix: supported source engines, destination engines, CDC engines, and
-      transform/quality destinations.
-- [ ] Decide whether v1 is single-workspace or multi-workspace. If single-workspace, document it as a
-      product limit; if multi-workspace, implement and test cross-workspace isolation.
-- [ ] Decide whether v1 claims high availability. If yes, complete drain/failover verification; if no,
-      document the availability model and do not advertise HA.
-- [ ] Decide the v1 throughput target. Current measured throughput is roughly 26k rows/s against the
-      implementation's original 100k target; either close the gap or re-baseline the published target.
-- [ ] Decide whether any additional warehouse or object-storage destination is required for v1.
-- [ ] Decide audit-log retention, export, and source-IP/privacy policy.
-- [ ] Record every deferred PLAN item in the deferral register in section 4, with an owner and date.
+Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
+
+- [x] Freeze the v1 support matrix: Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative
+      sources; Postgres, MySQL, and BigQuery destinations; Postgres-only CDC; Postgres-only quality
+      and transforms.
+- [x] Decide whether v1 is single-workspace or multi-workspace. v1 is single-workspace per
+      deployment; multi-tenant isolation is post-1.0.
+- [x] Decide whether v1 claims high availability. v1 claims HA; API, scheduler, and worker
+      drain/failover must be implemented and verified before `1.0.0`.
+- [x] Decide the v1 throughput target. Re-baseline to the measured ~26k rows/s for 100k rows in the
+      reference environment and publish capacity guidance.
+- [x] Decide whether any additional warehouse or object-storage destination is required for v1.
+      Current Postgres, MySQL, and BigQuery destinations are the v1 matrix.
+- [x] Decide audit-log retention, export, and source-IP/privacy policy. Operator-managed retention and
+      export, no source IP, no automatic pruning, and audit stays out of configuration backups.
+- [x] Record every deferred PLAN item in the deferral register in section 4, with an owner and date.
+      Owner: Maintainer; target: post-1.0.
 
 ## 1. Comparison against PLAN delivery
 
@@ -116,8 +122,13 @@ presenting unfinished behavior as complete is.
 
 ### Scale, availability, and deployment
 
-- [ ] Decide and document single-workspace vs multi-workspace; test whichever is claimed.
-- [ ] Decide and document the HA model; if claiming HA, run drain/failover tests for every workload.
+- [x] Decide and document single-workspace vs multi-workspace. v1 is single-workspace per deployment.
+- [x] Decide and document the HA model. v1 claims HA; acceptance criteria are in
+      [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
+- [ ] Implement and test API drain/failover with multiple replicas.
+- [ ] Implement and test scheduler leader failover without duplicate enqueue.
+- [ ] Implement and test worker lease recovery and exactly-one completion under process kill.
+- [ ] Verify rolling restart and pod termination behavior with the Helm chart.
 - [ ] Publish the measured throughput target and capacity guidance; remove stale performance claims.
 - [ ] Render the Helm chart with stable values and parse every manifest.
 - [ ] Apply the chart and ingress example to a real cluster.
@@ -197,19 +208,19 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 
 | Deferred item | Reason | Risk accepted | Owner | Target |
 |---|---|---|---|---|
-| Additional CDC engines | v1 supports one native relational engine | Users needing other engines cannot use CDC | TBD | Post-1.0 |
-| Arbitrary CDC replay | Requires historical diff/dry-run design | Recovery is limited to last committed position | TBD | Post-1.0 |
-| Multiple CDC streams per connection | Single-consumer log model | One active CDC stream per connection | TBD | Post-1.0 |
-| Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames need review | TBD | Post-1.0 |
-| Binary/columnar transport | Throughput optimization | Lower throughput than the original target | TBD | Post-1.0 |
-| Container-isolated connectors | No sandbox runtime in v1 | Connectors run in-process | TBD | Post-1.0 |
-| Billing-grade metering | Not a v1 goal | Usage is attribution-only | TBD | Post-1.0 |
-| External transform runner | Native SQL transforms cover v1 | No external project runtime | TBD | Post-1.0 |
-| Independent transform scheduling | Post-sync/manual only | Transforms cannot run on their own schedule | TBD | Post-1.0 |
-| Data contracts, agent protocol, reverse load, streaming destinations, declarative reconciliation, edge mode | Not in v1 scope | Not available | TBD | Post-1.0 |
-| Additional object-storage and warehouse destinations | v1 matrix is Postgres, MySQL, BigQuery | Unsupported destinations are unavailable | TBD | Post-1.0 |
-| Warehouse-credit costing | Flat-rate estimation only | No provider-credit reconciliation | TBD | Post-1.0 |
-| Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | TBD | Post-1.0 |
+| Additional CDC engines | v1 supports one native relational engine | Users needing other engines cannot use CDC | Maintainer | Post-1.0 |
+| Arbitrary CDC replay | Requires historical diff/dry-run design | Recovery is limited to last committed position | Maintainer | Post-1.0 |
+| Multiple CDC streams per connection | Single-consumer log model | One active CDC stream per connection | Maintainer | Post-1.0 |
+| Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames need review | Maintainer | Post-1.0 |
+| Binary/columnar transport | Throughput optimization | Lower throughput than the original target | Maintainer | Post-1.0 |
+| Container-isolated connectors | No sandbox runtime in v1 | Connectors run in-process | Maintainer | Post-1.0 |
+| Billing-grade metering | Not a v1 goal | Usage is attribution-only | Maintainer | Post-1.0 |
+| External transform runner | Native SQL transforms cover v1 | No external project runtime | Maintainer | Post-1.0 |
+| Independent transform scheduling | Post-sync/manual only | Transforms cannot run on their own schedule | Maintainer | Post-1.0 |
+| Data contracts, agent protocol, reverse load, streaming destinations, declarative reconciliation, edge mode | Not in v1 scope | Not available | Maintainer | Post-1.0 |
+| Additional object-storage and warehouse destinations | v1 matrix is Postgres, MySQL, BigQuery | Unsupported destinations are unavailable | Maintainer | Post-1.0 |
+| Warehouse-credit costing | Flat-rate estimation only | No provider-credit reconciliation | Maintainer | Post-1.0 |
+| Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
 
