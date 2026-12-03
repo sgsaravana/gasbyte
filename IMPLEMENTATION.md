@@ -150,7 +150,7 @@ provider integration.
 | Cluster-native runner | Deferred | No cluster or container daemon to verify lifecycle |
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
 | Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
-| High-availability drain/failover | Partial | Stateless API, elected scheduler, and leased workers exist; no drain/failover test |
+| High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover are implemented and covered by integration tests; multi-replica process-kill and cluster verification remain |
 | 100k rows/s | ~26k rows/s | Measured honestly; batched or binary transport is the optimization path |
 | Container-isolated connectors | Deferred | No sandbox runtime in this environment |
 
@@ -161,7 +161,7 @@ provider integration.
 1. Add process/container connector transport with bounded binary transport.
 2. Batch destination writes to close the throughput gap.
 3. Add multi-workspace scoping and billing-grade usage reconciliation.
-4. Add high-availability drain and failover tests; add distributed tracing alongside metrics.
+4. Complete multi-replica process-kill and cluster verification for HA drain/failover; add distributed tracing alongside metrics.
 5. Add CDC engines for additional data stores, replay from a chosen position, multiple active CDC
    streams per connection, and retention preflight.
 6. Add additional warehouse and object-storage destinations.

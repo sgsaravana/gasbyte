@@ -2,8 +2,10 @@
 
 **Current version:** `1.0.0-beta.12`  
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md) at `1.0.0-beta.12`.  
+**Last cross-checked:** 2026-12-03 on `feature/ha-drain-failover` against [`PLAN.md`](PLAN.md),
+[`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), after the v1 scope decisions
+merged at `1.0.0-beta.12`.
+
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
 
@@ -21,7 +23,8 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Wave 2 HA drain/failover implementation and tests; Wave 1 migration rerun at schema freeze.
+**Current focus:** Wave 2 HA drain/failover: implementation and integration tests are complete;
+multi-replica process-kill and cluster verification remain. Wave 1 migration reruns at schema freeze.
 
 - [x] Pull `main` at `1.0.0-beta.12`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -73,7 +76,7 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 | Cluster-native runner | Medium | Required verification | Install the Helm chart and ingress example on a real cluster; verify API, worker, scheduler, and pod recovery. |
 | Multi-workspace isolation | High | Scope decision | Implement cross-workspace isolation, or explicitly declare v1 single-workspace and verify no cross-workspace access path. |
 | Billing-grade metering | Low | Defer | Usage attribution exists; billing reconciliation is out of v1 scope. |
-| High-availability drain/failover | Medium | Scope decision | Test drain/failover for API, worker, and scheduler, or document non-HA behavior and single-replica operation. |
+| High-availability drain/failover | Medium | Required verification | Process-kill evidence for API drain, worker lease recovery, and scheduler leader failover on a multi-replica deployment; one completion wins. |
 | Throughput target | Medium | Scope decision | Meet the target or publish a measured, re-baselined target with capacity guidance. |
 | Container-isolated connectors | Medium | Defer | In-process connectors are the v1 model; sandbox isolation is post-1.0. |
 
@@ -125,9 +128,10 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Decide and document single-workspace vs multi-workspace. v1 is single-workspace per deployment.
 - [x] Decide and document the HA model. v1 claims HA; acceptance criteria are in
       [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
-- [ ] Implement and test API drain/failover with multiple replicas.
-- [ ] Implement and test scheduler leader failover without duplicate enqueue.
-- [ ] Implement and test worker lease recovery and exactly-one completion under process kill.
+- [x] Implement API readiness/drain, worker attempt fencing, and scheduler advisory-lock failover.
+- [ ] Verify API drain/failover with multiple replicas and in-flight requests.
+- [ ] Verify scheduler leader failover under process kill without duplicate enqueue.
+- [ ] Verify worker lease recovery and exactly-one completion under process kill.
 - [ ] Verify rolling restart and pod termination behavior with the Helm chart.
 - [ ] Publish the measured throughput target and capacity guidance; remove stale performance claims.
 - [ ] Render the Helm chart with stable values and parse every manifest.
@@ -136,6 +140,27 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [ ] Verify the oauth2-proxy example end to end (see section 3).
 - [ ] Verify compose deployment with the release image.
 - [ ] Verify the published multi-architecture image, not only the local build.
+
+#### HA verification evidence (2026-12-03)
+
+Implementation is in `src/db/queue.ts`, `src/runtime/worker.ts`, `src/api/server.ts`,
+`src/api/main.ts`, `src/scheduler/scheduler.ts`, and the Helm/Compose manifests. This evidence is
+in-process/integration evidence; multi-replica process-kill and cluster evidence remain open.
+
+| Check | Command or test | Result |
+|---|---|---|
+| Worker lease fencing | `tests/integration/retry.test.ts` — "fences a worker whose lease was requeued or reclaimed" | Pass: after requeue and reclaim, the stale heartbeat, retry, and completion writes are rejected; the new attempt completes. |
+| API readiness/drain | `tests/integration/api.test.ts` — "reports readiness and fails it while draining" | Pass: `/api/ready` returns 200 `ready`, then 503 `draining`. |
+| Readiness audit exemption | `tests/integration/audit.test.ts` — "exempts health, readiness, and metrics from request auditing" | Pass: probes emit no audit rows. |
+| Scheduler leadership failover | `tests/integration/phase2.test.ts` — "fails scheduler leadership over when the lock holder exits" | Pass: the pass is skipped while another client holds the advisory lock and resumes after release. |
+| Affected suites | `bun test tests/integration/retry.test.ts tests/integration/api.test.ts tests/integration/audit.test.ts tests/integration/phase2.test.ts` | 33 pass, 0 fail. |
+| Static checks | `bun run typecheck`; `node scripts/verify.mjs`; `git diff --check` | Pass. |
+| Chart and Compose rendering | `helm template`; `docker compose config` | Not run: `helm` and `docker` are unavailable in this environment. |
+| Multi-replica rolling restart and pod kill | Requires a cluster | Open. |
+| `SIGTERM` in-flight drain path | Requires a spawned API process under load | Open; readiness route behavior is covered. |
+
+Helm defaults: readiness `/api/ready` with `failureThreshold: 1`, API drain 10s, and
+`terminationGracePeriodSeconds` of 60s API, 300s worker, and 60s scheduler.
 
 ### Security and access control
 
@@ -157,7 +182,7 @@ tests and staging verification remain.
 - [x] Audit every API action: authentication success/failure, authorization denial, reads, mutations,
       connector checks/discovery, sync controls, job/log access, secret access, downloads, exports,
       backups, and event-stream opens/closes.
-- [x] Document only operational exemptions (health probes and metrics scrapes) and why they are exempt.
+- [x] Document only operational exemptions (health/readiness probes and metrics scrapes) and why they are exempt.
 - [x] Capture actor, role, auth mode, action, method, path, object type/id, outcome/status, request id,
       and timestamp. Add source IP only after the retention/privacy decision.
 - [x] Fail mutating actions closed if their audit record cannot be written. Define buffering/retry
