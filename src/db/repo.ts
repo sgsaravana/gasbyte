@@ -592,29 +592,70 @@ export async function listLogs(
   ).rows;
 }
 
-export async function audit(
-  db: Db,
-  input: {
-    workspaceId?: string;
-    actor?: string;
-    action: string;
-    objectType?: string;
-    objectId?: string;
-    detail?: JsonObject;
-  },
-): Promise<void> {
-  await db.query(
-    `insert into audit_log (workspace_id, actor, action, object_type, object_id, detail)
-     values ($1, $2, $3, $4, $5, $6)`,
+export interface AuditInput {
+  workspaceId?: string | null;
+  actor?: string;
+  role?: string | null;
+  authMode?: string | null;
+  action: string;
+  objectType?: string | null;
+  objectId?: string | null;
+  detail?: JsonObject | null;
+  method?: string | null;
+  path?: string | null;
+  status?: number | null;
+  requestId?: string | null;
+  durationMs?: number | null;
+}
+
+export async function audit(db: Db, input: AuditInput): Promise<number> {
+  const result = await db.query<{ id: number }>(
+    `insert into audit_log
+       (workspace_id, actor, role, auth_mode, action, object_type, object_id, detail,
+        method, path, status, request_id, duration_ms)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     returning id`,
     [
       input.workspaceId ?? null,
       input.actor ?? "api",
+      input.role ?? null,
+      input.authMode ?? null,
       input.action,
       input.objectType ?? null,
       input.objectId ?? null,
       input.detail ?? null,
+      input.method ?? null,
+      input.path ?? null,
+      input.status ?? null,
+      input.requestId ?? null,
+      input.durationMs ?? null,
     ],
   );
+  return result.rows[0]!.id;
+}
+
+export interface AuditActionUpdate {
+  action?: string;
+  objectType?: string | null;
+  objectId?: string | null;
+  detail?: JsonObject | null;
+}
+
+/** Enrich the request-level audit row with the handler's semantic action. */
+export async function updateAuditAction(db: Db, id: number, input: AuditActionUpdate): Promise<void> {
+  await db.query(
+    `update audit_log
+     set action = coalesce($2, action),
+         object_type = coalesce($3, object_type),
+         object_id = coalesce($4, object_id),
+         detail = coalesce($5, detail)
+     where id = $1`,
+    [id, input.action ?? null, input.objectType ?? null, input.objectId ?? null, input.detail ?? null],
+  );
+}
+
+export async function finishAudit(db: Db, id: number, status: number, durationMs: number): Promise<void> {
+  await db.query("update audit_log set status = $2, duration_ms = $3 where id = $1", [id, status, durationMs]);
 }
 
 export async function seedConnectorDefs(
@@ -926,20 +967,82 @@ export interface AuditRow {
   id: number;
   workspace_id: string | null;
   actor: string;
+  role: string | null;
+  auth_mode: string | null;
   action: string;
   object_type: string | null;
   object_id: string | null;
   detail: unknown;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  request_id: string | null;
+  duration_ms: number | null;
   ts: Date;
 }
 
-export async function listAudit(db: Db, workspaceId: string, limit = 100): Promise<AuditRow[]> {
-  return (
-    await db.query<AuditRow>(
-      "select * from audit_log where workspace_id = $1 order by id desc limit $2",
-      [workspaceId, Math.min(limit, 500)],
-    )
-  ).rows;
+export interface AuditFilters {
+  limit?: number;
+  offset?: number;
+  actor?: string;
+  action?: string;
+  objectType?: string;
+  objectId?: string;
+  status?: number;
+  from?: Date;
+  to?: Date;
+}
+
+export interface AuditPage {
+  audit: AuditRow[];
+  hasMore: boolean;
+}
+
+export async function listAudit(
+  db: Db,
+  workspaceId: string,
+  filters: AuditFilters = {},
+): Promise<AuditPage> {
+  const values: unknown[] = [workspaceId];
+  let sql = "select * from audit_log where workspace_id = $1";
+  if (filters.actor) {
+    values.push(`%${filters.actor}%`);
+    sql += ` and actor ilike $${values.length}`;
+  }
+  if (filters.action) {
+    values.push(`%${filters.action}%`);
+    sql += ` and action ilike $${values.length}`;
+  }
+  if (filters.objectType) {
+    values.push(filters.objectType);
+    sql += ` and object_type = $${values.length}`;
+  }
+  if (filters.objectId) {
+    values.push(`%${filters.objectId}%`);
+    sql += ` and object_id ilike $${values.length}`;
+  }
+  if (filters.status !== undefined) {
+    values.push(filters.status);
+    sql += ` and status = $${values.length}`;
+  }
+  if (filters.from) {
+    values.push(filters.from);
+    sql += ` and ts >= $${values.length}`;
+  }
+  if (filters.to) {
+    values.push(filters.to);
+    sql += ` and ts <= $${values.length}`;
+  }
+  const limit = Math.min(Math.max(filters.limit ?? 100, 1), 200);
+  values.push(limit + 1);
+  sql += ` order by id desc limit $${values.length}`;
+  const offset = Math.max(filters.offset ?? 0, 0);
+  if (offset > 0) {
+    values.push(offset);
+    sql += ` offset $${values.length}`;
+  }
+  const rows = (await db.query<AuditRow>(sql, values)).rows;
+  return { audit: rows.slice(0, limit), hasMore: rows.length > limit };
 }
 
 export async function deleteLogsBefore(db: Db, days: number): Promise<number> {

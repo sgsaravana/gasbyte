@@ -8,6 +8,36 @@ export interface AuthConfig {
   sign_out_url: string | null;
 }
 
+export interface Identity {
+  actor: string;
+  role: "viewer" | "editor" | "admin" | null;
+  mode: "token" | "proxy" | "none";
+}
+
+export interface AuditRow {
+  id: number;
+  workspace_id: string | null;
+  actor: string;
+  role: string | null;
+  auth_mode: string | null;
+  action: string;
+  object_type: string | null;
+  object_id: string | null;
+  detail: unknown;
+  method: string | null;
+  path: string | null;
+  status: number | null;
+  request_id: string | null;
+  duration_ms: number | null;
+  ts: string;
+}
+
+export interface AuditPage {
+  audit: AuditRow[];
+  has_more: boolean;
+  next_offset: number;
+}
+
 export class Unauthorized extends Error {
   constructor() {
     super("unauthorized");

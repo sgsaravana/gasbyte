@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  AuditPage,
+  AuditRow,
   AuthConfig,
   Catalog,
   CertifyResult,
@@ -12,6 +14,7 @@ import type {
   ConfigSchema,
   ConnectorSpec,
   DestinationRow,
+  Identity,
   Job,
   LogLine,
   SecretInfo,
@@ -43,11 +46,11 @@ import {
   TableHeader,
   TableRow,
 } from "./components/ui/table.tsx";
-import { Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search } from "lucide-react";
+import { Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 
-type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets";
+type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets" | "audit";
 
 interface StreamChoice {
   enabled: boolean;
@@ -96,6 +99,7 @@ export function App() {
   const [connectors, setConnectors] = useState<ConnectorSpec[]>([]);
   const [secrets, setSecrets] = useState<SecretInfo[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [identity, setIdentity] = useState<Identity | null>(null);
   const [activeJob, setActiveJob] = useState<string | null>(null);
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -115,21 +119,30 @@ export function App() {
   }, [activeJob]);
 
   const load = useCallback(async () => {
-    const [sourceResponse, destinationResponse, connectionResponse, connectorResponse, jobResponse, secretResponse] =
-      await Promise.all([
-        api<{ sources: SourceRow[] }>("/sources"),
-        api<{ destinations: DestinationRow[] }>("/destinations"),
-        api<{ connections: ConnectionSummary[] }>("/connections"),
-        api<{ connectors: ConnectorSpec[] }>("/connectors"),
-        api<{ jobs: Job[] }>("/jobs?limit=50"),
-        api<{ secrets: SecretInfo[] }>("/secrets"),
-      ]);
+    const [
+      sourceResponse,
+      destinationResponse,
+      connectionResponse,
+      connectorResponse,
+      jobResponse,
+      secretResponse,
+      identityResponse,
+    ] = await Promise.all([
+      api<{ sources: SourceRow[] }>("/sources"),
+      api<{ destinations: DestinationRow[] }>("/destinations"),
+      api<{ connections: ConnectionSummary[] }>("/connections"),
+      api<{ connectors: ConnectorSpec[] }>("/connectors"),
+      api<{ jobs: Job[] }>("/jobs?limit=50"),
+      api<{ secrets: SecretInfo[] }>("/secrets"),
+      api<Identity>("/auth/me"),
+    ]);
     setSources(sourceResponse.sources);
     setDestinations(destinationResponse.destinations);
     setConnections(connectionResponse.connections);
     setConnectors(connectorResponse.connectors);
     setJobs(jobResponse.jobs);
     setSecrets(secretResponse.secrets);
+    setIdentity(identityResponse);
   }, []);
 
   const start = useCallback(async () => {
@@ -257,6 +270,18 @@ export function App() {
     );
   }
 
+  const navItems: { name: Tab; label: string; icon: typeof Cable }[] = [
+    { name: "connections", label: "Connections", icon: Cable },
+    { name: "sources", label: "Sources", icon: DatabaseZap },
+    { name: "destinations", label: "Destinations", icon: Target },
+    { name: "connectors", label: "Connectors", icon: Blocks },
+    { name: "secrets", label: "Secrets", icon: KeyRound },
+    { name: "jobs", label: "Jobs", icon: ListChecks },
+  ];
+  if (identity?.role === "admin") {
+    navItems.push({ name: "audit", label: "Audit", icon: ScrollText });
+  }
+
   return (
     <div className="app">
       <header>
@@ -264,16 +289,7 @@ export function App() {
           Gasbyte <span className="muted text-xs font-normal">v{__APP_VERSION__}</span>
         </div>
         <nav>
-          {(
-            [
-              { name: "connections", label: "Connections", icon: Cable },
-              { name: "sources", label: "Sources", icon: DatabaseZap },
-              { name: "destinations", label: "Destinations", icon: Target },
-              { name: "connectors", label: "Connectors", icon: Blocks },
-              { name: "secrets", label: "Secrets", icon: KeyRound },
-              { name: "jobs", label: "Jobs", icon: ListChecks },
-            ] as const
-          ).map(({ name, label, icon: Icon }) => (
+          {navItems.map(({ name, label, icon: Icon }) => (
             <Button
               key={name}
               variant={tab === name ? "secondary" : "ghost"}
@@ -476,6 +492,8 @@ export function App() {
           </section>
         ) : null}
 
+        {tab === "audit" ? <AuditLog onError={setError} /> : null}
+
         {activeJob ? (
           <div className="fixed inset-0 z-50">
             <button
@@ -507,6 +525,190 @@ export function App() {
         ) : null}
       </main>
     </div>
+  );
+}
+
+function AuditLog({ onError }: { onError: (message: string) => void }) {
+  const [actor, setActor] = useState("");
+  const [action, setAction] = useState("");
+  const [objectId, setObjectId] = useState("");
+  const [status, setStatus] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [rows, setRows] = useState<AuditRow[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const fetchPage = async (offset: number, append: boolean) => {
+    setBusy(true);
+    try {
+      const params = new URLSearchParams({ limit: "50", offset: String(offset) });
+      if (actor.trim()) params.set("actor", actor.trim());
+      if (action.trim()) params.set("action", action.trim());
+      if (objectId.trim()) params.set("objectId", objectId.trim());
+      if (status.trim()) params.set("status", status.trim());
+      if (from) params.set("from", new Date(from).toISOString());
+      if (to) params.set("to", new Date(to).toISOString());
+      const response = await api<AuditPage>(`/audit?${params.toString()}`);
+      setRows((current) => (append ? [...current, ...response.audit] : response.audit));
+      setHasMore(response.has_more);
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void fetchPage(0, false);
+  }, []);
+
+  return (
+    <section>
+      <div className="section-head">
+        <div>
+          <h2>Audit log</h2>
+          <p className="muted text-sm">
+            Every API action, including reads, denials, and failures. Health and metrics probes are excluded.
+          </p>
+        </div>
+      </div>
+
+      <form
+        className="card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void fetchPage(0, false);
+        }}
+      >
+        <div className="grid-3">
+          <label>
+            Actor
+            <Input value={actor} onChange={(event) => setActor(event.target.value)} placeholder="email or token:name" />
+          </label>
+          <label>
+            Action
+            <Input value={action} onChange={(event) => setAction(event.target.value)} placeholder="source.create" />
+          </label>
+          <label>
+            Object ID
+            <Input value={objectId} onChange={(event) => setObjectId(event.target.value)} placeholder="resource id" />
+          </label>
+        </div>
+        <div className="grid-3">
+          <label>
+            Status
+            <Input
+              inputMode="numeric"
+              value={status}
+              onChange={(event) => setStatus(event.target.value.replace(/[^0-9]/g, ""))}
+              placeholder="e.g. 403"
+            />
+          </label>
+          <label>
+            From
+            <Input type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} />
+          </label>
+          <label>
+            To
+            <Input type="datetime-local" value={to} onChange={(event) => setTo(event.target.value)} />
+          </label>
+        </div>
+        <div className="row">
+          <Button type="submit" disabled={busy}>
+            Apply filters
+          </Button>
+          <Button variant="outline" type="button" disabled={busy} onClick={() => void fetchPage(0, false)}>
+            <RefreshCw className="h-4 w-4" />
+            Refresh
+          </Button>
+        </div>
+      </form>
+
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Time</TableHead>
+            <TableHead>Actor</TableHead>
+            <TableHead>Action</TableHead>
+            <TableHead>Request</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Object</TableHead>
+            <TableHead>Duration</TableHead>
+            <TableHead>Detail</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => (
+            <TableRow key={row.id}>
+              <TableCell className="whitespace-nowrap text-muted-foreground">
+                {new Date(row.ts).toLocaleString()}
+              </TableCell>
+              <TableCell>
+                <div className="font-medium">{row.actor}</div>
+                <div className="text-xs text-muted-foreground">
+                  {row.role ?? "no role"} · {row.auth_mode ?? "unknown mode"}
+                </div>
+              </TableCell>
+              <TableCell className="font-mono text-xs">{row.action}</TableCell>
+              <TableCell>
+                <div className="font-mono text-xs">{row.method ?? ""}</div>
+                <div className="text-xs text-muted-foreground">{row.path ?? ""}</div>
+              </TableCell>
+              <TableCell>
+                <UiBadge
+                  variant={
+                    row.status === null
+                      ? "muted"
+                      : row.status < 400
+                        ? "success"
+                        : row.status < 500
+                          ? "warning"
+                          : "destructive"
+                  }
+                >
+                  {row.status ?? "—"}
+                </UiBadge>
+              </TableCell>
+              <TableCell className="text-xs">
+                <div>{row.object_type ?? "—"}</div>
+                <div className="text-muted-foreground">{row.object_id ?? ""}</div>
+              </TableCell>
+              <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                {row.duration_ms === null ? "—" : `${row.duration_ms} ms`}
+              </TableCell>
+              <TableCell className="max-w-[320px] align-top">
+                {row.detail ? (
+                  <details>
+                    <summary className="cursor-pointer text-xs text-muted-foreground">view</summary>
+                    <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">
+                      {JSON.stringify(row.detail, null, 2)}
+                    </pre>
+                  </details>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
+              </TableCell>
+            </TableRow>
+          ))}
+          {rows.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                {busy ? "Loading audit events…" : "No audit events match these filters."}
+              </TableCell>
+            </TableRow>
+          ) : null}
+        </TableBody>
+      </Table>
+
+      {hasMore ? (
+        <div className="row mt-4">
+          <Button variant="outline" disabled={busy} onClick={() => void fetchPage(rows.length, true)}>
+            Load more
+          </Button>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

@@ -6,7 +6,6 @@ import fastifyStatic from "@fastify/static";
 import { z, ZodError } from "zod";
 import type { Db } from "../db/client.ts";
 import {
-  audit,
   createDestination,
   createSource,
   deleteConnection,
@@ -38,6 +37,7 @@ import {
   deleteState,
   setNextRunAt,
   putSecret,
+  finishAudit,
   type JobLogRow,
 } from "../db/repo.ts";
 import { enqueueJob, getJob, listJobs as listJobRows, requestCancel } from "../db/queue.ts";
@@ -81,6 +81,14 @@ import {
   tokenAuthConfig,
   type AuthConfig,
 } from "./auth.ts";
+import {
+  beginRequestAudit,
+  isAuditExempt,
+  isMutationMethod,
+  recordFallbackAudit,
+  recordRequestAction,
+  type RequestAuditUpdate,
+} from "./audit.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { validateConfiguredStream } from "../core/catalog.ts";
 import { openApiDocument } from "./openapi.ts";
@@ -256,10 +264,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   const authConfig = options.auth ?? tokenAuthConfig();
+  const recordAction = (request: FastifyRequest, input: RequestAuditUpdate) =>
+    recordRequestAction(options.db, request, authConfig.mode, input);
 
   app.decorateRequest("auth", null);
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.url.startsWith("/api/")) return;
+    const startedAt = performance.now();
     const path = request.url.split("?")[0];
     if (path === "/api/health" || path === "/api/auth/config") return;
 
@@ -271,14 +282,74 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       identityHeader: authConfig.mode === "proxy" ? request.headers[authConfig.header.toLowerCase()] : undefined,
     });
     if (!auth) {
+      try {
+        request.auditId = await recordFallbackAudit(
+          options.db,
+          request,
+          authConfig.mode,
+          options.workspaceId,
+          401,
+          Math.round(performance.now() - startedAt),
+        );
+      } catch (auditError) {
+        request.log.error({ err: auditError }, "audit write failed for rejected request");
+      }
       await reply.code(401).send({ error: error ?? "invalid or missing credentials" });
       return reply;
     }
     request.auth = auth;
     const required = requiredRole(request.method, request.url);
     if (!can(auth.role, required)) {
+      try {
+        request.auditId = await recordFallbackAudit(
+          options.db,
+          request,
+          authConfig.mode,
+          options.workspaceId,
+          403,
+          Math.round(performance.now() - startedAt),
+        );
+      } catch (auditError) {
+        request.log.error({ err: auditError }, "audit write failed for rejected request");
+      }
       await reply.code(403).send({ error: `requires ${required} role` });
       return reply;
+    }
+  });
+
+  app.addHook("preHandler", async (request, reply) => {
+    if (!request.url.startsWith("/api/")) return;
+    const path = request.routeOptions.url || request.url.split("?")[0] || "/api";
+    if (isAuditExempt(path)) return;
+    try {
+      request.auditId = await beginRequestAudit(options.db, request, authConfig.mode, options.workspaceId);
+    } catch (error) {
+      request.log.error({ err: error }, "audit write failed");
+      if (isMutationMethod(request.method)) {
+        await reply.code(503).send({ error: "audit log unavailable" });
+        return reply;
+      }
+    }
+  });
+
+  app.addHook("onResponse", async (request, reply) => {
+    if (!request.url.startsWith("/api/")) return;
+    const path = request.routeOptions.url || request.url.split("?")[0] || "/api";
+    if (isAuditExempt(path)) return;
+    const status = reply.statusCode;
+    const durationMs = Math.round(reply.elapsedTime);
+    if (request.auditId) {
+      try {
+        await finishAudit(options.db, request.auditId, status, durationMs);
+      } catch (error) {
+        request.log.error({ err: error }, "audit status update failed");
+      }
+      return;
+    }
+    try {
+      await recordFallbackAudit(options.db, request, authConfig.mode, options.workspaceId, status, durationMs);
+    } catch (error) {
+      request.log.error({ err: error }, "audit fallback write failed");
     }
   });
 
@@ -295,6 +366,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     token_accepted: authConfig.mode === "token" || (authConfig.mode === "proxy" && authConfig.allowToken),
     identity_header: authConfig.mode === "proxy" ? authConfig.header : null,
     sign_out_url: authConfig.signOutUrl,
+  }));
+
+  app.get("/api/auth/me", async (request) => ({
+    actor: request.auth?.actor ?? "anonymous",
+    role: request.auth?.role ?? null,
+    mode: authConfig.mode,
   }));
 
   app.get("/api/metrics", async (_request, reply) => {
@@ -392,7 +469,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       }
     }
     const result = await upsertCustomConnector(options.db, { manifest, force: body.force });
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: result.created ? "connector.create" : "connector.update",
       objectType: "connector",
@@ -414,7 +491,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     if (definition.builtin) throw new ConnectorError("config", "built-in connectors cannot be deleted");
     await deleteCustomConnector(options.db, name);
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "connector.delete",
       objectType: "connector",
@@ -462,7 +539,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       await setSourceCheck(options.db, options.workspaceId, row.id, check);
       row = (await getSource(options.db, options.workspaceId, row.id))!;
     }
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "source.create",
       objectType: "source",
@@ -489,7 +566,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     if (check) await setSourceCheck(options.db, options.workspaceId, id, check);
     const row = (await getSource(options.db, options.workspaceId, id))!;
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "source.update",
       objectType: "source",
@@ -532,7 +609,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       await setDestinationCheck(options.db, options.workspaceId, row.id, check);
       row = (await getDestination(options.db, options.workspaceId, row.id))!;
     }
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "destination.create",
       objectType: "destination",
@@ -559,7 +636,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     if (check) await setDestinationCheck(options.db, options.workspaceId, id, check);
     const row = (await getDestination(options.db, options.workspaceId, id))!;
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "destination.update",
       objectType: "destination",
@@ -652,7 +729,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       await setNextRunAt(options.db, updated.id, nextRunAt(updated.schedule));
     }
 
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "connection.update",
       objectType: "connection",
@@ -730,7 +807,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       hashedFields: merged.hashedFields,
       deleteMode: merged.deleteMode,
     });
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "connection.stream.update",
       objectType: "connection",
@@ -773,7 +850,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     });
     await deleteState(options.db, bundle.connection.id, row.namespace, row.stream);
     const { job } = await enqueueJob(options.db, options.workspaceId, bundle.connection.id, "manual");
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "connection.stream.refresh",
       objectType: "connection",
@@ -808,7 +885,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       columnName: normalized.columnName,
       config: normalized.config,
     });
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "quality.create",
       objectType: "quality_check",
@@ -857,7 +934,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         : {}),
     });
     if (!check) throw new ConnectorError("config", "quality check not found");
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "quality.update",
       objectType: "quality_check",
@@ -905,7 +982,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         streams: bundle.streams.map((row) => ({ namespace: row.namespace, stream: row.stream })),
       },
     );
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "quality.run",
       objectType: "connection",
@@ -941,7 +1018,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
     const model = await createTransformModel(options.db, options.workspaceId, bundle.connection.id, body);
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "transform.create",
       objectType: "transform",
@@ -980,7 +1057,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
     });
     if (!model) throw new ConnectorError("config", "transform not found");
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "transform.update",
       objectType: "transform",
@@ -1010,7 +1087,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         destinationConfig: resolved.destinationConfig,
       },
     );
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "transform.run",
       objectType: "connection",
@@ -1129,7 +1206,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       })
       .parse(request.body);
     await putSecret(options.db, options.workspaceId, body.name, options.secretBox.encrypt(body.value), body.kind);
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "secret.put",
       objectType: "secret",
@@ -1162,7 +1239,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       role: body.role,
       tokenHash: hashToken(token),
     });
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "token.create",
       objectType: "token",
@@ -1202,7 +1279,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       .parse(request.body);
     if (!/^https?:\/\//.test(body.url)) throw new ConnectorError("config", "alert url must be http(s)");
     const row = await createAlertChannel(options.db, options.workspaceId, body);
-    await audit(options.db, {
+    await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "alert.create",
       objectType: "alert",
@@ -1218,8 +1295,25 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   app.get("/api/audit", async (request) => {
-    const query = z.object({ limit: z.coerce.number().int().min(1).max(500).optional() }).parse(request.query);
-    return { audit: await listAudit(options.db, options.workspaceId, query.limit) };
+    const query = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(200).default(100),
+        offset: z.coerce.number().int().min(0).default(0),
+        actor: z.string().min(1).max(200).optional(),
+        action: z.string().min(1).max(200).optional(),
+        objectType: z.string().min(1).max(100).optional(),
+        objectId: z.string().min(1).max(200).optional(),
+        status: z.coerce.number().int().min(100).max(599).optional(),
+        from: z.coerce.date().optional(),
+        to: z.coerce.date().optional(),
+      })
+      .parse(request.query);
+    const page = await listAudit(options.db, options.workspaceId, query);
+    return {
+      audit: page.audit,
+      has_more: page.hasMore,
+      next_offset: query.offset + page.audit.length,
+    };
   });
 
   app.get("/api/usage", async (request) => {

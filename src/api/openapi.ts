@@ -45,6 +45,9 @@ export const openApiDocument = {
         responses: { "200": { description: "auth mode and proxy header name" } },
       },
     },
+    "/auth/me": {
+      get: { summary: "Current actor, role, and auth mode", responses: { "200": { description: "identity" } } },
+    },
     "/metrics": { get: { summary: "Prometheus metrics", responses: { "200": { description: "text exposition format" } } } },
     "/connectors": {
       get: { summary: "List connector definitions", responses: { "200": { description: "connector specs" } } },
@@ -166,7 +169,12 @@ export const openApiDocument = {
       post: { summary: "Create an alert webhook", responses: { "201": { description: "created" } } },
     },
     "/alerts/{id}": { delete: { summary: "Delete an alert webhook", responses: { "204": { description: "deleted" } } } },
-    "/audit": { get: { summary: "Recent audit events (admin)", responses: { "200": { description: "events" } } } },
+    "/audit": {
+      get: {
+        summary: "Filtered, paginated audit events (admin)",
+        responses: { "200": { description: "events and pagination metadata" } },
+      },
+    },
     "/connections/{id}/streams/{namespace}/{stream}": {
       patch: { summary: "Update stream mode, cursor, keys, PII hashing or delete policy", responses: { "200": { description: "updated" } } },
     },

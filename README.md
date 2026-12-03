@@ -38,7 +38,8 @@ reporting.
 - Encrypted secrets with reference resolution and log redaction.
 - Backup and restore of configuration, secrets, checkpoints, quality checks, and transform models.
 - Role-based access for read-only, operator, and administrative roles.
-- Audit history for mutating operations.
+- Request audit trail for every API action, including reads, authentication failures, denials, and
+  failures, with an admin-only filtered view in the web UI.
 
 ### Data quality and transformations
 
@@ -69,7 +70,7 @@ reporting.
 - REST API with configurable authentication (bearer token, trusted ingress identity, or disabled) and
   role checks.
 - Web UI for connections, schema-driven connector forms, secret management, stream editing,
-  schedules, schema review, jobs, logs, quality, transforms, and usage.
+  schedules, schema review, jobs, logs, quality, transforms, usage, and the admin audit log.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.
@@ -272,7 +273,8 @@ manifests that inject `X-Auth-Request-Email`, is in
 ### API surface
 
 - Health, connector catalog, API description, metrics.
-- Sources, destinations, connections, streams, jobs, secrets, tokens, alerts, audit.
+- Sources, destinations, connections, streams, jobs, secrets, tokens, alerts, and the filtered
+  audit log.
 - Schema approval and per-stream refresh.
 - Quality checks and results.
 - SQL transform models and runs.
@@ -310,6 +312,8 @@ validation environment, with roughly 106–113 MB peak process memory.
 - A transform or quality failure is recorded and alerted, but the data-load job remains successful.
 - Quality failure samples may contain source data; access is workspace-scoped, and field redaction is
   future work.
+- Audit logs have no built-in retention or export policy yet; manage archival and pruning at the
+  database level.
 - The remaining platform scope is described in [`PLAN.md`](PLAN.md).
 
 ---
