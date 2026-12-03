@@ -157,6 +157,34 @@ describe("Phase 6 add-ons", () => {
     expect(responseCount(resultsResponse)).toBeGreaterThanOrEqual(5);
   }, 120_000);
 
+  it("scopes quality results to the caller's workspace and requires authentication", async () => {
+    const check = (
+      await env.db.query<{ id: string }>("select id from quality_checks order by created_at, id limit 1")
+    ).rows[0];
+    expect(check).toBeDefined();
+
+    const foreignWorkspace = "99999999-9999-4999-8999-999999999999";
+    await env.db.query(
+      "insert into workspaces (id, name) values ($1, 'foreign-quality') on conflict (id) do nothing",
+      [foreignWorkspace],
+    );
+    await env.db.query(
+      `insert into quality_results (workspace_id, check_id, status, observed, sample)
+       values ($1, $2, 'failed', 1, $3::jsonb)`,
+      [foreignWorkspace, check!.id, JSON.stringify({ leaker: "cross-workspace-sample" })],
+    );
+    try {
+      const response = await app.inject({ method: "GET", url: "/api/quality/results", headers: auth });
+      expect(response.statusCode).toBe(200);
+      expect(response.body).not.toContain("cross-workspace-sample");
+
+      const unauthenticated = await app.inject({ method: "GET", url: "/api/quality/results" });
+      expect(unauthenticated.statusCode).toBe(401);
+    } finally {
+      await env.db.query("delete from workspaces where id = $1", [foreignWorkspace]);
+    }
+  });
+
   it("exposes a derivable lineage graph and usage totals", async () => {
     const lineage = await app.inject({ method: "GET", url: "/api/lineage", headers: auth });
     expect(lineage.statusCode).toBe(200);

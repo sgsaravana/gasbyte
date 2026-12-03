@@ -3,8 +3,8 @@
 **Current version:** `1.0.0-beta.13`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `chore/release-gate-evidence` at `64480fb`
-(`1.0.0-beta.13`, the process-level HA harness, and the release-gate evidence slice) against
+**Last cross-checked:** 2026-12-03 on `chore/observability-ci-gates` at `ec9f598`
+(`1.0.0-beta.13` plus the release-gate, CI, and observability slice) against
 [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the
 released HA drain/failover changes.
 
@@ -26,7 +26,8 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
 **Current focus:** Beta 13 is released. Process-level HA kill/failover, the route-level audit and RBAC
-matrices, rollback documentation, capacity guidance, and audit data handling are in place. Next:
+matrices, rollback documentation, capacity guidance, retention/DR documentation, and chart auth
+guards are in place. CI now renders and parses the chart and runs the process-level HA harness. Next:
 cluster rolling restart, pod-kill, and Service-routing verification, then deployment smoke tests and
 the oauth2-proxy staging gate. Wave 1 migration reruns at schema freeze.
 
@@ -148,7 +149,9 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
       batch 10,000 on a 4 vCPU / 3.8 GiB host, against the re-baselined ~26k commitment, with
       batch/memory guidance. PLAN, IMPLEMENTATION, and the benchmark text now use the re-baselined
       target instead of the stale 100k rows/s claim.
-- [ ] Render the Helm chart with stable values and parse every manifest.
+- [x] Render the Helm chart with stable values and parse every manifest. CI runs `helm lint` and
+      renders token and proxy values, then `scripts/verify-manifests.ts` parses both renders, Compose,
+      and the example NetworkPolicy. Verified locally with Helm 3.16.4 (13 manifest documents).
 - [ ] Apply the chart and ingress example to a real cluster.
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
 - [ ] Verify the oauth2-proxy example end to end (see section 3).
@@ -209,7 +212,10 @@ Cluster verification is blocked in this environment: `kubectl`, `kind`, `k3s`, `
 - [x] Verify secret encryption, `secret://` resolution, and log redaction. Secret values are encrypted
       before storage, `GET /api/secrets` returns only name and kind, and the API and audit tests assert
       values never appear in responses or audit rows.
-- [ ] Confirm quality failure samples are access-controlled and their data-retention behavior is documented.
+- [x] Confirm quality failure samples are access-controlled and their data-retention behavior is documented.
+      `tests/integration/phase6.test.ts` asserts results require authentication and exclude rows
+      from another workspace; README records that up to five samples per failed check are retained
+      without automatic pruning and are excluded from configuration backups.
 
 Security review evidence (2026-12-03): no route-level authorization bypass was found; the central
 `requiredRole` policy and the new route matrix cover every non-exempt route. Remaining risks are
@@ -253,10 +259,17 @@ tests and staging verification remain.
 ### Observability and operations
 
 - [ ] Verify structured logs, job history, metrics, alerts, and audit in a staged deployment.
-- [ ] Document retention for logs, jobs, attempts, state blobs, and quality samples.
-- [ ] Document backup/restore cadence and disaster-recovery expectations.
-- [ ] Confirm `GASBYTE_AUTH_TRUSTED_PROXIES=*` and `GASBYTE_AUTH_MODE=none` are never used in the
-      production deployment.
+- [x] Document retention for logs, jobs, attempts, state blobs, and quality samples. README
+      “Retention and disaster recovery” records hourly job-log pruning to
+      `GASBYTE_LOG_RETENTION_DAYS` (14 by default), no pruning for jobs, attempts, or quality
+      results, latest-only checkpoints, and orphaned blob files.
+- [x] Document backup/restore cadence and disaster-recovery expectations. README records metadata
+      database snapshots/PITR before upgrades, backing up `GASBYTE_BLOB_DIR` with offloaded state,
+      what `gb admin export` excludes, and the restore/rollback limits in [`ROLLBACK.md`](ROLLBACK.md).
+- [x] Confirm `GASBYTE_AUTH_TRUSTED_PROXIES=*` and `GASBYTE_AUTH_MODE=none` are never used in the
+      production deployment. The chart now fails to render either setting unless
+      `auth.allowUnsafe=true` is explicitly set; CI asserts both failures and a successful
+      acknowledged render. README and values mark the flag as test-network-only.
 
 ## 3. Authentication release gate (PR #20)
 
@@ -272,7 +285,8 @@ The configurable-auth branch must be merged and validated before the stable rele
 - [ ] Verify sign-out clears the oauth2-proxy session and uses the configured sign-out URL.
 - [ ] Verify the token mode still works for CLI and API clients.
 - [ ] Verify `proxy` mode with `GASBYTE_AUTH_ALLOW_TOKEN=true` for CLI access via port-forward, if supported.
-- [ ] Verify Helm renders with `auth.mode=proxy` and no `apiToken`.
+- [x] Verify Helm renders with `auth.mode=proxy` and no `apiToken`. The CI proxy render omits
+      `apiToken`; the chart only requires it when `auth.mode=token`.
 - [ ] Confirm the browser UI has no token prompt in proxy mode and still prompts in token mode.
 
 ## 4. Deferral register

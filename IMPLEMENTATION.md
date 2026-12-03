@@ -5,7 +5,7 @@ What exists, how it is verified, and where it diverges from the product plan.
 **Status:** `1.0.0-beta.13`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
-reporting. **209 automated tests across 25 files (191 pass locally; 18 live-service tests need
+reporting. **210 automated tests across 25 files (192 pass locally; 18 live-service tests need
 credentials) plus a three-process end-to-end smoke pass.**
 
 ---
@@ -97,10 +97,12 @@ The project's package scripts run:
 - static type checking;
 - the full test suite;
 - the real-database, multi-process end-to-end smoke path;
+- the process-level HA kill/failover harness;
+- Helm chart rendering and manifest parsing;
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 191 pass locally plus 18 live-service tests in CI, end-to-end smoke pass, UI build passes.**
+Last run: **type check clean, 192 pass locally plus 18 live-service tests in CI, end-to-end smoke pass, UI build passes.**
 
 ### Test coverage
 

@@ -47,6 +47,9 @@ auth:
   editorEmails: ""
   # Role for authenticated users not listed above: viewer, editor, or admin.
   defaultRole: viewer
+  # Required for auth.mode=none and for trustedProxies containing "*". Leave false in
+  # production; set true only on an isolated trusted test network.
+  allowUnsafe: false
   # Optional external sign-out URL opened by the web UI.
   signOutUrl: ""
 
