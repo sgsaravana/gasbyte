@@ -43,6 +43,9 @@
       },
     },
   },
+  "overrides": {
+    "@babel/generator": "^8.1.5",
+  },
   "packages": {
     "@embedded-postgres/darwin-arm64": ["@embedded-postgres/darwin-arm64@19.0.0-beta.20", "", { "os": "darwin", "cpu": "arm64", "hasInstallScript": true }, "sha512-nR2WBpdvlXYPSLTMD/SHB/5knINzyFo/Cz/277JuWnuG/bSN4isI+3jVnFl/bFuS7EXCU8zp/RnAI9k0XG0xJA=="],
 
