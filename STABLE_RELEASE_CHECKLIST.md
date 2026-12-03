@@ -1,12 +1,11 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.13`
+**Current version:** `1.0.0-beta.14`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `chore/observability-ci-gates` at `ec9f598`
-(`1.0.0-beta.13` plus the release-gate, CI, and observability slice) against
-[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the
-released HA drain/failover changes.
+**Last cross-checked:** 2026-12-03 on `chore/beta-14-checklist` based on `main` at `4384733`
+(`v1.0.0-beta.14`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the released HA drain/failover changes.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -125,6 +124,8 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
 - [ ] Test migration from the latest beta.12 schema to the release schema. The beta 12 baseline
       harness is in place; rerun it against the frozen release migrations.
+      Beta.14 rerun: `bun test tests/integration/migration.test.ts` → 2 pass, 0 fail. Stays open
+      until migrations freeze for `1.0.0`.
 - [x] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
 - [x] Document and test rollback behavior for the release image and database migration.
       [`ROLLBACK.md`](ROLLBACK.md) documents the forward-only, additive migration policy, the image
@@ -283,8 +284,13 @@ The configurable-auth branch must be merged and validated before the stable rele
 - [ ] Verify admin, editor, and viewer permissions against the real ingress.
 - [ ] Verify session expiry returns the UI to the ingress login flow.
 - [ ] Verify sign-out clears the oauth2-proxy session and uses the configured sign-out URL.
-- [ ] Verify the token mode still works for CLI and API clients.
-- [ ] Verify `proxy` mode with `GASBYTE_AUTH_ALLOW_TOKEN=true` for CLI access via port-forward, if supported.
+- [x] Verify the token mode still works for CLI and API clients. API coverage passes in the suite
+      and e2e; a live CLI run returned `{"sources":[]}` with a valid token and exited 1 with
+      “invalid or missing API token” for a wrong one.
+- [x] Verify `proxy` mode with `GASBYTE_AUTH_ALLOW_TOKEN=true` for CLI access via port-forward, if supported.
+      Against a live loopback listener the CLI bearer token succeeds with `allowToken=true` and is
+      rejected with `allowToken=false` (“missing X-Auth-Request-Email from authentication proxy”).
+      Port-forward transport itself was not exercised.
 - [x] Verify Helm renders with `auth.mode=proxy` and no `apiToken`. The CI proxy render omits
       `apiToken`; the chart only requires it when `auth.mode=token`.
 - [ ] Confirm the browser UI has no token prompt in proxy mode and still prompts in token mode.
@@ -339,7 +345,8 @@ release commit, then again on the tagged commit/image.
 - [ ] Tag `v1.0.0` and run the release workflow.
 - [ ] Smoke-test the published `1.0.0` image and chart, including the GitHub Container Registry pull path.
 - [ ] Publish release notes with the support matrix, known limits, and accepted deferrals.
-- [ ] Confirm ignored local research documents remain outside version control.
+- [x] Confirm ignored local research documents remain outside version control. `.gitignore` excludes
+      `/docs/`; `git ls-files docs` returns no tracked files.
 
 ## 6. Exit criteria
 
