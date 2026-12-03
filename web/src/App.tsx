@@ -871,6 +871,13 @@ function Secrets(props: {
   const [value, setValue] = useState("");
   const [kind, setKind] = useState<SecretKind>("string");
   const [busy, setBusy] = useState(false);
+  const [formRequested, setFormRequested] = useState(false);
+  const [emptyDismissed, setEmptyDismissed] = useState(false);
+  const formOpen = formRequested || (props.secrets.length === 0 && !emptyDismissed);
+
+  useEffect(() => {
+    if (props.secrets.length > 0) setEmptyDismissed(false);
+  }, [props.secrets.length]);
 
   const create = async () => {
     setBusy(true);
@@ -893,6 +900,7 @@ function Secrets(props: {
       setName("");
       setValue("");
       setKind("string");
+      setFormRequested(false);
       await props.onChanged();
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
@@ -904,98 +912,143 @@ function Secrets(props: {
   const remove = async (secret: string) => {
     try {
       await api(`/secrets/${encodeURIComponent(secret)}`, { method: "DELETE" });
+      setEmptyDismissed(false);
       await props.onChanged();
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
     }
   };
 
+  const openForm = () => {
+    setFormRequested(true);
+    setEmptyDismissed(false);
+  };
+
+  const closeForm = () => {
+    setFormRequested(false);
+    setEmptyDismissed(true);
+  };
+
   return (
     <section>
-      <div className="section-head">
-        <div>
-          <h2>Secrets</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Encrypted at rest. Values are never displayed after creation.
-          </p>
-        </div>
-      </div>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Type</TableHead>
-            <TableHead>Reference</TableHead>
-            <TableHead />
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {props.secrets.map((secret) => (
-            <TableRow key={secret.name}>
-              <TableCell>{secret.name}</TableCell>
-              <TableCell><UiBadge variant="secondary">{secret.kind}</UiBadge></TableCell>
-              <TableCell className="mono small">{`secret://${secret.name}`}</TableCell>
-              <TableCell>
-                <Button variant="ghost" onClick={() => void remove(secret.name)}>
-                  Delete
-                </Button>
-              </TableCell>
-            </TableRow>
-          ))}
-          {props.secrets.length === 0 ? (
-            <TableRow>
-              <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
-                No secrets yet.
-              </TableCell>
-            </TableRow>
-          ) : null}
-        </TableBody>
-      </Table>
+      {!formOpen ? (
+        <>
+          <div className="section-head">
+            <div>
+              <h2>Secrets</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Encrypted at rest. Values are never displayed after creation.
+              </p>
+            </div>
+            <Button onClick={openForm}>
+              <Plus className="h-4 w-4" />
+              Add secret
+            </Button>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Reference</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {props.secrets.map((secret) => (
+                <TableRow key={secret.name}>
+                  <TableCell className="font-medium">{secret.name}</TableCell>
+                  <TableCell>
+                    <UiBadge variant="secondary">{secret.kind}</UiBadge>
+                  </TableCell>
+                  <TableCell className="font-mono text-xs">{`secret://${secret.name}`}</TableCell>
+                  <TableCell>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-destructive hover:text-destructive"
+                      aria-label={`Delete ${secret.name}`}
+                      onClick={() => void remove(secret.name)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {props.secrets.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                    No secrets yet.
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </TableBody>
+          </Table>
+        </>
+      ) : null}
 
-      <div className="card">
-        <h3>Add secret</h3>
-        <div className="grid-2">
-          <label>
-            Name
-            <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="gcp-bigquery" />
-          </label>
-          <label>
-            Type
-            <SelectField
-              value={kind}
-              onValueChange={(value) => setKind(value as SecretKind)}
-              options={[
-                { value: "string", label: "String" },
-                { value: "number", label: "Number" },
-                { value: "json", label: "JSON" },
-              ]}
-            />
-          </label>
-        </div>
-        <label>
-          Value
-          <Textarea
-            rows={5}
-            value={value}
-            onChange={(event) => setValue(event.target.value)}
-            placeholder={
-              kind === "json"
-                ? "Paste a JSON object or array"
-                : kind === "number"
-                  ? "Paste a numeric value"
-                  : "Paste a password, token, URL, or other secret"
-            }
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <p className="muted small">
-          Select a secret from any configuration field that supports it, or enter <code>secret://name</code> directly.
-        </p>
-        <Button variant="default" disabled={busy || !name || !value} onClick={() => void create()}>
-          Save secret
-        </Button>
-      </div>
+      {formOpen ? (
+        <>
+          <div className="section-head">
+            <div>
+              <h2>Add secret</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Store a reusable encrypted value for connector configuration.
+              </p>
+            </div>
+            <Button type="button" variant="ghost" onClick={closeForm}>
+              Back to secrets
+            </Button>
+          </div>
+          <div className="card">
+            <div className="grid-2">
+              <label>
+                Name
+                <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="gcp-bigquery" />
+              </label>
+              <label>
+                Type
+                <SelectField
+                  value={kind}
+                  onValueChange={(value) => setKind(value as SecretKind)}
+                  options={[
+                    { value: "string", label: "String" },
+                    { value: "number", label: "Number" },
+                    { value: "json", label: "JSON" },
+                  ]}
+                />
+              </label>
+            </div>
+            <label>
+              Value
+              <Textarea
+                rows={5}
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                placeholder={
+                  kind === "json"
+                    ? "Paste a JSON object or array"
+                    : kind === "number"
+                      ? "Paste a numeric value"
+                      : "Paste a password, token, URL, or other secret"
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p className="text-sm text-muted-foreground">
+              Select a secret from any configuration field that supports it, or enter{" "}
+              <code>secret://name</code> directly.
+            </p>
+            <div className="row">
+              <Button disabled={busy || !name || !value} onClick={() => void create()}>
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                Save secret
+              </Button>
+            </div>
+          </div>
+        </>
+      ) : null}
     </section>
   );
 }
