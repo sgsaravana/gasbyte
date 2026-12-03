@@ -21,7 +21,7 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | Audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; HA/multi-workspace decisions; throughput baseline; browser UI tests. | Staging evidence recorded for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Wave 1 commit-ordering across append, overwrite, and overwrite_deduped.
+**Current focus:** Wave 1 CDC resume, migration, backup/restore, and rollback verification.
 
 - [x] Pull `main` at `1.0.0-beta.12`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -107,9 +107,7 @@ presenting unfinished behavior as complete is.
 - [x] Complete the log-retention/slot/privilege preflight for CDC and test each failure path.
 - [x] Add the supported type-mapping matrix and run it in CI.
 - [x] Re-run crash/retry tests proving no silent data loss and bounded duplication.
-- [ ] Verify destination-commit-before-checkpoint ordering on all supported write modes. Incremental
-      `append_deduped` failure ordering is covered; append, overwrite, and overwrite_deduped evidence
-      remains.
+- [x] Verify destination-commit-before-checkpoint ordering on all supported write modes.
 - [ ] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
 - [ ] Test migration from the latest beta.12 schema to the release schema.
 - [ ] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
