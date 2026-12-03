@@ -2,7 +2,7 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.0.0-beta.12`. The current release adds data quality checks, dependency-ordered SQL
+**Status:** `1.0.0-beta.13`. The current release adds data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
 reporting to the CDC and scale work. **198 automated tests across 22 files plus a three-process end-to-end smoke pass.**
 
