@@ -150,6 +150,8 @@ must be audited and viewable. Request-level coverage and the Audit UI are implem
       and timestamp. Add source IP only after the retention/privacy decision.
 - [x] Fail mutating actions closed if their audit record cannot be written. Define buffering/retry
       behavior so read auditing is not silently dropped.
+- [x] Finalize audit status and duration before the response is sent so clients and tests never read
+      an in-flight row.
 - [x] Redact secrets, tokens, passwords, and request/response bodies from audit detail; test every auth
       and secret route.
 - [x] Replace the fixed recent-list `GET /api/audit` with an admin-only, filtered, paginated query by

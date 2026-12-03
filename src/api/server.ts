@@ -332,10 +332,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
   });
 
-  app.addHook("onResponse", async (request, reply) => {
-    if (!request.url.startsWith("/api/")) return;
+  app.addHook("onSend", async (request, reply, payload) => {
+    if (!request.url.startsWith("/api/")) return payload;
     const path = request.routeOptions.url || request.url.split("?")[0] || "/api";
-    if (isAuditExempt(path)) return;
+    if (isAuditExempt(path)) return payload;
     const status = reply.statusCode;
     const durationMs = Math.round(reply.elapsedTime);
     if (request.auditId) {
@@ -344,13 +344,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       } catch (error) {
         request.log.error({ err: error }, "audit status update failed");
       }
-      return;
+      return payload;
     }
     try {
       await recordFallbackAudit(options.db, request, authConfig.mode, options.workspaceId, status, durationMs);
     } catch (error) {
       request.log.error({ err: error }, "audit fallback write failed");
     }
+    return payload;
   });
 
   app.setErrorHandler(async (error, _request, reply) => {
