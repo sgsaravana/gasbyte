@@ -11,6 +11,8 @@ import {
   deleteConnection,
   deleteDestination,
   deleteSecret,
+  getSecretKind,
+  updateSecretValue,
   deleteSource,
   getConnectionBundle,
   getDestination,
@@ -1227,6 +1229,42 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       objectId: body.name,
     });
     await reply.code(201).send({ name: body.name, kind: body.kind });
+  });
+  app.patch("/api/secrets/:name", async (request, reply) => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    const body = z.object({ value: z.string().min(1) }).parse(request.body);
+    const kind = await getSecretKind(options.db, options.workspaceId, name);
+    if (!kind) {
+      await reply.code(404).send({ error: "secret not found" });
+      return;
+    }
+    if (kind === "number" && !Number.isFinite(Number(body.value))) {
+      throw new ConnectorError("config", "number secrets require a numeric value");
+    }
+    if (kind === "json") {
+      try {
+        JSON.parse(body.value);
+      } catch {
+        throw new ConnectorError("config", "json secrets require valid JSON");
+      }
+    }
+    const updated = await updateSecretValue(
+      options.db,
+      options.workspaceId,
+      name,
+      options.secretBox.encrypt(body.value),
+    );
+    if (!updated) {
+      await reply.code(404).send({ error: "secret not found" });
+      return;
+    }
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "secret.update",
+      objectType: "secret",
+      objectId: name,
+    });
+    return { name, kind };
   });
   app.delete("/api/secrets/:name", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);

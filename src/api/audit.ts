@@ -72,6 +72,7 @@ const ROUTE_ACTIONS: Record<string, string> = {
   "DELETE /api/destinations/:id": "destination.delete",
   "DELETE /api/quality/:id": "quality.delete",
   "DELETE /api/secrets/:name": "secret.delete",
+  "PATCH /api/secrets/:name": "secret.update",
   "DELETE /api/sources/:id": "source.delete",
   "DELETE /api/tokens/:id": "token.delete",
   "DELETE /api/transforms/:id": "transform.delete",

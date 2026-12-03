@@ -158,7 +158,13 @@ export const openApiDocument = {
       get: { summary: "List secret names", responses: { "200": { description: "names" } } },
       post: { summary: "Create or replace a secret", responses: { "201": { description: "created" } } },
     },
-    "/secrets/{name}": { delete: { summary: "Delete a secret", responses: { "204": { description: "deleted" } } } },
+    "/secrets/{name}": {
+      delete: { summary: "Delete a secret", responses: { "204": { description: "deleted" } } },
+      patch: {
+        summary: "Overwrite a secret value; name and kind are fixed",
+        responses: { "200": { description: "updated" }, "404": { description: "not found" } },
+      },
+    },
     "/tokens": {
       get: { summary: "List API tokens (admin)", responses: { "200": { description: "tokens" } } },
       post: { summary: "Create an API token (admin); plaintext returned once", responses: { "201": { description: "created" } } },

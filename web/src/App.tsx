@@ -97,6 +97,24 @@ function connectorIcon(name: string) {
   return Blocks;
 }
 
+const CONNECTOR_ORDER: Record<string, number> = {
+  "source-postgres": 0,
+  "source-postgres-cdc": 1,
+  "source-mysql": 2,
+  "source-bigquery": 3,
+  "source-http": 4,
+  "source-singer": 5,
+  "destination-postgres": 0,
+  "destination-mysql": 1,
+  "destination-bigquery": 2,
+};
+
+function orderConnectors(connectors: ConnectorSpec[]): ConnectorSpec[] {
+  return [...connectors].sort(
+    (left, right) => (CONNECTOR_ORDER[left.name] ?? 100) - (CONNECTOR_ORDER[right.name] ?? 100),
+  );
+}
+
 function ConnectorPicker(props: {
   connectors: ConnectorSpec[];
   value: string;
@@ -355,12 +373,14 @@ export function App() {
             <Button
               key={name}
               variant={tab === name ? "default" : "ghost"}
-              className="justify-start gap-2"
+              className="justify-start"
               aria-current={tab === name ? "page" : undefined}
               onClick={() => setTab(name)}
             >
-              <Icon className="h-4 w-4" />
-              {label}
+              <span className="nav-label">
+                <Icon className="h-4 w-4" />
+                {label}
+              </span>
             </Button>
           ))}
         </nav>
@@ -512,7 +532,9 @@ export function App() {
         {tab === "sources" || tab === "destinations" ? (
           <Endpoints
             kind={tab}
-            connectors={connectors.filter((connector) => connector.actorType === (tab === "sources" ? "source" : "destination"))}
+            connectors={orderConnectors(
+              connectors.filter((connector) => connector.actorType === (tab === "sources" ? "source" : "destination")),
+            )}
             rows={tab === "sources" ? sources : destinations}
             secrets={secrets}
             onOpenSecrets={() => setTab("secrets")}
@@ -1277,6 +1299,7 @@ function Secrets(props: {
   const [value, setValue] = useState("");
   const [kind, setKind] = useState<SecretKind>("string");
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState<SecretInfo | null>(null);
   const [formRequested, setFormRequested] = useState(false);
   const [emptyDismissed, setEmptyDismissed] = useState(false);
   const formOpen = formRequested || (props.secrets.length === 0 && !emptyDismissed);
@@ -1285,24 +1308,33 @@ function Secrets(props: {
     if (props.secrets.length > 0) setEmptyDismissed(false);
   }, [props.secrets.length]);
 
-  const create = async () => {
+  const save = async () => {
     setBusy(true);
     try {
-      if (!/^[A-Za-z0-9_.-]+$/.test(name)) {
+      if (!editing && !/^[A-Za-z0-9_.-]+$/.test(name)) {
         throw new Error("secret names may contain letters, numbers, dot, dash and underscore");
       }
       if (!value) throw new Error("secret value is empty");
-      if (kind === "number" && !Number.isFinite(Number(value))) {
+      const kindToCheck = editing?.kind ?? kind;
+      if (kindToCheck === "number" && !Number.isFinite(Number(value))) {
         throw new Error("number secrets require a numeric value");
       }
-      if (kind === "json") {
+      if (kindToCheck === "json") {
         try {
           JSON.parse(value);
         } catch {
           throw new Error("json secrets require valid JSON");
         }
       }
-      await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind }) });
+      if (editing) {
+        await api(`/secrets/${encodeURIComponent(editing.name)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ value }),
+        });
+      } else {
+        await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind }) });
+      }
+      setEditing(null);
       setName("");
       setValue("");
       setKind("string");
@@ -1326,11 +1358,28 @@ function Secrets(props: {
   };
 
   const openForm = () => {
+    setEditing(null);
+    setName("");
+    setValue("");
+    setKind("string");
+    setFormRequested(true);
+    setEmptyDismissed(false);
+  };
+
+  const openEdit = (secret: SecretInfo) => {
+    setEditing(secret);
+    setName(secret.name);
+    setKind(secret.kind);
+    setValue("");
     setFormRequested(true);
     setEmptyDismissed(false);
   };
 
   const closeForm = () => {
+    setEditing(null);
+    setName("");
+    setValue("");
+    setKind("string");
     setFormRequested(false);
     setEmptyDismissed(true);
   };
@@ -1369,15 +1418,26 @@ function Secrets(props: {
                   </TableCell>
                   <TableCell className="font-mono text-xs">{`secret://${secret.name}`}</TableCell>
                   <TableCell>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="text-destructive hover:text-destructive"
-                      aria-label={`Delete ${secret.name}`}
-                      onClick={() => void remove(secret.name)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
+                    <div className="row-actions">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title={`Edit ${secret.name}`}
+                        aria-label={`Edit ${secret.name}`}
+                        onClick={() => openEdit(secret)}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="text-destructive hover:text-destructive"
+                        aria-label={`Delete ${secret.name}`}
+                        onClick={() => void remove(secret.name)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -1397,9 +1457,11 @@ function Secrets(props: {
         <>
           <div className="section-head">
             <div>
-              <h2>Add secret</h2>
+              <h2>{editing ? "Edit secret" : "Add secret"}</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Store a reusable encrypted value for connector configuration.
+                {editing
+                  ? "Overwrite the encrypted value. The name and type cannot be changed."
+                  : "Store a reusable encrypted value for connector configuration."}
               </p>
             </div>
             <Button type="button" variant="ghost" onClick={closeForm}>
@@ -1410,13 +1472,19 @@ function Secrets(props: {
             <div className="grid-2">
               <label>
                 Name
-                <Input value={name} onChange={(event) => setName(event.target.value)} placeholder="gcp-bigquery" />
+                <Input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="gcp-bigquery"
+                  disabled={editing !== null}
+                />
               </label>
               <label>
                 Type
                 <SelectField
                   value={kind}
                   onValueChange={(value) => setKind(value as SecretKind)}
+                  disabled={editing !== null}
                   options={[
                     { value: "string", label: "String" },
                     { value: "number", label: "Number" },
@@ -1426,30 +1494,46 @@ function Secrets(props: {
               </label>
             </div>
             <label>
-              Value
+              {editing ? "New value" : "Value"}
               <Textarea
                 rows={5}
                 value={value}
                 onChange={(event) => setValue(event.target.value)}
                 placeholder={
-                  kind === "json"
-                    ? "Paste a JSON object or array"
-                    : kind === "number"
-                      ? "Paste a numeric value"
-                      : "Paste a password, token, URL, or other secret"
+                  editing
+                    ? "Enter a new value; the current value is never displayed"
+                    : kind === "json"
+                      ? "Paste a JSON object or array"
+                      : kind === "number"
+                        ? "Paste a numeric value"
+                        : "Paste a password, token, URL, or other secret"
                 }
                 autoComplete="off"
                 spellCheck={false}
               />
             </label>
             <p className="text-sm text-muted-foreground">
-              Select a secret from any configuration field that supports it, or enter{" "}
-              <code>secret://name</code> directly.
+              {editing ? (
+                <>
+                  Only the value changes. Existing <code>secret://name</code> references keep working.
+                </>
+              ) : (
+                <>
+                  Select a secret from any configuration field that supports it, or enter{" "}
+                  <code>secret://name</code> directly.
+                </>
+              )}
             </p>
             <div className="row">
-              <Button disabled={busy || !name || !value} onClick={() => void create()}>
-                {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
-                Save secret
+              <Button disabled={busy || !value || (!editing && !name)} onClick={() => void save()}>
+                {busy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : editing ? (
+                  <Pencil className="h-4 w-4" />
+                ) : (
+                  <KeyRound className="h-4 w-4" />
+                )}
+                {editing ? "Overwrite value" : "Save secret"}
               </Button>
             </div>
           </div>

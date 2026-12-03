@@ -167,22 +167,20 @@
   }
 
   nav button {
-    @apply justify-start transition-transform duration-150 ease-out;
-    transform-origin: left center;
+    @apply justify-start;
   }
 
-  nav button:hover {
-    transform: translateX(2px) rotate(1.5deg);
+  .nav-label {
+    @apply inline-flex items-center gap-2 transition-transform duration-150 ease-out;
   }
 
-  nav button[aria-current="page"] {
-    transform: translateX(2px) rotate(2deg);
+  nav button:hover .nav-label,
+  nav button[aria-current="page"] .nav-label {
+    transform: translateX(3px);
   }
 
   @media (prefers-reduced-motion: reduce) {
-    nav button,
-    nav button:hover,
-    nav button[aria-current="page"] {
+    .nav-label {
       transition: none;
       transform: none;
     }

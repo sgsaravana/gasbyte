@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
 reporting.
 
-**Status:** `1.0.0-beta.16`. The automated suite has 212 tests across 25 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.0.0-beta.16`. The automated suite has 213 tests across 25 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -388,7 +388,7 @@ The repository's package scripts cover:
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **194 pass locally plus 18 live-service tests in CI**,
+Current results: type check clean, **195 pass locally plus 18 live-service tests in CI**,
 **end-to-end smoke pass**, **process-level HA kill/failover pass**, production UI build passes. The
 benchmark harness reports 26,975–29,343 rows/s for 100k rows on the 4 vCPU reference host, with
 roughly 135–136 MB peak process memory; see

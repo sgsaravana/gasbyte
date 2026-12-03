@@ -559,6 +559,32 @@ export async function listSecrets(db: Db, workspaceId: string): Promise<SecretRo
   return rows.rows;
 }
 
+export async function getSecretKind(
+  db: Db,
+  workspaceId: string,
+  name: string,
+): Promise<SecretKind | null> {
+  const rows = await db.query<{ kind: SecretKind }>(
+    "select kind from secrets where workspace_id = $1 and name = $2",
+    [workspaceId, name],
+  );
+  return rows.rows[0]?.kind ?? null;
+}
+
+/** Overwrite only the encrypted value; the name and kind are fixed by the caller. */
+export async function updateSecretValue(
+  db: Db,
+  workspaceId: string,
+  name: string,
+  encrypted: EncryptedValue,
+): Promise<boolean> {
+  const result = await db.query(
+    "update secrets set encrypted = $3 where workspace_id = $1 and name = $2",
+    [workspaceId, name, encrypted],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
 export async function deleteSecret(db: Db, workspaceId: string, name: string): Promise<boolean> {
   const result = await db.query("delete from secrets where workspace_id = $1 and name = $2", [workspaceId, name]);
   return (result.rowCount ?? 0) > 0;
