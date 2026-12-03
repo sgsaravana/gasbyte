@@ -5,6 +5,7 @@ import { createConnectionFromSelection, refreshCatalog } from "../../src/runtime
 import { runSync } from "../../src/runtime/engine.ts";
 import { createDestination } from "../../src/db/repo.ts";
 import type { ConnectionBundle } from "../../src/db/repo.ts";
+import type { StreamState } from "../../src/core/types.ts";
 
 let env: TestEnv;
 let sourceId: string;
@@ -42,7 +43,11 @@ async function connection(
   return { bundle, schema };
 }
 
-async function sync(target: Target, batchSize = 100, afterBatch?: () => Promise<void>) {
+async function sync(
+  target: Target,
+  batchSize = 100,
+  afterBatch?: (info: { stream: string; records: number; state: StreamState | null }) => Promise<void>,
+) {
   return runSync(
     { db: env.db, secretBox: env.secretBox, batchSize, hooks: afterBatch ? { afterBatch } : undefined },
     fakeJob(target.bundle.connection.id, env.workspace.id),
@@ -166,5 +171,58 @@ describe("sync engine against real Postgres", () => {
     expect(result.records).toBe(321);
     expect(result.batches).toBeGreaterThan(1);
     expect(result.bytes).toBeGreaterThan(0);
+  }, 120_000);
+
+  it("does not advance the checkpoint when a destination batch fails", async () => {
+    const target = await connection("fail-order", "incremental", "append_deduped");
+    const initial = await sync(target);
+    expect(initial.status).toBe("succeeded");
+    const baseline = await destCount(env, "items", target.schema);
+    expect(baseline).toBeGreaterThan(0);
+
+    await env.db.query(
+      `create or replace function ${target.schema}.reject_fail() returns trigger language plpgsql as $$
+       begin
+         if new.name = 'fail-trigger' then
+           raise exception 'forced destination failure';
+         end if;
+         return new;
+       end;
+       $$`,
+    );
+    await env.db.query(
+      `create trigger reject_fail before insert on ${target.schema}.items
+       for each row execute function ${target.schema}.reject_fail()`,
+    );
+    try {
+      await env.db.query(
+        `insert into src.items (name, amount, updated_at)
+         select case when g = 15 then 'fail-trigger' else 'retry-' || g end,
+                g, now() + interval '2 hours' + (g || ' milliseconds')::interval
+         from generate_series(1, 20) g`,
+      );
+
+      const committed = { state: null as StreamState | null };
+      const failed = await sync(target, 10, async (info) => {
+        committed.state = info.state;
+      });
+      expect(failed.status).toBe("failed");
+      expect(committed.state).not.toBeNull();
+      expect(await destCount(env, "items", target.schema)).toBe(baseline + 10);
+
+      const state = await env.db.query<{ data: unknown }>(
+        "select data from states where connection_id = $1 and namespace = 'src' and stream = 'items'",
+        [target.bundle.connection.id],
+      );
+      expect(state.rows[0]?.data).toEqual(committed.state?.data);
+    } finally {
+      await env.db.query(`drop trigger if exists reject_fail on ${target.schema}.items`);
+      await env.db.query(`drop function if exists ${target.schema}.reject_fail()`);
+    }
+
+    const resumed = await sync(target, 10);
+    expect(resumed.status).toBe("succeeded");
+    expect(await destCount(env, "items", target.schema)).toBe(baseline + 20);
+    expect(await destCount(env, "items__history", target.schema)).toBe(baseline + 20);
   }, 120_000);
 });
