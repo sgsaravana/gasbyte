@@ -10,6 +10,9 @@
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
 
+**Runbook:** [`TEST_PLAN.md`](TEST_PLAN.md) covers the cluster, HA, Google Workspace, and
+staged-observability gates end to end.
+
 Maintenance: before every push, re-check the plan and roadmap and update the last-reviewed stamp,
 blockers, scope decisions, and deferrals here. See [`AGENTS.md`](AGENTS.md).
 
