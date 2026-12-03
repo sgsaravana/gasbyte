@@ -1,0 +1,6 @@
+{{- if and (eq .Values.auth.mode "none") (not .Values.auth.allowUnsafe) }}
+{{- fail "auth.mode=none disables authentication; set auth.allowUnsafe=true only on an isolated trusted network" }}
+{{- end }}
+{{- if and (contains "*" .Values.auth.trustedProxies) (not .Values.auth.allowUnsafe) }}
+{{- fail "auth.trustedProxies contains * and trusts every peer; set auth.allowUnsafe=true only on an isolated trusted network" }}
+{{- end }}

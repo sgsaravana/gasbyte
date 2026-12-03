@@ -59,3 +59,51 @@ jobs:
 
       - name: Build the production bundles
         run: bun run build
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
+      - name: Render and parse deployment manifests
+        run: |
+          set -euo pipefail
+          helm lint deploy/helm/gasbyte \
+            --set databaseUrl=postgres://user:pass@localhost:5432/gasbyte \
+            --set secretKey=0123456789abcdef0123456789abcdef \
+            --set apiToken=test-token
+          helm template gasbyte deploy/helm/gasbyte \
+            --set databaseUrl=postgres://user:pass@localhost:5432/gasbyte \
+            --set secretKey=0123456789abcdef0123456789abcdef \
+            --set apiToken=test-token > /tmp/chart-token.yaml
+          helm template gasbyte deploy/helm/gasbyte \
+            --set databaseUrl=postgres://user:pass@localhost:5432/gasbyte \
+            --set secretKey=0123456789abcdef0123456789abcdef \
+            --set auth.mode=proxy \
+            --set auth.trustedProxies=10.0.0.0/8 > /tmp/chart-proxy.yaml
+          bun scripts/verify-manifests.ts /tmp/chart-token.yaml /tmp/chart-proxy.yaml \
+            docker-compose.yml deploy/compose/docker-compose.yml \
+            deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml
+
+      - name: Reject unsafe auth values without acknowledgement
+        run: |
+          set -euo pipefail
+          helm_values=(
+            --set databaseUrl=postgres://user:pass@localhost:5432/gasbyte
+            --set secretKey=0123456789abcdef0123456789abcdef
+          )
+          if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set auth.mode=none >/dev/null 2>&1; then
+            echo "auth.mode=none rendered without auth.allowUnsafe=true" >&2
+            exit 1
+          fi
+          if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set auth.mode=proxy --set 'auth.trustedProxies=*' >/dev/null 2>&1; then
+            echo "auth.trustedProxies=* rendered without auth.allowUnsafe=true" >&2
+            exit 1
+          fi
+          helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set auth.mode=none --set auth.allowUnsafe=true >/dev/null
+
+      - name: Verify process-level HA failover
+        run: bun run verify:ha-process

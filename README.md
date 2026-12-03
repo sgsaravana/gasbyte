@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
 reporting.
 
-**Status:** `1.0.0-beta.13`. The automated suite has 201 tests across 22 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.0.0-beta.13`. The automated suite has 210 tests across 25 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -263,6 +263,9 @@ GASBYTE_AUTH_SIGN_OUT_URL=https://sso.example.com/oauth2/sign_out
   identities. When false, bearer tokens are ignored in `proxy` mode.
 - `GASBYTE_AUTH_SIGN_OUT_URL` points the web UI sign-out button at the ingress logout endpoint.
   Without it, the UI cannot terminate an ingress session.
+- The Helm chart refuses to render `auth.mode=none` or `auth.trustedProxies` containing `*` unless
+  `auth.allowUnsafe=true` is set. Leave it false in production; the flag is an explicit
+  acknowledgement for isolated test networks only.
 
 The public `GET /api/auth/config` endpoint tells the web UI whether to ask for a token or rely on
 the ingress identity.
@@ -331,6 +334,34 @@ full-refresh connection:
   `TRUNCATE`. Retain database WAL/archiving or ship rows to an external sink for independent
   verification.
 
+### Retention and disaster recovery
+
+Automatic pruning:
+
+| Data | Retention |
+|---|---|
+| Job logs | Pruned hourly by the maintenance worker to `GASBYTE_LOG_RETENTION_DAYS` (default 14). |
+| Jobs, attempts, usage history | No automatic pruning; delete manually when no longer needed. |
+| Checkpoints and offloaded state | Latest state per connection/stream, overwritten on each commit. Blob files for removed streams or connections are not garbage-collected. |
+| Quality checks | Configuration, included in `gb admin export`. |
+| Quality results and samples | No automatic pruning; up to five samples per failed check. Excluded from `gb admin export`. |
+| Audit log | No pruning; see [Audit retention and export](#audit-retention-and-export). |
+
+Backup cadence and disaster recovery:
+
+- The metadata database is the source of truth for configuration, tokens, jobs, checkpoints,
+  quality results, and audit. Back it up with the database's native snapshot or point-in-time
+  mechanism on a cadence that matches your recovery point objective, and always before an upgrade.
+- If state offload is enabled, back up `GASBYTE_BLOB_DIR` (default `data/blobs`) together with the
+  metadata database; otherwise large checkpoints cannot be resumed after a restore.
+- `gb admin export` is a portable configuration/checkpoint bundle for moving or restoring one
+  workspace with the same secret key. It intentionally excludes jobs, attempts, logs, quality
+  results, and audit.
+- Destination data stays in the target database or warehouse; Gasbyte does not back it up. A
+  restore resumes from the last committed checkpoint. Deduplicated modes replay safely; append-only
+  streams may repeat the interrupted batch.
+- Restore procedure and schema limits: [`ROLLBACK.md`](ROLLBACK.md).
+
 ### API surface
 
 - Health, readiness, connector catalog, API description, metrics.
@@ -357,7 +388,7 @@ The repository's package scripts cover:
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **191 pass locally plus 18 live-service tests in CI**,
+Current results: type check clean, **192 pass locally plus 18 live-service tests in CI**,
 **end-to-end smoke pass**, **process-level HA kill/failover pass**, production UI build passes. The
 benchmark harness reports 26,975–29,343 rows/s for 100k rows on the 4 vCPU reference host, with
 roughly 135–136 MB peak process memory; see
