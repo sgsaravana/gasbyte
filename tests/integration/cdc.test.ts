@@ -9,6 +9,7 @@ import { createConnectionFromSelection } from "../../src/runtime/connections.ts"
 import { runSync } from "../../src/runtime/engine.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
 import { buildServer } from "../../src/api/server.ts";
+import { sourcePostgresCdc } from "../../src/connectors/source-postgres-cdc.ts";
 
 let env: TestEnv;
 let writer: Client;
@@ -91,6 +92,17 @@ describe("Postgres logical CDC", () => {
     await api?.close();
     await writer?.end();
     await env?.stop();
+  });
+
+  it("preflights logical replication prerequisites", async () => {
+    const result = await sourcePostgresCdc.check({
+      url: env.url,
+      schemas: ["src"],
+      publication: "pub_cdc_test",
+      slot: "slot_cdc_test",
+    });
+    expect(result.status).toBe("SUCCEEDED");
+    expect(result.message).toContain("logical replication available");
   });
 
   it("snapshots the table, then streams inserts, updates and deletes", async () => {
