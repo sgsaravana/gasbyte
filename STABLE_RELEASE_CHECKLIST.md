@@ -3,9 +3,9 @@
 **Current version:** `1.0.0-beta.13`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `main` at `7ddd047` (`1.0.0-beta.13`) against
-[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including
-the released HA drain/failover changes.
+**Last cross-checked:** 2026-12-03 on `feature/ha-process-verification` at `7ffa1b5`
+(`1.0.0-beta.13` plus the process-level HA harness) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md),
+and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the released HA drain/failover changes.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
