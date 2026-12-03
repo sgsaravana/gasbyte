@@ -1,9 +1,9 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.11`  
+**Current version:** `1.0.0-beta.12`  
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
 **Last cross-checked:** 2026-12-03 against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md) at `1.0.0-beta.11`.  
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md) at `1.0.0-beta.12`.  
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
 
@@ -16,16 +16,16 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 
 | Wave | Starts when | Work | Gate |
 |---|---|---|---|
-| 0 Baseline | immediate | Pull the beta 11 release; merge PR #20/#21; re-check PLAN/PRD/IMPLEMENTATION; record scope decisions in section 0. | Checklist stamped for beta 11; scope decisions recorded. |
+| 0 Baseline | immediate | Pull the beta 12 release; merge PR #20/#21/#22/#23; re-check PLAN/PRD/IMPLEMENTATION; record scope decisions in section 0. | Checklist stamped for beta 12; scope decisions recorded. |
 | 1 Correctness | Wave 0 | Log-retention/slot/privilege preflight; type-mapping matrix; crash/retry, migration, rollback, and backup/restore tests. | Every section 2 correctness item checked; CI green. |
 | 2 Deployment and access | Wave 1 | Audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; HA/multi-workspace decisions; throughput baseline; browser UI tests. | Staging evidence recorded for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Wave 1 type-mapping matrix; Wave 2 audit staging and exhaustive route coverage.
+**Current focus:** Wave 1 crash/retry and commit-ordering verification.
 
-- [x] Pull `main` at `1.0.0-beta.11`.
+- [x] Pull `main` at `1.0.0-beta.12`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
-- [x] Merge the configurable-auth PRs.
+- [x] Merge the configurable-auth, CDC preflight, and audit PRs.
 - [ ] Record the section 0 scope decisions.
 
 A stable release means the v1 PRD scope is met and every PLAN item is either shipped, explicitly
@@ -104,12 +104,12 @@ presenting unfinished behavior as complete is.
 
 ### Correctness and recovery
 
-- [ ] Complete the log-retention/slot/privilege preflight for CDC and test each failure path.
-- [ ] Add the supported type-mapping matrix and run it in CI.
+- [x] Complete the log-retention/slot/privilege preflight for CDC and test each failure path.
+- [x] Add the supported type-mapping matrix and run it in CI.
 - [ ] Re-run crash/retry tests proving no silent data loss and bounded duplication.
 - [ ] Verify destination-commit-before-checkpoint ordering on all supported write modes.
 - [ ] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
-- [ ] Test migration from the latest beta.10 schema to the release schema.
+- [ ] Test migration from the latest beta.12 schema to the release schema.
 - [ ] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
 - [ ] Document and test rollback behavior for the release image and database migration.
 
@@ -139,8 +139,8 @@ presenting unfinished behavior as complete is.
 ### Audit logging
 
 This gate is broader than PRD 6.8's mutating-action audit: every action initiated by a user or client
-must be audited and viewable. Request-level coverage and the Audit UI are implemented on
-`feature/audit-logging`; exhaustive route tests and staging verification remain.
+must be audited and viewable. Request-level coverage and the Audit UI are merged; exhaustive route
+tests and staging verification remain.
 
 - [x] Audit every API action: authentication success/failure, authorization denial, reads, mutations,
       connector checks/discovery, sync controls, job/log access, secret access, downloads, exports,
@@ -177,7 +177,7 @@ must be audited and viewable. Request-level coverage and the Audit UI are implem
 
 The configurable-auth branch must be merged and validated before the stable release:
 
-- [ ] Merge PR #20 after review.
+- [x] Merge PR #20 after review.
 - [ ] Deploy the oauth2-proxy example with a real Google Workspace tenant.
 - [ ] Verify Google login, callback, `X-Auth-Request-Email` injection, and role mapping.
 - [ ] Verify an untrusted direct request with a forged header is rejected.
