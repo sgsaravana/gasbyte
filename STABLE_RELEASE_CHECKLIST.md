@@ -3,9 +3,9 @@
 **Current version:** `1.0.0-beta.13`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `main` at `7ddd047` (`1.0.0-beta.13`) against
-[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including
-the released HA drain/failover changes.
+**Last cross-checked:** 2026-12-03 on `feature/ha-process-verification` at `7ffa1b5`
+(`1.0.0-beta.13` plus the process-level HA harness) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md),
+and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the released HA drain/failover changes.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -24,8 +24,9 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta 13 is released. Next: multi-replica process-kill and cluster HA verification,
-then deployment smoke tests. Wave 1 migration reruns at schema freeze.
+**Current focus:** Beta 13 is released and process-level HA kill/failover passes. Next: cluster
+rolling restart, pod-kill, and Service-routing verification, then deployment smoke tests. Wave 1
+migration reruns at schema freeze.
 
 - [x] Pull `main` at `1.0.0-beta.13`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -130,9 +131,10 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Decide and document the HA model. v1 claims HA; acceptance criteria are in
       [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Implement API readiness/drain, worker attempt fencing, and scheduler advisory-lock failover.
-- [ ] Verify API drain/failover with multiple replicas and in-flight requests.
-- [ ] Verify scheduler leader failover under process kill without duplicate enqueue.
-- [ ] Verify worker lease recovery and exactly-one completion under process kill.
+- [x] Verify process-level API drain, worker kill recovery, and scheduler leader kill with real Postgres processes (`bun run verify:ha-process`).
+- [ ] Verify API drain/failover with multiple replicas and in-flight requests behind a cluster Service.
+- [x] Verify scheduler leader failover under process kill without duplicate enqueue.
+- [x] Verify worker lease recovery and exactly-one completion under process kill.
 - [ ] Verify rolling restart and pod termination behavior with the Helm chart.
 - [ ] Publish the measured throughput target and capacity guidance; remove stale performance claims.
 - [ ] Render the Helm chart with stable values and parse every manifest.
@@ -146,8 +148,8 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 
 Implementation is in `src/db/queue.ts`, `src/runtime/worker.ts`, `src/api/server.ts`,
 `src/api/main.ts`, `src/scheduler/scheduler.ts`, and the Helm/Compose manifests. It shipped in
-`1.0.0-beta.13`. This evidence is in-process/integration evidence; multi-replica process-kill and
-cluster evidence remain open.
+`1.0.0-beta.13`. This evidence is in-process/integration and process-level evidence; cluster
+routing and pod-termination evidence remain open.
 
 | Check | Command or test | Result |
 |---|---|---|
@@ -156,13 +158,27 @@ cluster evidence remain open.
 | Readiness audit exemption | `tests/integration/audit.test.ts` — "exempts health, readiness, and metrics from request auditing" | Pass: probes emit no audit rows. |
 | Scheduler leadership failover | `tests/integration/phase2.test.ts` — "fails scheduler leadership over when the lock holder exits" | Pass: the pass is skipped while another client holds the advisory lock and resumes after release. |
 | Affected suites | `bun test tests/integration/retry.test.ts tests/integration/api.test.ts tests/integration/audit.test.ts tests/integration/phase2.test.ts` | 33 pass, 0 fail. |
+| Process-level API drain | `bun run verify:ha-process` | Pass: readiness returned 503, an in-flight SSE stream survived the drain, and the peer replica stayed ready. |
+| Process-level worker kill | `bun run verify:ha-process` | Pass: SIGKILL mid-run; peer recovered the expired lease; exactly one completion won; 10,000 destination rows matched. |
+| Process-level scheduler kill | `bun run verify:ha-process` | Pass: SIGKILL of the observed leader; the surviving replica acquired the lock and enqueued exactly once. |
 | Static checks | `bun run typecheck`; `node scripts/verify.mjs`; `git diff --check` | Pass. |
 | Chart and Compose rendering | `helm lint`; `helm template`; Compose YAML parse | Pass on beta.13: the chart lints and renders with required values; Compose YAML parses. `docker compose config` was not run because Docker is unavailable. |
-| Multi-replica rolling restart and pod kill | Requires a cluster | Open. |
-| `SIGTERM` in-flight drain path | Requires a spawned API process under load | Open; readiness route behavior is covered. |
+| Cluster rolling restart and pod kill | Requires a cluster | Open. |
+| Cluster Service readiness routing | Requires a cluster | Open. |
 
 Helm defaults: readiness `/api/ready` with `failureThreshold: 1`, API drain 10s, and
 `terminationGracePeriodSeconds` of 60s API, 300s worker, and 60s scheduler.
+
+Cluster verification is blocked in this environment: `kubectl`, `kind`, `k3s`, `docker`, and
+`podman` are absent, and no kubeconfig exists. When a cluster is available:
+
+1. Install the beta.13 chart with two API, worker, and scheduler replicas.
+2. Roll the API deployment while holding an SSE request open; verify readiness removes each pod
+   before termination and the in-flight stream survives within the grace period.
+3. Force-delete a worker pod during a running job; verify lease recovery and exactly one completion.
+4. Kill the scheduler pod that logged the latest pass; verify the peer schedules the next due run
+   exactly once.
+5. Record the pod events, API job status, destination row count, and scheduler pass logs here.
 
 ### Security and access control
 
