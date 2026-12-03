@@ -5,14 +5,17 @@ import type { TestEnv } from "../helpers/env.ts";
 import { startEnv } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
 import { hashToken } from "../../src/api/auth.ts";
+import { auditActionName, isAuditExempt } from "../../src/api/audit.ts";
 import { createApiToken } from "../../src/db/repo.ts";
 
 let env: TestEnv;
 let app: FastifyInstance;
 const token = "audit-token";
 const viewerToken = "audit-viewer-token";
+const editorToken = "audit-editor-token";
 const auth = { authorization: `Bearer ${token}` };
 const viewerAuth = { authorization: `Bearer ${viewerToken}` };
+const editorAuth = { authorization: `Bearer ${editorToken}` };
 
 interface AuditRecord {
   id: number;
@@ -34,6 +37,52 @@ async function auditRows(): Promise<AuditRecord[]> {
   return (await env.db.query<AuditRecord>("select * from audit_log order by id")).rows;
 }
 
+type ApiMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+const PROBE_UUID = "00000000-0000-4000-8000-000000000000";
+
+/** Every route Fastify registered, excluding the automatic HEAD companion. */
+function registeredApiRoutes(): { method: ApiMethod; path: string }[] {
+  const routes: { method: ApiMethod; path: string }[] = [];
+  const stack: string[] = [];
+  for (const line of app.printRoutes({ commonPrefix: false }).split("\n")) {
+    const branch = line.match(/^(.*?)(?:├──|└──)\s+(\S+)(?:\s+\(([^)]+)\))?\s*$/);
+    if (!branch) continue;
+    // One nesting level is four prefix characters ("│   " or "    ").
+    const depth = Math.floor(branch[1]!.length / 4);
+    const segment = branch[2]!;
+    const path = depth === 0 ? segment : `${stack[depth - 1] ?? ""}${segment}`;
+    stack.length = depth + 1;
+    stack[depth] = path;
+    if (!branch[3]) continue;
+    for (const candidate of branch[3].split(",")) {
+      const method = candidate.trim();
+      if (method === "GET" || method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+        routes.push({ method, path });
+      }
+    }
+  }
+  return routes;
+}
+
+/** Replace path parameters with values that make every handler fail fast. */
+function probeUrl(path: string): string {
+  return path
+    .replace(/:id/g, PROBE_UUID)
+    .replace(/:name/g, "probe")
+    .replace(/:namespace/g, "public")
+    .replace(/:stream/g, "events");
+}
+
+function probe(method: ApiMethod, path: string, headers: Record<string, string>) {
+  return app.inject({
+    method,
+    url: probeUrl(path),
+    headers,
+    ...(method === "GET" ? {} : { payload: {} }),
+  });
+}
+
 describe("audit logging", () => {
   beforeAll(async () => {
     env = await startEnv();
@@ -41,6 +90,11 @@ describe("audit logging", () => {
       name: "audit-viewer",
       role: "viewer",
       tokenHash: hashToken(viewerToken),
+    });
+    await createApiToken(env.db, env.workspace.id, {
+      name: "audit-editor",
+      role: "editor",
+      tokenHash: hashToken(editorToken),
     });
     app = await buildServer({
       db: env.db,
@@ -231,6 +285,57 @@ describe("audit logging", () => {
       expect(created.rows).toHaveLength(0);
     } finally {
       await failingApp.close();
+    }
+  });
+
+  it("emits exactly one semantic audit record for every registered API route", async () => {
+    const routes = registeredApiRoutes();
+    expect(routes.length).toBeGreaterThanOrEqual(60);
+
+    for (const { method, path } of routes) {
+      if (isAuditExempt(path)) continue;
+      await env.db.query("delete from audit_log");
+      const response = await probe(method, path, auth);
+      const rows = await auditRows();
+
+      expect({ method, path, count: rows.length }).toEqual({ method, path, count: 1 });
+      expect({ method, path, action: rows[0]!.action }).toEqual({
+        method,
+        path,
+        action: auditActionName(method, path),
+      });
+      expect(rows[0]!.action).not.toMatch(/^api\.(read|request|update|delete)$/);
+      expect(rows[0]!.path).toBe(path);
+      expect(rows[0]!.status).toBe(response.statusCode);
+    }
+  });
+
+  it("enforces viewer, editor, and admin roles on every registered API route", async () => {
+    const routes = registeredApiRoutes();
+    expect(routes.length).toBeGreaterThanOrEqual(60);
+
+    for (const { method, path } of routes) {
+      const adminRoute =
+        path.startsWith("/api/tokens") || path.startsWith("/api/audit") || path.startsWith("/api/backup");
+      const viewerResponse = await probe(method, path, viewerAuth);
+      const editorResponse = await probe(method, path, editorAuth);
+      const adminResponse = await probe(method, path, auth);
+
+      expect({ method, path, viewerDenied: viewerResponse.statusCode === 403 }).toEqual({
+        method,
+        path,
+        viewerDenied: method !== "GET" || adminRoute,
+      });
+      expect({ method, path, editorDenied: editorResponse.statusCode === 403 }).toEqual({
+        method,
+        path,
+        editorDenied: adminRoute,
+      });
+      expect({ method, path, adminDenied: adminResponse.statusCode === 403 }).toEqual({
+        method,
+        path,
+        adminDenied: false,
+      });
     }
   });
 });

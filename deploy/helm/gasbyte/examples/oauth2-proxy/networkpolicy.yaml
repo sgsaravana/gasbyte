@@ -1,0 +1,30 @@
+# Example NetworkPolicy for the Gasbyte API.
+#
+# The Helm chart does not ship a NetworkPolicy. Apply this after the ingress
+# example so the API Service is reachable only through the ingress controller,
+# with TLS terminated at the ingress and the oauth2-proxy auth subrequest.
+# Requires a CNI that enforces NetworkPolicy (Calico, Cilium, and similar).
+#
+# Adjust the namespace label if the ingress controller runs elsewhere. Some
+# CNIs also need a rule for kubelet readiness probes from the node CIDR; check
+# probe health after applying.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gasbyte-api-ingress
+  namespace: gasbyte
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gasbyte
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3000
