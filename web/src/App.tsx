@@ -44,6 +44,7 @@ import {
 } from "./components/ui/table.tsx";
 import { Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 
 type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets";
 
@@ -720,14 +721,32 @@ function SecretSelect(props: {
     label: `${secret.name} (${secret.kind})`,
   }));
   if (current && !known.has(current)) options.unshift({ value: current, label: current });
+  const inlineValue = "__inline__";
+  const secretName = current.startsWith(SECRET_PREFIX) ? current.slice(SECRET_PREFIX.length) : "";
   return (
-    <SelectField
-      value={current}
-      onValueChange={props.onChange}
-      placeholder="Use inline value"
-      options={options}
-      className="mt-1 h-8 text-xs"
-    />
+    <Select
+      value={current || inlineValue}
+      onValueChange={(value) => props.onChange(value === inlineValue ? "" : value)}
+    >
+      <SelectTrigger
+        hideIndicator
+        aria-label={secretName ? `Using secret ${secretName}` : "Use a saved secret"}
+        title={secretName ? `Using secret: ${secretName}` : "Use a saved secret or inline value"}
+        className={`h-9 w-9 shrink-0 justify-center p-0 ${
+          current ? "border-primary/40 bg-primary/10 text-primary" : "text-muted-foreground"
+        }`}
+      >
+        <KeyRound className="h-4 w-4" />
+      </SelectTrigger>
+      <SelectContent align="end" className="min-w-[220px]">
+        <SelectItem value={inlineValue}>Use inline value</SelectItem>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -802,14 +821,17 @@ function ConfigField(props: {
   return (
     <label>
       {label}
-      <Input
-        type={schema.format === "password" ? "password" : type === "integer" || type === "number" ? "number" : "text"}
-        value={String(value ?? "")}
-        onChange={(event) => onChange(event.target.value)}
-        autoComplete="off"
-        spellCheck={false}
-      />
-      <SecretSelect secrets={secrets} value={value} onChange={onChange} />
+      <div className="flex items-center gap-2">
+        <Input
+          type={schema.format === "password" ? "password" : type === "integer" || type === "number" ? "number" : "text"}
+          value={String(value ?? "")}
+          onChange={(event) => onChange(event.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          className="min-w-0"
+        />
+        <SecretSelect secrets={secrets} value={value} onChange={onChange} />
+      </div>
       {hint}
     </label>
   );
