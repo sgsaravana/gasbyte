@@ -1,6 +1,6 @@
 # Gasbyte — Project Plan and Roadmap
 
-**Current version:** 1.0.0-beta.16
+**Current version:** 1.0.0-beta.17
 **Current status:** Phase 6 add-on slice implemented  
 **Requirements:** [`PRD.md`](PRD.md)
 
@@ -31,7 +31,7 @@ The core invariants across all phases:
 | P5 | Change data capture and schema evolution | Partial | Native relational CDC, snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
 | P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting |
 
-## 3. Current release — 1.0.0-beta.16
+## 3. Current release — 1.0.0-beta.17
 
 ### Delivered
 
