@@ -108,7 +108,7 @@ presenting unfinished behavior as complete is.
 - [x] Add the supported type-mapping matrix and run it in CI.
 - [x] Re-run crash/retry tests proving no silent data loss and bounded duplication.
 - [x] Verify destination-commit-before-checkpoint ordering on all supported write modes.
-- [ ] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
+- [x] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
 - [ ] Test migration from the latest beta.12 schema to the release schema.
 - [x] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
 - [ ] Document and test rollback behavior for the release image and database migration.
