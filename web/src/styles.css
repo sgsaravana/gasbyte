@@ -167,11 +167,25 @@
   }
 
   nav button {
-    @apply justify-start;
+    @apply justify-start transition-transform duration-150 ease-out;
+    transform-origin: left center;
   }
 
-  header > button.ghost {
-    @apply lg:mt-auto;
+  nav button:hover {
+    transform: translateX(2px) rotate(1.5deg);
+  }
+
+  nav button[aria-current="page"] {
+    transform: translateX(2px) rotate(2deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    nav button,
+    nav button:hover,
+    nav button[aria-current="page"] {
+      transition: none;
+      transform: none;
+    }
   }
 
   .banner {
@@ -240,12 +254,72 @@
     @apply grid gap-1.5;
   }
 
-  .config-checkbox {
-    @apply flex flex-row items-start gap-2;
+  .field-label {
+    @apply text-sm font-medium leading-5 text-foreground;
   }
 
-  .config-checkbox > span {
+  .field-required {
+    @apply text-destructive;
+  }
+
+  .field-hint {
+    @apply text-xs leading-5 text-muted-foreground;
+  }
+
+  .connector-picker {
+    @apply grid gap-2 sm:grid-cols-2 xl:grid-cols-3;
+  }
+
+  .connector-option {
+    @apply flex items-center gap-3 rounded-xl border bg-card px-4 py-3 text-left text-sm font-medium transition-colors;
+  }
+
+  .connector-option:hover {
+    @apply bg-accent;
+  }
+
+  .connector-option.selected {
+    @apply border-primary bg-accent text-primary shadow-sm ring-1 ring-primary;
+  }
+
+  .connector-option svg {
+    @apply shrink-0;
+  }
+
+  .connector-option-label {
+    @apply min-w-0 flex-1 truncate;
+  }
+
+  .connector-option-tag {
+    @apply rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground;
+  }
+
+  .config-checkbox-row {
     @apply flex items-center gap-2;
+  }
+
+  .sidebar-footer {
+    @apply flex w-full flex-col gap-2 border-t border-border pt-4 lg:mt-auto;
+  }
+
+  .user-panel {
+    @apply flex items-center gap-3 py-1;
+  }
+
+  .user-avatar {
+    @apply flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-secondary text-sm font-semibold text-secondary-foreground;
+  }
+
+  .user-meta {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+
+  .user-name {
+    @apply truncate text-sm font-medium;
+  }
+
+  .user-detail {
+    @apply truncate text-xs text-muted-foreground;
   }
 
   .checkbox {

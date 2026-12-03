@@ -46,7 +46,7 @@ import {
   TableHeader,
   TableRow,
 } from "./components/ui/table.tsx";
-import { Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText } from "lucide-react";
+import { Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 
@@ -84,6 +84,50 @@ function StatusBadge({ status, label, title }: { status: string; label?: string;
       <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {label ?? status}
     </UiBadge>
+  );
+}
+
+function connectorIcon(name: string) {
+  const base = name.replace(/^(source|destination)-/, "");
+  if (base === "postgres-cdc") return Activity;
+  if (base === "postgres" || base === "mysql") return Database;
+  if (base === "bigquery") return Cloud;
+  if (base === "http") return Globe;
+  if (base === "singer") return Radio;
+  return Blocks;
+}
+
+function ConnectorPicker(props: {
+  connectors: ConnectorSpec[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  if (props.connectors.length === 0) {
+    return <p className="muted small">No connectors are available for this role.</p>;
+  }
+  return (
+    <div className="connector-picker" role="radiogroup" aria-label="Connector">
+      {props.connectors.map((item) => {
+        const Icon = connectorIcon(item.name);
+        const selected = item.name === props.value;
+        return (
+          <button
+            key={item.name}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            className={selected ? "connector-option selected" : "connector-option"}
+            onClick={() => props.onChange(item.name)}
+          >
+            <Icon className="h-5 w-5" />
+            <span className="connector-option-label">{connectorLabel(item.name)}</span>
+            {item.supportLevel && item.supportLevel !== "certified" ? (
+              <span className="connector-option-tag">{item.supportLevel}</span>
+            ) : null}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -282,6 +326,24 @@ export function App() {
     navItems.push({ name: "audit", label: "Audit", icon: ScrollText });
   }
 
+  const actor = identity?.actor ?? "";
+  const tokenName = actor.startsWith("token:") ? actor.slice(6) : "";
+  const displayName =
+    identity?.mode === "proxy"
+      ? actor
+      : identity?.mode === "none"
+        ? "Anonymous"
+        : tokenName || (actor === "env-token" ? "Environment token" : "API token");
+  const roleName = identity?.role ? `${identity.role.charAt(0).toUpperCase()}${identity.role.slice(1)}` : "";
+  const authName =
+    identity?.mode === "proxy" ? "Google SSO" : identity?.mode === "none" ? "Open access" : "API token";
+  const initials = displayName
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part.charAt(0).toUpperCase())
+    .join("");
+
   return (
     <div className="app">
       <header>
@@ -302,23 +364,39 @@ export function App() {
             </Button>
           ))}
         </nav>
-        {authConfig?.mode !== "none" && (authConfig?.mode === "token" || authConfig?.sign_out_url) ? (
-          <Button
-            variant="ghost"
-            className="justify-start gap-2 lg:mt-auto"
-            onClick={() => {
-              if (authConfig?.sign_out_url) {
-                window.location.assign(authConfig.sign_out_url);
-                return;
-              }
-              setToken("");
-              setAuthed(false);
-            }}
-          >
-            <LogOut className="h-4 w-4" />
-            Sign out
-          </Button>
-        ) : null}
+        <div className="sidebar-footer">
+          {identity ? (
+            <div className="user-panel" title={actor}>
+              <span className="user-avatar" aria-hidden="true">
+                {initials || <UserRound className="h-4 w-4" />}
+              </span>
+              <span className="user-meta">
+                <span className="user-name">{displayName}</span>
+                <span className="user-detail">
+                  {authName}
+                  {roleName ? ` · ${roleName}` : ""}
+                </span>
+              </span>
+            </div>
+          ) : null}
+          {authConfig?.mode !== "none" && (authConfig?.mode === "token" || authConfig?.sign_out_url) ? (
+            <Button
+              variant="ghost"
+              className="justify-start gap-2"
+              onClick={() => {
+                if (authConfig?.sign_out_url) {
+                  window.location.assign(authConfig.sign_out_url);
+                  return;
+                }
+                setToken("");
+                setAuthed(false);
+              }}
+            >
+              <LogOut className="h-4 w-4" />
+              Sign out
+            </Button>
+          ) : null}
+        </div>
       </header>
 
       <main>
@@ -1019,6 +1097,26 @@ function SecretSelect(props: {
   );
 }
 
+const FIELD_ACRONYMS: Record<string, string> = {
+  api: "API",
+  gcs: "GCS",
+  http: "HTTP",
+  https: "HTTPS",
+  id: "ID",
+  json: "JSON",
+  sql: "SQL",
+  url: "URL",
+};
+
+function humanizeFieldLabel(schema: ConfigSchema, name: string): string {
+  const raw = schema.title ?? name.replaceAll("_", " ");
+  return raw
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => FIELD_ACRONYMS[word.toLowerCase()] ?? `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
+    .join(" ");
+}
+
 function ConfigField(props: {
   name: string;
   schema: ConfigSchema;
@@ -1029,14 +1127,19 @@ function ConfigField(props: {
 }) {
   const { name, schema, value, required, secrets, onChange } = props;
   const type = schemaType(schema);
-  const label = `${schema.title ?? name.replaceAll("_", " ")}${required ? " *" : ""}`;
-  const hint = schema.description ? <span className="muted small">{schema.description}</span> : null;
+  const labelText = humanizeFieldLabel(schema, name);
+  const requiredMark = required ? <span className="field-required">*</span> : null;
+  const hint = schema.description ? <span className="field-hint">{schema.description}</span> : null;
 
   if (type === "boolean") {
     return (
-      <label className="config-checkbox">
-        <span>
-          <Checkbox checked={value === true} onCheckedChange={(checked) => onChange(checked === true)} /> {label}
+      <label className="config-field">
+        <span className="config-checkbox-row">
+          <Checkbox checked={value === true} onCheckedChange={(checked) => onChange(checked === true)} />
+          <span className="field-label">
+            {labelText}
+            {requiredMark}
+          </span>
         </span>
         {hint}
       </label>
@@ -1045,8 +1148,11 @@ function ConfigField(props: {
 
   if (Array.isArray(schema.enum)) {
     return (
-      <label>
-        {label}
+      <label className="config-field">
+        <span className="field-label">
+          {labelText}
+          {requiredMark}
+        </span>
         <SelectField
           value={String(value ?? "")}
           onValueChange={onChange}
@@ -1060,8 +1166,11 @@ function ConfigField(props: {
 
   if (type === "object") {
     return (
-      <label>
-        {label}
+      <label className="config-field">
+        <span className="field-label">
+          {labelText}
+          {requiredMark}
+        </span>
         <Textarea
           rows={4}
           value={String(value ?? "")}
@@ -1075,8 +1184,11 @@ function ConfigField(props: {
 
   if (type === "array") {
     return (
-      <label>
-        {label}
+      <label className="config-field">
+        <span className="field-label">
+          {labelText}
+          {requiredMark}
+        </span>
         <Input
           value={String(value ?? "")}
           onChange={(event) => onChange(event.target.value)}
@@ -1088,8 +1200,11 @@ function ConfigField(props: {
   }
 
   return (
-    <label>
-      {label}
+    <label className="config-field">
+      <span className="field-label">
+        {labelText}
+        {requiredMark}
+      </span>
       <div className="flex items-center gap-2">
         <Input
           type={schema.format === "password" ? "password" : type === "integer" || type === "number" ? "number" : "text"}
@@ -1132,7 +1247,7 @@ function DynamicConfigForm(props: {
   return (
     <div className="config-fields">
       {properties.map(([name, property]) => (
-        <div className="config-field" key={name}>
+        <div key={name}>
           <ConfigField
             name={name}
             schema={property}
@@ -1142,7 +1257,7 @@ function DynamicConfigForm(props: {
             onChange={(value) => onChange({ ...values, [name]: value })}
           />
           {name === "url" && schema.properties?.host ? (
-            <Button type="button" variant="ghost" size="sm" onClick={splitUrl}>
+            <Button type="button" variant="ghost" size="sm" className="mt-1" onClick={splitUrl}>
               Split URL into fields
             </Button>
           ) : null}
@@ -1597,28 +1712,23 @@ function Endpoints(props: {
           </div>
           <div className="card">
           {editing?.last_check_message ? <p className="muted small">{editing.last_check_message}</p> : null}
-          <div className="grid-2">
-            <label>
-              Name
-              <Input value={name} onChange={(event) => setName(event.target.value)} />
-            </label>
-            <label>
-              Connector
-              <SelectField
-                value={connector}
-                onValueChange={(value) => {
-                  const next = props.connectors.find((item) => item.name === value);
-                  setConnector(value);
-                  setValues(defaultFormValues(next?.connectionSpecification ?? {}));
-                }}
-                options={props.connectors.map((item) => ({
-                  value: item.name,
-                  label: connectorLabel(item.name),
-                }))}
-              />
-            </label>
+          <div className="config-field">
+            <span className="field-label">Connector</span>
+            <ConnectorPicker
+              connectors={props.connectors}
+              value={connector}
+              onChange={(value) => {
+                const next = props.connectors.find((item) => item.name === value);
+                setConnector(value);
+                setValues(defaultFormValues(next?.connectionSpecification ?? {}));
+              }}
+            />
+            {selected?.description ? <span className="field-hint">{selected.description}</span> : null}
           </div>
-          {selected?.description ? <p className="muted small">{selected.description}</p> : null}
+          <label className="config-field md:max-w-sm">
+            <span className="field-label">Name</span>
+            <Input value={name} onChange={(event) => setName(event.target.value)} />
+          </label>
           <DynamicConfigForm
             schema={schema}
             values={values}
