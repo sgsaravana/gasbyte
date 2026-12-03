@@ -1,10 +1,10 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.14`
+**Current version:** `1.0.0-beta.16`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `chore/beta-14-checklist` based on `main` at `0d97470`
-(`1.0.0-beta.14`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-03 on `docs/beta-16-checklist` based on `main` at `c3c6b76`
+(`1.0.0-beta.16`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the released HA drain/failover changes.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
@@ -22,19 +22,20 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 
 | Wave | Starts when | Work | Gate |
 |---|---|---|---|
-| 0 Baseline | immediate | Pull the beta 13 release; re-check PLAN/PRD/IMPLEMENTATION; keep scope decisions current. | Checklist stamped for beta 13; scope decisions recorded. |
+| 0 Baseline | immediate | Pull the beta 16 release; re-check PLAN/PRD/IMPLEMENTATION; keep scope decisions current. | Checklist stamped for beta 16; scope decisions recorded. |
 | 1 Correctness | Wave 0 | Log-retention/slot/privilege preflight; type-mapping matrix; crash/retry, migration, rollback, and backup/restore tests. | Every section 2 correctness item checked; CI green. |
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta 14 is released and the multi-architecture image is verified. Process-level HA
-kill/failover, the route-level audit and RBAC matrices, rollback documentation, capacity guidance,
-retention/DR documentation, and chart auth guards are in place. CI renders and parses the chart and
-runs the process-level HA harness. Next: cluster rolling restart, pod-kill, and Service-routing
-verification, then compose and staged deployment smoke tests and the oauth2-proxy staging gate.
-Wave 1 migration reruns at schema freeze.
+**Current focus:** Beta 16 is released and the multi-architecture image is verified. It ships the UI
+polish (connector picker, sidebar identity, favicon, navigation treatment) and the RDS
+`rds_replication` preflight fix from beta.15. Process-level HA kill/failover, the route-level audit
+and RBAC matrices, rollback documentation, capacity guidance, retention/DR documentation, and chart
+auth guards are in place. CI renders and parses the chart and runs the process-level HA harness. Next:
+cluster rolling restart, pod-kill, and Service-routing verification, then compose and staged
+deployment smoke tests and the oauth2-proxy staging gate. Wave 1 migration reruns at schema freeze.
 
-- [x] Pull `main` at `1.0.0-beta.14`.
+- [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
 - [x] Merge the configurable-auth, CDC preflight, and audit PRs.
 - [x] Record the section 0 scope decisions.
@@ -327,6 +328,18 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Beta 16 release evidence (2026-12-03)
+
+| Check | Evidence | Result |
+|---|---|---|
+| Tag | `v1.0.0-beta.16` at `8219862` (PR #43) | Published; includes the connector picker, sidebar identity, and favicon UI polish. |
+| Release verification | [Release run 47079977189](https://github.com/sgsaravana/gasbyte/actions/runs/47079977189) | Pass: type check, version/doc verify, full automated suite, end-to-end smoke, production build. |
+| Image publication | GHCR `1.0.0-beta.16` OCI index | Pass: `linux/amd64` `sha256:5e85d0ea…`, `linux/arm64` `sha256:4c32b8c8…`. |
+| Post-release `main` | `c3c6b76 chore: release 1.0.0-beta.16` | Pass: `node scripts/verify.mjs` reports every reference at `1.0.0-beta.16`. |
+| Local checks on `main` | `bun run typecheck`; `bun test`; `bun run build`; `helm lint`; `helm template`; `verify-manifests` | Pass: 212 tests (194 pass, 18 live-service skipped), unminified build 1,020.56 kB, 13 manifest documents parse. |
+| Beta 15 prerequisite | [Release run 47078142625](https://github.com/sgsaravana/gasbyte/actions/runs/47078142625) | Pass: shipped the RDS `rds_replication` CDC preflight fix; no schema change. |
+| Version-bump CI | No workflow run for `c3c6b76` | The release workflow pushes with `GITHUB_TOKEN`; the tag run passed. |
 
 ### Manual environment report (2026-12-03)
 
