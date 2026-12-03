@@ -316,10 +316,6 @@
     @apply inline-flex items-center gap-1 rounded-lg border bg-muted p-1;
   }
 
-  .segmented button.active {
-    @apply bg-background text-foreground shadow-sm;
-  }
-
   .jobs-layout {
     @apply grid gap-6 xl:grid-cols-2;
   }

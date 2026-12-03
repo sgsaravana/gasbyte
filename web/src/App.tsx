@@ -292,8 +292,9 @@ export function App() {
           {navItems.map(({ name, label, icon: Icon }) => (
             <Button
               key={name}
-              variant={tab === name ? "secondary" : "ghost"}
+              variant={tab === name ? "default" : "ghost"}
               className="justify-start gap-2"
+              aria-current={tab === name ? "page" : undefined}
               onClick={() => setTab(name)}
             >
               <Icon className="h-4 w-4" />
@@ -2256,8 +2257,9 @@ function Connectors(props: {
           </div>
           <div className="segmented">
             <Button
-              variant={actorType === "source" ? "secondary" : "ghost"}
+              variant={actorType === "source" ? "default" : "ghost"}
               size="sm"
+              aria-pressed={actorType === "source"}
               onClick={() => {
                 setActorType("source");
                 setSelected(null);
@@ -2267,8 +2269,9 @@ function Connectors(props: {
               Sources
             </Button>
             <Button
-              variant={actorType === "destination" ? "secondary" : "ghost"}
+              variant={actorType === "destination" ? "default" : "ghost"}
               size="sm"
+              aria-pressed={actorType === "destination"}
               onClick={() => {
                 setActorType("destination");
                 setSelected(null);
