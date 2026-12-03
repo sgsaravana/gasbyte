@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  AuthConfig,
   Catalog,
   CertifyResult,
   ConnectionBundle,
@@ -85,6 +86,8 @@ function StatusBadge({ status, label, title }: { status: string; label?: string;
 
 export function App() {
   const [authed, setAuthed] = useState(false);
+  const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
   const [token, setTokenValue] = useState(getToken());
   const [tab, setTab] = useState<Tab>("connections");
   const [sources, setSources] = useState<SourceRow[]>([]);
@@ -144,7 +147,22 @@ export function App() {
   }, [load]);
 
   useEffect(() => {
-    if (getToken()) void start();
+    let cancelled = false;
+    void api<AuthConfig>("/auth/config")
+      .then((config) => {
+        if (cancelled) return;
+        setAuthConfig(config);
+        setAuthChecked(true);
+        if (!config.token_required || getToken()) void start();
+      })
+      .catch((caught) => {
+        if (cancelled) return;
+        setAuthChecked(true);
+        setError(caught instanceof Error ? caught.message : String(caught));
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [start]);
 
   useEffect(() => {
@@ -168,7 +186,49 @@ export function App() {
     }
   };
 
+  if (!authChecked) {
+    return (
+      <div className="gate">
+        <div className="gate-card">
+          <h1>Gasbyte</h1>
+          <p className="py-10 text-center text-muted-foreground">Connecting…</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!authed) {
+    if (authConfig?.mode === "proxy" || authConfig?.mode === "none") {
+      return (
+        <div className="gate">
+          <div className="gate-card">
+            <h1>Gasbyte</h1>
+            <p className="py-10 text-center text-muted-foreground">
+              {authConfig.mode === "proxy"
+                ? "Authentication is handled by your ingress. Sign in there, then retry."
+                : "Authentication is disabled, but the API rejected this request."}
+            </p>
+            {authConfig.mode === "proxy" && authConfig.identity_header ? (
+              <p className="pb-4 text-center text-xs text-muted-foreground">
+                Expected identity header: <code>{authConfig.identity_header}</code>
+              </p>
+            ) : null}
+            {error ? <p className="pb-2 text-sm text-destructive">{error}</p> : null}
+            <div className="flex justify-center">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setError(null);
+                  void start();
+                }}
+              >
+                Retry
+              </Button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="gate">
         <div className="gate-card">
@@ -225,17 +285,23 @@ export function App() {
             </Button>
           ))}
         </nav>
-        <Button
-          variant="ghost"
-          className="justify-start gap-2 lg:mt-auto"
-          onClick={() => {
-            setToken("");
-            setAuthed(false);
-          }}
-        >
-          <LogOut className="h-4 w-4" />
-          Sign out
-        </Button>
+        {authConfig?.mode !== "none" && (authConfig?.mode === "token" || authConfig?.sign_out_url) ? (
+          <Button
+            variant="ghost"
+            className="justify-start gap-2 lg:mt-auto"
+            onClick={() => {
+              if (authConfig?.sign_out_url) {
+                window.location.assign(authConfig.sign_out_url);
+                return;
+              }
+              setToken("");
+              setAuthed(false);
+            }}
+          >
+            <LogOut className="h-4 w-4" />
+            Sign out
+          </Button>
+        ) : null}
       </header>
 
       <main>

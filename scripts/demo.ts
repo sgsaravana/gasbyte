@@ -8,6 +8,7 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import { bootstrap } from "../src/runtime/bootstrap.ts";
 import { buildServer } from "../src/api/server.ts";
+import { authConfigFromEnv } from "../src/api/auth.ts";
 import { runWorker } from "../src/runtime/worker.ts";
 
 const port = Number(process.env.DEMO_PORT ?? 3500);
@@ -52,6 +53,7 @@ const app = await buildServer({
   secretBox: runtime.secretBox,
   workspaceId: runtime.workspace.id,
   apiToken: runtime.apiToken,
+  auth: authConfigFromEnv(process.env),
   webRoot: join(process.cwd(), "web/dist"),
 });
 await app.listen({ port, host: "127.0.0.1" });

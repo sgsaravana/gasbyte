@@ -6,7 +6,9 @@ API service:
 Port-forward:
   kubectl port-forward svc/{{ include "gasbyte.fullname" . }} {{ .Values.api.port }}:{{ .Values.api.port }}
 
-Open http://localhost:{{ .Values.api.port }} and use the configured GASBYTE_API_TOKEN.
+Open http://localhost:{{ .Values.api.port }}. With auth.mode=token, use the configured
+GASBYTE_API_TOKEN. With auth.mode=proxy, requests must arrive through the configured
+ingress/proxy with the auth.header identity header.
 
 Scheduler and worker run as separate Deployments. The scheduler elects a leader with a
 Postgres advisory lock, so replica counts above one are safe.

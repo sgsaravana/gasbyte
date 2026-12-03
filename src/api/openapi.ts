@@ -27,7 +27,8 @@ export const openApiDocument = {
   info: {
     title: "Gasbyte API",
     version: VERSION,
-    description: "Self-hosted ELT control plane. Bearer token auth via GASBYTE_API_TOKEN.",
+    description:
+      "Self-hosted ELT control plane. Authentication is configured with GASBYTE_AUTH_MODE: bearer tokens (token), a trusted ingress identity header (proxy), or disabled (none).",
   },
   servers: [{ url: "/api" }],
   components: {
@@ -37,6 +38,13 @@ export const openApiDocument = {
   security: [{ bearerAuth: [] }],
   paths: {
     "/health": { get: { summary: "Health check", responses: { "200": { description: "ok" } } } },
+    "/auth/config": {
+      get: {
+        summary: "Public authentication configuration for clients",
+        security: [],
+        responses: { "200": { description: "auth mode and proxy header name" } },
+      },
+    },
     "/metrics": { get: { summary: "Prometheus metrics", responses: { "200": { description: "text exposition format" } } } },
     "/connectors": {
       get: { summary: "List connector definitions", responses: { "200": { description: "connector specs" } } },

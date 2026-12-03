@@ -1,0 +1,26 @@
+# Install with:
+#   helm upgrade --install gasbyte deploy/helm/gasbyte \
+#     --namespace gasbyte --create-namespace \
+#     -f deploy/helm/gasbyte/examples/oauth2-proxy/values-proxy.yaml
+#
+# fullnameOverride makes the chart Service name "gasbyte", matching ingress.yaml.
+fullnameOverride: gasbyte
+
+databaseUrl: "postgres://gasbyte:CHANGE_ME@postgres.gasbyte.svc.cluster.local:5432/gasbyte"
+secretKey: "CHANGE_ME_BASE64_32_BYTES"
+
+# Not used in proxy mode unless auth.allowToken is true.
+apiToken: ""
+
+auth:
+  mode: proxy
+  header: X-Auth-Request-Email
+  # Replace with the CIDR your ingress-nginx controller pods use. Use * only
+  # when the Service is otherwise unreachable (for example with a NetworkPolicy).
+  trustedProxies: "10.0.0.0/8"
+  adminEmails: "alice@example.com"
+  editorEmails: "*@example.com"
+  defaultRole: viewer
+  # CLI access via kubectl port-forward: set true and configure apiToken.
+  allowToken: false
+  signOutUrl: "https://gasbyte.example.com/oauth2/sign_out?rd=https://gasbyte.example.com/"

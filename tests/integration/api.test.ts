@@ -2,11 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { TestEnv } from "../helpers/env.ts";
 import { seedItems, startEnv } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
+import { ProxyAllowlist } from "../../src/api/auth.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
 import type { FastifyInstance } from "fastify";
 
 let env: TestEnv;
 let app: FastifyInstance;
+let proxyApp: FastifyInstance;
 const token = "test-token-123";
 const auth = { authorization: `Bearer ${token}` };
 
@@ -26,9 +28,28 @@ describe("REST API", () => {
       logger: false,
       webRoot: "/nonexistent",
     });
+    proxyApp = await buildServer({
+      db: env.db,
+      secretBox: env.secretBox,
+      workspaceId: env.workspace.id,
+      apiToken: token,
+      auth: {
+        mode: "proxy",
+        header: "X-Auth-Request-Email",
+        trustedProxies: new ProxyAllowlist(["127.0.0.0/8"]),
+        adminPrincipals: ["admin@example.com"],
+        editorPrincipals: ["*@example.com"],
+        defaultRole: "viewer",
+        allowToken: false,
+        signOutUrl: null,
+      },
+      logger: false,
+      webRoot: "/nonexistent",
+    });
   }, 120_000);
 
   afterAll(async () => {
+    await proxyApp?.close();
     await app?.close();
     await env?.stop();
   });
@@ -269,5 +290,68 @@ describe("REST API", () => {
     expect(cancel.statusCode).toBe(200);
     const processed = await processNextJob({ db: env.db, secretBox: env.secretBox, logToConsole: false });
     expect(processed.status).toBe("cancelled");
+  });
+
+  it("exposes the auth mode without requiring credentials", async () => {
+    const response = await proxyApp.inject({ method: "GET", url: "/api/auth/config" });
+    expect(response.statusCode).toBe(200);
+    expect(await json(response)).toMatchObject({
+      mode: "proxy",
+      token_required: false,
+      token_accepted: false,
+      identity_header: "X-Auth-Request-Email",
+    });
+  });
+
+  it("accepts a trusted proxy identity and enforces its role", async () => {
+    const viewer = await proxyApp.inject({
+      method: "GET",
+      url: "/api/connections",
+      remoteAddress: "127.0.0.1",
+      headers: { "x-auth-request-email": "user@example.com" },
+    });
+    expect(viewer.statusCode).toBe(200);
+
+    const editor = await proxyApp.inject({
+      method: "GET",
+      url: "/api/tokens",
+      remoteAddress: "127.0.0.1",
+      headers: { "x-auth-request-email": "user@example.com" },
+    });
+    expect(editor.statusCode).toBe(403);
+
+    const admin = await proxyApp.inject({
+      method: "GET",
+      url: "/api/tokens",
+      remoteAddress: "127.0.0.1",
+      headers: { "x-auth-request-email": "admin@example.com" },
+    });
+    expect(admin.statusCode).toBe(200);
+  });
+
+  it("rejects untrusted peers and missing proxy identities", async () => {
+    const untrusted = await proxyApp.inject({
+      method: "GET",
+      url: "/api/connections",
+      remoteAddress: "203.0.113.9",
+      headers: { "x-auth-request-email": "admin@example.com" },
+    });
+    expect(untrusted.statusCode).toBe(401);
+
+    const missing = await proxyApp.inject({
+      method: "GET",
+      url: "/api/connections",
+      remoteAddress: "127.0.0.1",
+    });
+    expect(missing.statusCode).toBe(401);
+    expect(await json(missing)).toMatchObject({ error: expect.stringContaining("X-Auth-Request-Email") });
+
+    const tokenIgnored = await proxyApp.inject({
+      method: "GET",
+      url: "/api/connections",
+      remoteAddress: "127.0.0.1",
+      headers: auth,
+    });
+    expect(tokenIgnored.statusCode).toBe(401);
   });
 });
