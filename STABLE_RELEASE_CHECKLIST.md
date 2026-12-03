@@ -1,14 +1,32 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.10`  
+**Current version:** `1.0.0-beta.11`  
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
 **Last cross-checked:** 2026-12-03 against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md) at `1.0.0-beta.10`.  
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md) at `1.0.0-beta.11`.  
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
 
 Maintenance: before every push, re-check the plan and roadmap and update the last-reviewed stamp,
 blockers, scope decisions, and deferrals here. See [`AGENTS.md`](AGENTS.md).
+
+## Action plan
+
+Execute in waves. Do not start a later wave until the prior gate is met.
+
+| Wave | Starts when | Work | Gate |
+|---|---|---|---|
+| 0 Baseline | immediate | Pull the beta 11 release; merge PR #20/#21; re-check PLAN/PRD/IMPLEMENTATION; record scope decisions in section 0. | Checklist stamped for beta 11; scope decisions recorded. |
+| 1 Correctness | Wave 0 | Log-retention/slot/privilege preflight; type-mapping matrix; crash/retry, migration, rollback, and backup/restore tests. | Every section 2 correctness item checked; CI green. |
+| 2 Deployment and access | Wave 1 | Cluster install; oauth2-proxy Google Workspace staging; HA/multi-workspace decisions; throughput baseline; browser UI tests. | Staging evidence recorded for every deployment, auth, and scale gate. |
+| 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
+
+**Current focus:** Wave 1 — CDC retention/slot/privilege preflight.
+
+- [x] Pull `main` at `1.0.0-beta.11`.
+- [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
+- [x] Merge the configurable-auth PRs.
+- [ ] Record the section 0 scope decisions.
 
 A stable release means the v1 PRD scope is met and every PLAN item is either shipped, explicitly
 required below, or explicitly deferred with an accepted risk. Completing the roadmap is not required;

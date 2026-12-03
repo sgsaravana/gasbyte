@@ -18,6 +18,7 @@ import { streamKey } from "../core/types.ts";
 import { CancelledError, ConnectorError, errorMessage } from "../core/errors.ts";
 import { toJsonObject } from "../core/json.ts";
 import { connectPg, parsePgConnection, pgConnectionSchema, qualified, quoteIdent } from "./postgres/common.ts";
+import { evaluateCdcPreflight } from "./postgres/cdc-preflight.ts";
 import { sourcePostgres } from "./source-postgres.ts";
 
 const cdcConfigSchema = pgConnectionSchema.and(
@@ -179,24 +180,44 @@ async function check(config: JsonObject): Promise<CheckResult> {
   const parsed = parseConfig(config);
   const client = await connectPg(parsed);
   try {
+    // pg.Client serializes queued queries itself, but parallel calls on one
+    // client are deprecated; run the preflight checks in order.
     const wal = await client.query<{ wal_level: string }>("show wal_level");
-    if (wal.rows[0]?.wal_level !== "logical") {
-      return {
-        status: "FAILED",
-        message: "wal_level must be logical; set postgres -c wal_level=logical and restart",
-      };
-    }
     const slots = await client.query<{ max_replication_slots: string }>("show max_replication_slots");
-    if (Number(slots.rows[0]?.max_replication_slots ?? 0) < 1) {
-      return { status: "FAILED", message: "max_replication_slots must be at least 1" };
-    }
+    const senders = await client.query<{ max_wal_senders: string }>("show max_wal_senders");
+    const used = await client.query<{ n: number }>("select count(*)::int as n from pg_replication_slots");
     const identity = await client.query<{ rolreplication: boolean; rolsuper: boolean }>(
       "select rolreplication, rolsuper from pg_roles where rolname = current_user",
     );
-    if (!identity.rows[0]?.rolreplication && !identity.rows[0]?.rolsuper) {
-      return { status: "FAILED", message: "current user needs REPLICATION or superuser" };
-    }
-    return { status: "SUCCEEDED", message: "logical replication available" };
+    const recovery = await client.query<{ in_recovery: boolean }>("select pg_is_in_recovery() as in_recovery");
+    const retention = await client.query<{ setting: string }>(
+      "select setting from pg_settings where name = 'max_slot_wal_keep_size'",
+    );
+    const slot = await client.query<{
+      slot_type: string;
+      plugin: string | null;
+      active: boolean;
+      wal_status: string | null;
+    }>("select slot_type, plugin, active, wal_status from pg_replication_slots where slot_name = $1", [parsed.slot]);
+    const existing = slot.rows[0];
+    return evaluateCdcPreflight({
+      walLevel: wal.rows[0]?.wal_level ?? "",
+      maxReplicationSlots: Number(slots.rows[0]?.max_replication_slots ?? 0),
+      maxWalSenders: Number(senders.rows[0]?.max_wal_senders ?? 0),
+      usedReplicationSlots: used.rows[0]?.n ?? 0,
+      role: identity.rows[0] ?? null,
+      inRecovery: recovery.rows[0]?.in_recovery ?? false,
+      maxSlotWalKeepSizeMb: retention.rows[0] ? Number(retention.rows[0].setting) : null,
+      configuredSlot: parsed.slot,
+      slot: existing
+        ? {
+            slotType: existing.slot_type,
+            plugin: existing.plugin,
+            active: existing.active,
+            walStatus: existing.wal_status,
+          }
+        : null,
+    });
   } finally {
     await client.end();
   }
