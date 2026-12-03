@@ -1,10 +1,11 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.12`  
+**Current version:** `1.0.0-beta.13`
+
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `feature/ha-drain-failover` against [`PLAN.md`](PLAN.md),
-[`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), after the v1 scope decisions
-merged at `1.0.0-beta.12`.
+**Last cross-checked:** 2026-12-03 on `main` at `7ddd047` (`1.0.0-beta.13`) against
+[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including
+the released HA drain/failover changes.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -18,15 +19,15 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 
 | Wave | Starts when | Work | Gate |
 |---|---|---|---|
-| 0 Baseline | immediate | Pull the beta 12 release; merge PR #20/#21/#22/#23; re-check PLAN/PRD/IMPLEMENTATION; record scope decisions in section 0. | Checklist stamped for beta 12; scope decisions recorded. |
+| 0 Baseline | immediate | Pull the beta 13 release; re-check PLAN/PRD/IMPLEMENTATION; keep scope decisions current. | Checklist stamped for beta 13; scope decisions recorded. |
 | 1 Correctness | Wave 0 | Log-retention/slot/privilege preflight; type-mapping matrix; crash/retry, migration, rollback, and backup/restore tests. | Every section 2 correctness item checked; CI green. |
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Wave 2 HA drain/failover: implementation and integration tests are complete;
-multi-replica process-kill and cluster verification remain. Wave 1 migration reruns at schema freeze.
+**Current focus:** Beta 13 is released. Next: multi-replica process-kill and cluster HA verification,
+then deployment smoke tests. Wave 1 migration reruns at schema freeze.
 
-- [x] Pull `main` at `1.0.0-beta.12`.
+- [x] Pull `main` at `1.0.0-beta.13`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
 - [x] Merge the configurable-auth, CDC preflight, and audit PRs.
 - [x] Record the section 0 scope decisions.
@@ -144,8 +145,9 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 #### HA verification evidence (2026-12-03)
 
 Implementation is in `src/db/queue.ts`, `src/runtime/worker.ts`, `src/api/server.ts`,
-`src/api/main.ts`, `src/scheduler/scheduler.ts`, and the Helm/Compose manifests. This evidence is
-in-process/integration evidence; multi-replica process-kill and cluster evidence remain open.
+`src/api/main.ts`, `src/scheduler/scheduler.ts`, and the Helm/Compose manifests. It shipped in
+`1.0.0-beta.13`. This evidence is in-process/integration evidence; multi-replica process-kill and
+cluster evidence remain open.
 
 | Check | Command or test | Result |
 |---|---|---|
@@ -155,7 +157,7 @@ in-process/integration evidence; multi-replica process-kill and cluster evidence
 | Scheduler leadership failover | `tests/integration/phase2.test.ts` — "fails scheduler leadership over when the lock holder exits" | Pass: the pass is skipped while another client holds the advisory lock and resumes after release. |
 | Affected suites | `bun test tests/integration/retry.test.ts tests/integration/api.test.ts tests/integration/audit.test.ts tests/integration/phase2.test.ts` | 33 pass, 0 fail. |
 | Static checks | `bun run typecheck`; `node scripts/verify.mjs`; `git diff --check` | Pass. |
-| Chart and Compose rendering | `helm template`; `docker compose config` | Not run: `helm` and `docker` are unavailable in this environment. |
+| Chart and Compose rendering | `helm lint`; `helm template`; Compose YAML parse | Pass on beta.13: the chart lints and renders with required values; Compose YAML parses. `docker compose config` was not run because Docker is unavailable. |
 | Multi-replica rolling restart and pod kill | Requires a cluster | Open. |
 | `SIGTERM` in-flight drain path | Requires a spawned API process under load | Open; readiness route behavior is covered. |
 
@@ -248,6 +250,20 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Beta 13 release evidence (2026-12-03)
+
+| Check | Evidence | Result |
+|---|---|---|
+| Tag | `v1.0.0-beta.13` at `820f723` (PR #32) | Published as a prerelease at 2026-12-03T04:33:36Z. |
+| Release verification | [Release run 47036156594](https://github.com/sgsaravana/gasbyte/actions/runs/47036156594), `verify` job | Pass: type check, version/doc verify, full automated suite, end-to-end smoke, production build. |
+| Image publication | Release run `publish` job | Pass: multi-architecture image built and pushed to GHCR; version references updated on `main`. |
+| Post-release `main` | `7ddd047 chore: release 1.0.0-beta.13` | Pass: package, README, PLAN, PRD, IMPLEMENTATION, Dockerfile, Compose, and Helm all report `1.0.0-beta.13`. |
+| Local checks on `main` | `bun run typecheck`; `node scripts/verify.mjs`; `helm lint`; `helm template` | Pass. Compose YAML parses; `docker compose config` unavailable. |
+| Version-bump CI | No workflow run for `7ddd047` | The release workflow pushes with `GITHUB_TOKEN`, which does not trigger CI. The tag passed release verification; local checks cover the version-only commit. |
+
+Release notes list the HA feature and earlier fixes, but do not state the remaining multi-replica
+and cluster HA verification limit. The stable gate remains unsatisfied.
 
 These are the non-negotiable gates from PLAN section 8 and PRD section 9. Run them on the exact
 release commit, then again on the tagged commit/image.

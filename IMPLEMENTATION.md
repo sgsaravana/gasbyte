@@ -2,9 +2,10 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.0.0-beta.13`. The current release adds data quality checks, dependency-ordered SQL
+**Status:** `1.0.0-beta.13`. The current release adds API readiness/drain, worker lease-attempt
+fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
-reporting to the CDC and scale work. **198 automated tests across 22 files plus a three-process end-to-end smoke pass.**
+reporting. **201 automated tests across 22 files plus a three-process end-to-end smoke pass.**
 
 ---
 
@@ -150,7 +151,7 @@ provider integration.
 | Cluster-native runner | Deferred | No cluster or container daemon to verify lifecycle |
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
 | Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
-| High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover are implemented and covered by integration tests; multi-replica process-kill and cluster verification remain |
+| High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover shipped in beta.13 and are covered by integration tests; multi-replica process-kill and cluster verification remain |
 | 100k rows/s | ~26k rows/s | Measured honestly; batched or binary transport is the optimization path |
 | Container-isolated connectors | Deferred | No sandbox runtime in this environment |
 

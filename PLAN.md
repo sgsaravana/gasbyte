@@ -36,6 +36,7 @@ The core invariants across all phases:
 ### Delivered
 
 - Durable queue, leases, retries, cancellation, timeouts, and job history.
+- API readiness/drain, worker lease-attempt fencing, and scheduler advisory-lock failover.
 - Manual, interval, and calendar schedules with leader election.
 - Schema discovery, manual approval, additive propagation, and pause policies.
 - Relational source and destination connectors; HTTP source; declarative connectors; compatibility
@@ -56,7 +57,7 @@ The core invariants across all phases:
 | Gate | Result |
 |---|---|
 | Type check | clean |
-| Automated suite | 198 tests across 22 files; 18 need live database credentials |
+| Automated suite | 201 tests across 22 files; 18 need live database credentials |
 | End-to-end smoke | pass |
 | Production UI build | pass |
 | Deployment manifest parse | pass |
