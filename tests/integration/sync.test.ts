@@ -55,6 +55,55 @@ async function sync(
   );
 }
 
+async function fullRefreshFailure(
+  write: "append" | "overwrite" | "overwrite_deduped",
+  label: string,
+): Promise<void> {
+  const target = await connection(label, "full_refresh", write);
+  const initial = await sync(target);
+  expect(initial.status).toBe("succeeded");
+  const baseline = await destCount(env, "items", target.schema);
+
+  const failRow = await env.db.query<{ id: string }>(
+    "select id::text as id from src.items order by ctid offset 14 limit 1",
+  );
+  const failId = Number(failRow.rows[0]?.id);
+  await env.db.query(
+    `create or replace function ${target.schema}.reject_fail() returns trigger language plpgsql as $$
+     begin
+       if new.id = ${failId} then
+         raise exception 'forced destination failure';
+       end if;
+       return new;
+     end;
+     $$`,
+  );
+  await env.db.query(
+    `create trigger reject_fail before insert on ${target.schema}.items
+     for each row execute function ${target.schema}.reject_fail()`,
+  );
+  try {
+    const committed = { state: null as StreamState | null };
+    const failed = await sync(target, 10, async (info) => {
+      committed.state = info.state;
+    });
+    expect(failed.status).toBe("failed");
+    expect(committed.state).not.toBeNull();
+    expect(await destCount(env, "items", target.schema)).toBe(write === "append" ? baseline + 10 : 10);
+  } finally {
+    await env.db.query(`drop trigger if exists reject_fail on ${target.schema}.items`);
+    await env.db.query(`drop function if exists ${target.schema}.reject_fail()`);
+  }
+
+  const resumed = await sync(target, 10);
+  expect(resumed.status).toBe("succeeded");
+  const expectedFinal = write === "append" ? baseline * 2 : baseline;
+  expect(await destCount(env, "items", target.schema)).toBe(expectedFinal);
+  expect(await destCount(env, "items__history", target.schema)).toBe(
+    write === "overwrite_deduped" ? expectedFinal : 0,
+  );
+}
+
 describe("sync engine against real Postgres", () => {
   beforeAll(async () => {
     env = await startEnv();
@@ -224,5 +273,17 @@ describe("sync engine against real Postgres", () => {
     expect(resumed.status).toBe("succeeded");
     expect(await destCount(env, "items", target.schema)).toBe(baseline + 20);
     expect(await destCount(env, "items__history", target.schema)).toBe(baseline + 20);
+  }, 120_000);
+
+  it("keeps the checkpoint at the last committed batch for append full refresh", async () => {
+    await fullRefreshFailure("append", "fail-append");
+  }, 120_000);
+
+  it("restarts overwrite full refresh after a destination failure", async () => {
+    await fullRefreshFailure("overwrite", "fail-overwrite");
+  }, 120_000);
+
+  it("restarts overwrite_deduped full refresh after a destination failure", async () => {
+    await fullRefreshFailure("overwrite_deduped", "fail-overwrite-deduped");
   }, 120_000);
 });
