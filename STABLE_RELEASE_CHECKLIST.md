@@ -1,12 +1,11 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.13`
+**Current version:** `1.0.0-beta.14`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `chore/observability-ci-gates` at `ec9f598`
-(`1.0.0-beta.13` plus the release-gate, CI, and observability slice) against
-[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the
-released HA drain/failover changes.
+**Last cross-checked:** 2026-12-03 on `chore/beta-14-checklist` based on `main` at `0d97470`
+(`1.0.0-beta.14`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the released HA drain/failover changes.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -25,13 +24,14 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta 13 is released. Process-level HA kill/failover, the route-level audit and RBAC
-matrices, rollback documentation, capacity guidance, retention/DR documentation, and chart auth
-guards are in place. CI now renders and parses the chart and runs the process-level HA harness. Next:
-cluster rolling restart, pod-kill, and Service-routing verification, then deployment smoke tests and
-the oauth2-proxy staging gate. Wave 1 migration reruns at schema freeze.
+**Current focus:** Beta 14 is released and the multi-architecture image is verified. Process-level HA
+kill/failover, the route-level audit and RBAC matrices, rollback documentation, capacity guidance,
+retention/DR documentation, and chart auth guards are in place. CI renders and parses the chart and
+runs the process-level HA harness. Next: cluster rolling restart, pod-kill, and Service-routing
+verification, then compose and staged deployment smoke tests and the oauth2-proxy staging gate.
+Wave 1 migration reruns at schema freeze.
 
-- [x] Pull `main` at `1.0.0-beta.13`.
+- [x] Pull `main` at `1.0.0-beta.14`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
 - [x] Merge the configurable-auth, CDC preflight, and audit PRs.
 - [x] Record the section 0 scope decisions.
@@ -125,6 +125,8 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
 - [ ] Test migration from the latest beta.12 schema to the release schema. The beta 12 baseline
       harness is in place; rerun it against the frozen release migrations.
+      Beta.14 rerun: `bun test tests/integration/migration.test.ts` → 2 pass, 0 fail. Stays open
+      until migrations freeze for `1.0.0`.
 - [x] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
 - [x] Document and test rollback behavior for the release image and database migration.
       [`ROLLBACK.md`](ROLLBACK.md) documents the forward-only, additive migration policy, the image
@@ -156,7 +158,10 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
 - [ ] Verify the oauth2-proxy example end to end (see section 3).
 - [ ] Verify compose deployment with the release image.
-- [ ] Verify the published multi-architecture image, not only the local build.
+- [x] Verify the published multi-architecture image, not only the local build. The
+      `1.0.0-beta.14` OCI index resolves to `linux/amd64` (`sha256:023fc164…`) and `linux/arm64`
+      (`sha256:7726aefd…`). The config blob was unreachable from this network, so the embedded
+      version label is not verified; runtime smoke remains under the published-image gate.
 
 #### HA verification evidence (2026-12-03)
 
@@ -283,8 +288,13 @@ The configurable-auth branch must be merged and validated before the stable rele
 - [ ] Verify admin, editor, and viewer permissions against the real ingress.
 - [ ] Verify session expiry returns the UI to the ingress login flow.
 - [ ] Verify sign-out clears the oauth2-proxy session and uses the configured sign-out URL.
-- [ ] Verify the token mode still works for CLI and API clients.
-- [ ] Verify `proxy` mode with `GASBYTE_AUTH_ALLOW_TOKEN=true` for CLI access via port-forward, if supported.
+- [x] Verify the token mode still works for CLI and API clients. API coverage passes in the suite
+      and e2e; a live CLI run returned `{"sources":[]}` with a valid token and exited 1 with
+      “invalid or missing API token” for a wrong one.
+- [x] Verify `proxy` mode with `GASBYTE_AUTH_ALLOW_TOKEN=true` for CLI access via port-forward, if supported.
+      Against a live loopback listener the CLI bearer token succeeds with `allowToken=true` and is
+      rejected with `allowToken=false` (“missing X-Auth-Request-Email from authentication proxy”).
+      Port-forward transport itself was not exercised.
 - [x] Verify Helm renders with `auth.mode=proxy` and no `apiToken`. The CI proxy render omits
       `apiToken`; the chart only requires it when `auth.mode=token`.
 - [ ] Confirm the browser UI has no token prompt in proxy mode and still prompts in token mode.
@@ -310,6 +320,18 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Beta 14 release evidence (2026-12-03)
+
+| Check | Evidence | Result |
+|---|---|---|
+| Tag | `v1.0.0-beta.14` at `4384733` (PR #38) | Published as a prerelease. |
+| Release verification | [Release run 47051130545](https://github.com/sgsaravana/gasbyte/actions/runs/47051130545) | Pass: type check, version/doc verify, full automated suite, end-to-end smoke, production build. |
+| Image publication | GHCR `1.0.0-beta.14` OCI index | Pass: `linux/amd64` `sha256:023fc164…`, `linux/arm64` `sha256:7726aefd…`. |
+| Post-release `main` | `0d97470 chore: release 1.0.0-beta.14` | Pass: `node scripts/verify.mjs` reports every reference at `1.0.0-beta.14`. |
+| Local checks on `main` | `bun run typecheck`; `bun test`; `bun run build`; `helm lint`; `helm template`; `verify-manifests` | Pass: 210 tests (192 pass, 18 live-service skipped), unminified build 1,013.67 kB, 13 manifest documents parse. |
+| Image label | GHCR config blob | Not read: the blob download timed out from this network. Tag and both architectures are verified from the index. |
+| Version-bump CI | No workflow run for `0d97470` | The release workflow pushes with `GITHUB_TOKEN`, so the version-only commit has no CI; the tag run passed. |
 
 ### Beta 13 release evidence (2026-12-03)
 
@@ -339,7 +361,8 @@ release commit, then again on the tagged commit/image.
 - [ ] Tag `v1.0.0` and run the release workflow.
 - [ ] Smoke-test the published `1.0.0` image and chart, including the GitHub Container Registry pull path.
 - [ ] Publish release notes with the support matrix, known limits, and accepted deferrals.
-- [ ] Confirm ignored local research documents remain outside version control.
+- [x] Confirm ignored local research documents remain outside version control. `.gitignore` excludes
+      `/docs/`; `git ls-files docs` returns no tracked files.
 
 ## 6. Exit criteria
 
