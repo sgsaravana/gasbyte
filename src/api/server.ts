@@ -99,6 +99,7 @@ export interface ServerOptions {
   workspaceId: string;
   apiToken?: string;
   auth?: AuthConfig;
+  isDraining?: () => boolean;
   webRoot?: string;
   logger?: boolean;
 }
@@ -272,7 +273,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (!request.url.startsWith("/api/")) return;
     const startedAt = performance.now();
     const path = request.url.split("?")[0];
-    if (path === "/api/health" || path === "/api/auth/config") return;
+    if (path === "/api/health" || path === "/api/ready" || path === "/api/auth/config") return;
 
     const header = request.headers.authorization;
     const bearerToken = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
@@ -360,6 +361,18 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   app.get("/api/health", async () => ({ status: "ok", version: VERSION }));
+
+  app.get("/api/ready", async (_request, reply) => {
+    if (options.isDraining?.()) {
+      return reply.code(503).send({ status: "draining" });
+    }
+    try {
+      await options.db.query("select 1");
+      return { status: "ready" };
+    } catch {
+      return reply.code(503).send({ status: "unavailable" });
+    }
+  });
 
   app.get("/api/auth/config", async () => ({
     mode: authConfig.mode,

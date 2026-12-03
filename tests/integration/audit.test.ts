@@ -192,8 +192,9 @@ describe("audit logging", () => {
     expect(denied.statusCode).toBe(403);
   });
 
-  it("exempts health and metrics from request auditing", async () => {
+  it("exempts health, readiness, and metrics from request auditing", async () => {
     await app.inject({ method: "GET", url: "/api/health" });
+    await app.inject({ method: "GET", url: "/api/ready" });
     await app.inject({ method: "GET", url: "/api/metrics", headers: auth });
     expect(await auditRows()).toHaveLength(0);
   });

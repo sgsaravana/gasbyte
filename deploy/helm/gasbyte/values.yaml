@@ -6,17 +6,24 @@ image:
 api:
   replicas: 1
   port: 3000
+  # Readiness drains for this long after SIGTERM before the listener closes.
+  drainMs: 10000
+  terminationGraceSeconds: 60
 
 worker:
   replicas: 1
   concurrency: 2
   pollMs: 1000
   logRetentionDays: 14
+  # Workers finish their current job; expired leases are recovered by a peer.
+  terminationGraceSeconds: 300
 
 scheduler:
   replicas: 1
   intervalMs: 15000
   graceSeconds: 300
+  # The scheduler stops after the current pass.
+  terminationGraceSeconds: 60
 
 # Required. Example: postgres://gasbyte:secret@postgres:5432/gasbyte
 databaseUrl: ""

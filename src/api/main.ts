@@ -6,6 +6,8 @@ const auth = authConfigFromEnv(process.env);
 const runtime = await bootstrap();
 const port = Number(process.env.GASBYTE_PORT ?? 3000);
 const host = process.env.GASBYTE_HOST ?? "0.0.0.0";
+const drainMs = Math.max(0, Number(process.env.GASBYTE_DRAIN_MS ?? 10000));
+let draining = false;
 
 if (auth.mode === "proxy" && auth.trustedProxies.allowAll) {
   console.warn("GASBYTE_AUTH_TRUSTED_PROXIES=* trusts any peer; only use this on a trusted network");
@@ -20,6 +22,7 @@ const app = await buildServer({
   workspaceId: runtime.workspace.id,
   apiToken: runtime.apiToken,
   auth,
+  isDraining: () => draining,
   webRoot: process.env.GASBYTE_WEB_ROOT,
 });
 
@@ -34,7 +37,13 @@ let shuttingDown = false;
 const shutdown = async (signal: string): Promise<void> => {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`received ${signal}, shutting down`);
+  draining = true;
+  console.log(`received ${signal}, draining for ${drainMs}ms`);
+  if (drainMs > 0) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, drainMs);
+    await promise;
+  }
   await app.close();
   await runtime.db.close();
   process.exit(0);

@@ -44,12 +44,11 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   if (!job) return { processed: false };
 
   if (job.cancel_requested) {
-    await finishJob(deps.db, job.id, "cancelled");
+    await finishJob(deps.db, job.id, "cancelled", undefined, job.attempts);
     return { processed: true, jobId: job.id, status: "cancelled" };
   }
 
   const attempt = await startAttempt(deps.db, job);
-  await markRunning(deps.db, job.id);
 
   let logTail: Promise<void> = Promise.resolve();
   const log = (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string): void => {
@@ -61,6 +60,16 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
       .catch(() => undefined);
   };
 
+  if (!(await markRunning(deps.db, job.id, job.attempts))) {
+    log("WARN", "lease lost before the attempt started");
+    await finishAttempt(deps.db, attempt.id, "failed", { records: 0, bytes: 0 }, {
+      class: "platform",
+      message: "lease lost before run",
+    });
+    await logTail;
+    return { processed: true, jobId: job.id, status: "failed", attempts: job.attempts };
+  }
+
   const controller = new AbortController();
   const timeoutSeconds = Math.max(1, job.timeout_seconds ?? 86_400);
   let timedOut = false;
@@ -69,7 +78,11 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     controller.abort();
   }, Math.min(timeoutSeconds * 1000, 2_147_483_647));
   const heartbeatTimer = setInterval(() => {
-    void heartbeat(deps.db, job.id).catch(() => undefined);
+    void heartbeat(deps.db, job.id, job.attempts)
+      .then((held) => {
+        if (!held) controller.abort();
+      })
+      .catch(() => undefined);
   }, 15_000);
   const cancelTimer = setInterval(() => {
     void isCancelRequested(deps.db, job.id)
@@ -119,31 +132,39 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
 
   if (result.status === "succeeded") {
     await finishAttempt(deps.db, attempt.id, "succeeded", stats);
-    await finishJob(deps.db, job.id, "succeeded");
-    log("INFO", `attempt ${attempt.n} succeeded`);
-    await sendAlert(deps.db, job.workspace_id, "sync_succeeded", {
-      connection: { id: job.connection_id },
-      job: { id: job.id, records: result.records, bytes: result.bytes },
-    });
+    if (await finishJob(deps.db, job.id, "succeeded", undefined, job.attempts)) {
+      log("INFO", `attempt ${attempt.n} succeeded`);
+      await sendAlert(deps.db, job.workspace_id, "sync_succeeded", {
+        connection: { id: job.connection_id },
+        job: { id: job.id, records: result.records, bytes: result.bytes },
+      });
+    } else {
+      log("WARN", `attempt ${attempt.n} succeeded but the lease was lost; another worker owns the job`);
+    }
   } else if (result.status === "cancelled") {
     await finishAttempt(deps.db, attempt.id, "cancelled", stats, { class: "cancelled", message: "cancelled" });
-    await finishJob(deps.db, job.id, "cancelled", { class: "cancelled", message: "cancelled" });
-    log("WARN", `attempt ${attempt.n} cancelled`);
+    if (await finishJob(deps.db, job.id, "cancelled", { class: "cancelled", message: "cancelled" }, job.attempts)) {
+      log("WARN", `attempt ${attempt.n} cancelled`);
+    }
   } else {
     const error = { class: result.errorClass ?? "platform", message: result.message ?? "unknown error" };
     await finishAttempt(deps.db, attempt.id, "failed", stats, error);
     if (result.retryable === true && job.attempts < job.max_attempts) {
       const delay = backoffSeconds(job.attempts);
-      log("WARN", `attempt ${attempt.n} failed (${error.class}); retrying in ${delay}s`);
-      await scheduleRetry(deps.db, job.id, error, delay);
-    } else {
+      if (await scheduleRetry(deps.db, job.id, error, delay, job.attempts)) {
+        log("WARN", `attempt ${attempt.n} failed (${error.class}); retrying in ${delay}s`);
+      } else {
+        log("WARN", `attempt ${attempt.n} failed but the lease was lost; another worker owns the job`);
+      }
+    } else if (await finishJob(deps.db, job.id, "failed", error, job.attempts)) {
       log("ERROR", `attempt ${attempt.n} failed permanently: ${error.message}`);
-      await finishJob(deps.db, job.id, "failed", error);
       await sendAlert(deps.db, job.workspace_id, "job_failed", {
         connection: { id: job.connection_id },
         job: { id: job.id, attempts: job.attempts },
         error,
       });
+    } else {
+      log("WARN", `attempt ${attempt.n} failed but the lease was lost; another worker owns the job`);
     }
   }
 

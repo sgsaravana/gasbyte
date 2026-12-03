@@ -17,6 +17,7 @@ spec:
         {{- include "gasbyte.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: api
     spec:
+      terminationGracePeriodSeconds: {{ .Values.api.terminationGraceSeconds }}
       containers:
         - name: api
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -33,6 +34,8 @@ spec:
               value: "0.0.0.0"
             - name: GASBYTE_PORT
               value: {{ .Values.api.port | quote }}
+            - name: GASBYTE_DRAIN_MS
+              value: {{ .Values.api.drainMs | quote }}
             - name: GASBYTE_DATA_DIR
               value: /app/data
             - name: GASBYTE_AUTH_MODE
@@ -55,10 +58,11 @@ spec:
               value: {{ .Values.schemaCheckSeconds | quote }}
           readinessProbe:
             httpGet:
-              path: /api/health
+              path: /api/ready
               port: http
             initialDelaySeconds: 5
             periodSeconds: 5
+            failureThreshold: 1
           livenessProbe:
             httpGet:
               path: /api/health

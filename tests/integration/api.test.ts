@@ -11,6 +11,7 @@ let app: FastifyInstance;
 let proxyApp: FastifyInstance;
 const token = "test-token-123";
 const auth = { authorization: `Bearer ${token}` };
+let draining = false;
 
 async function json(response: { body: string }): Promise<Record<string, unknown>> {
   return JSON.parse(response.body) as Record<string, unknown>;
@@ -25,6 +26,7 @@ describe("REST API", () => {
       secretBox: env.secretBox,
       workspaceId: env.workspace.id,
       apiToken: token,
+      isDraining: () => draining,
       logger: false,
       webRoot: "/nonexistent",
     });
@@ -57,6 +59,22 @@ describe("REST API", () => {
   it("requires a token", async () => {
     const response = await app.inject({ method: "GET", url: "/api/connections" });
     expect(response.statusCode).toBe(401);
+  });
+
+  it("reports readiness and fails it while draining", async () => {
+    try {
+      draining = false;
+      const ready = await app.inject({ method: "GET", url: "/api/ready" });
+      expect(ready.statusCode).toBe(200);
+      expect((await json(ready)).status).toBe("ready");
+
+      draining = true;
+      const drainingResponse = await app.inject({ method: "GET", url: "/api/ready" });
+      expect(drainingResponse.statusCode).toBe(503);
+      expect((await json(drainingResponse)).status).toBe("draining");
+    } finally {
+      draining = false;
+    }
   });
 
   it("creates endpoints and runs a sync through the queue", async () => {
