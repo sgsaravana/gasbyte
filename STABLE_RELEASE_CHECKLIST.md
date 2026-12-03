@@ -109,7 +109,8 @@ presenting unfinished behavior as complete is.
 - [x] Re-run crash/retry tests proving no silent data loss and bounded duplication.
 - [x] Verify destination-commit-before-checkpoint ordering on all supported write modes.
 - [x] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
-- [ ] Test migration from the latest beta.12 schema to the release schema.
+- [ ] Test migration from the latest beta.12 schema to the release schema. The beta 12 baseline
+      harness is in place; rerun it against the frozen release migrations.
 - [x] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
 - [ ] Document and test rollback behavior for the release image and database migration.
 

@@ -61,6 +61,30 @@ async function startServer(options: { logicalReplication?: boolean } = {}): Prom
   throw lastError;
 }
 
+export interface BareTestEnv {
+  db: Db;
+  url: string;
+  stop: () => Promise<void>;
+}
+
+/** Start an embedded Postgres with no schema applied, for migration tests. */
+export async function startBareEnv(options: { logicalReplication?: boolean } = {}): Promise<BareTestEnv> {
+  const { server, url, dir } = await startServer(options);
+  const db = new Db({ connectionString: url, max: 8 });
+  return {
+    db,
+    url,
+    stop: async () => {
+      await db.close();
+      try {
+        await server.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
 export async function startEnv(options: { logicalReplication?: boolean } = {}): Promise<TestEnv> {
   const { server, url, dir } = await startServer(options);
   const db = new Db({ connectionString: url, max: 8 });
