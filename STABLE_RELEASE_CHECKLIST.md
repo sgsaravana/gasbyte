@@ -159,7 +159,9 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Render the Helm chart with stable values and parse every manifest. CI runs `helm lint` and
       renders token and proxy values, then `scripts/verify-manifests.ts` parses both renders, Compose,
       and the example NetworkPolicy. Verified locally with Helm 3.16.4 (13 manifest documents).
-- [ ] Apply the chart and ingress example to a real cluster.
+- [ ] Apply the chart and ingress example to a real cluster. The chart was reported deployed on an
+      existing EKS cluster behind shared Google Workspace SSO, but the provided ingress example was
+      not applied and the result was not verified; the gate stays open.
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
 - [ ] Verify the oauth2-proxy example end to end (see section 3).
 - [ ] Verify compose deployment with the release image.
@@ -325,6 +327,13 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Manual environment report (2026-12-03)
+
+The maintainer deployed the chart to an existing EKS cluster whose other applications sit behind the
+cluster's shared Google Workspace SSO. The provided oauth2-proxy/ingress example was not applied and
+no `TEST_PLAN.md` scenario was executed. This is recorded as a compatibility data point only; the
+chart + example-ingress gate and every scenario-level check remain open.
 
 ### Beta 14 release evidence (2026-12-03)
 

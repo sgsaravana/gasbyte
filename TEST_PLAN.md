@@ -427,6 +427,17 @@ NetworkPolicy.*
 
 Deploy oauth2-proxy and upgrade Gasbyte to proxy mode.
 
+If the cluster already fronts applications with a shared Google SSO, skip the bundled oauth2-proxy
+and configure Gasbyte for the header that layer injects:
+
+- Set `auth.header` to a plain email header (for example `X-Auth-Request-Email`). An ALB OIDC layer
+  only passes `x-amzn-oidc-data` (a JWT); Gasbyte does not parse it, so a header-injecting proxy is
+  required.
+- Set `auth.trustedProxies` to the shared ingress/controller pod CIDR.
+- Confirm the shared layer strips client-supplied copies of that header.
+- Then run AUTH-1..AUTH-8, replacing the oauth2-proxy-specific sign-in/sign-out steps with the shared
+  SSO flow.
+
 ### 5.1 Create the OAuth secret and deploy oauth2-proxy
 
 ```bash
