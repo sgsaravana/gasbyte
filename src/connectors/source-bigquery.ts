@@ -442,10 +442,50 @@ async function* readStream(
   yield* readFullRefresh(client, config, stream, table, selectList, batchSize, state, ctx);
 }
 
+async function countRecords(
+  config: JsonObject,
+  stream: ConfiguredStream,
+  state: StreamState | undefined,
+  ctx: ConnectorContext,
+): Promise<number | null> {
+  const parsed = parseConfig(config);
+  if (ctx.signal.aborted) throw new CancelledError();
+  const client = createBigQueryClient(parsed);
+  const properties = stream.jsonSchema.properties ?? {};
+  const table = qualifiedBigQueryTableIn(parsed, stream.namespace, stream.name);
+  let where = "";
+  if (stream.syncMode.read === "incremental") {
+    if (!stream.cursor) return null;
+    const cursorIdent = quoteIdent(stream.cursor);
+    const primaryKey = stream.primaryKey[0] ?? [];
+    const pkIdents = primaryKey.map(quoteIdent);
+    const initial = incrementalState(state);
+    let lastCursor = initial.cursor;
+    let lastPk = Array.isArray(initial.primary_key) ? initial.primary_key : [];
+    if (lastPk.length !== pkIdents.length) lastPk = [];
+    if (lastCursor === undefined) {
+      where = `where ${cursorIdent} is not null`;
+    } else if (pkIdents.length > 0 && lastPk.length === pkIdents.length) {
+      const cursorLiteral = bigQueryFilterLiteral(lastCursor, properties[stream.cursor] ?? {});
+      const pkPart = keysetPredicate(primaryKey, lastPk, properties);
+      where = `where (${cursorIdent} > ${cursorLiteral} or (${cursorIdent} = ${cursorLiteral} and ${pkPart}))`;
+    } else {
+      where = `where ${cursorIdent} > ${bigQueryFilterLiteral(lastCursor, properties[stream.cursor] ?? {})}`;
+    }
+  }
+  const rows = await queryRows<{ record_count: number | string }>(
+    client,
+    parsed,
+    `select count(*) as record_count from ${table} ${where}`,
+  );
+  return Number(rows[0]?.record_count ?? 0);
+}
+
 export const sourceBigQuery: SourceConnector = {
   spec,
   check,
   discover,
+  countRecords,
   read,
 };
 

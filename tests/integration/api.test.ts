@@ -133,6 +133,9 @@ describe("REST API", () => {
     const logsResponse = await app.inject({ method: "GET", url: `/api/jobs/${job.id}/logs`, headers: auth });
     const logs = (await json(logsResponse)).logs as Array<{ message: string }>;
     expect(logs.some((log) => log.message.includes("sync finished"))).toBe(true);
+    expect(
+      logs.some((log) => log.message.includes("starting incremental/append_deduped (60 records)")),
+    ).toBe(true);
 
     const connections = await app.inject({ method: "GET", url: "/api/connections", headers: auth });
     const list = (await json(connections)).connections as Array<{ name: string; stream_count: number }>;
@@ -243,6 +246,62 @@ describe("REST API", () => {
     });
     expect(missing.statusCode).toBe(400);
     expect(missing.body).toContain("not found in source");
+  }, 120_000);
+
+  it("removes a stream and its checkpoints while keeping the last stream", async () => {
+    const connection = await env.db.query<{ id: string }>(
+      "select id from connections where workspace_id = $1 and name = 'api-sync'",
+      [env.workspace.id],
+    );
+    const connectionId = connection.rows[0]!.id;
+    await env.db.query(
+      `insert into states (connection_id, namespace, stream, version, data)
+       values ($1, 'src', 'api_extra', 1, '{}'::jsonb)`,
+      [connectionId],
+    );
+    await env.db.query(
+      `insert into cdc_status (connection_id, namespace, stream, slot, last_lsn)
+       values ($1, 'src', 'api_extra', 'slot', '0/0')`,
+      [connectionId],
+    );
+    await env.db.query(
+      `insert into quality_checks (id, workspace_id, connection_id, namespace, stream, name, kind, config)
+       values ($1, $2, $3, 'src', 'api_extra', 'api-extra-present', 'row_count', '{"min":1}'::jsonb)`,
+      [randomUUID(), env.workspace.id, connectionId],
+    );
+
+    const removed = await app.inject({
+      method: "DELETE",
+      url: "/api/connections/api-sync/streams/src/api_extra",
+      headers: auth,
+    });
+    expect(removed.statusCode).toBe(204);
+
+    const bundle = await app.inject({ method: "GET", url: "/api/connections/api-sync", headers: auth });
+    const streams = (await json(bundle)).streams as Array<{ namespace: string; stream: string }>;
+    expect(streams.some((stream) => stream.namespace === "src" && stream.stream === "api_extra")).toBe(false);
+    expect(streams.some((stream) => stream.namespace === "src" && stream.stream === "items")).toBe(true);
+
+    const state = await env.db.query("select 1 from states where connection_id = $1 and namespace = 'src' and stream = 'api_extra'", [
+      connectionId,
+    ]);
+    expect(state.rows).toHaveLength(0);
+    const cdc = await env.db.query("select 1 from cdc_status where connection_id = $1 and namespace = 'src' and stream = 'api_extra'", [
+      connectionId,
+    ]);
+    expect(cdc.rows).toHaveLength(0);
+    const quality = await env.db.query("select 1 from quality_checks where connection_id = $1 and namespace = 'src' and stream = 'api_extra'", [
+      connectionId,
+    ]);
+    expect(quality.rows).toHaveLength(0);
+
+    const last = await app.inject({
+      method: "DELETE",
+      url: "/api/connections/api-sync/streams/src/items",
+      headers: auth,
+    });
+    expect(last.statusCode).toBe(400);
+    expect(last.body).toContain("last stream");
   }, 120_000);
 
   it("updates endpoints and records connectivity checks", async () => {

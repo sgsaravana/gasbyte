@@ -423,9 +423,60 @@ async function* readIncremental(
   }
 }
 
+async function countRecords(
+  config: JsonObject,
+  stream: ConfiguredStream,
+  state: StreamState | undefined,
+  ctx: ConnectorContext,
+): Promise<number | null> {
+  const parsed = parseConfig(config);
+  const client = await connectMysql(parsed);
+  try {
+    if (ctx.signal.aborted) throw new CancelledError();
+    const table = qualified(stream.namespace, stream.name);
+    let where = "";
+    const params: unknown[] = [];
+    if (stream.syncMode.read === "incremental") {
+      if (!stream.cursor) return null;
+      const cursorIdent = quoteIdent(stream.cursor);
+      const primaryKey = stream.primaryKey[0] ?? [];
+      const pkIdents = primaryKey.map(quoteIdent);
+      let lastCursor: JsonValue | undefined;
+      let lastPk: JsonValue[] = [];
+      if (state?.data && typeof state.data === "object" && !Array.isArray(state.data)) {
+        const data = state.data as { incremental?: IncrementalState };
+        if (data.incremental) {
+          lastCursor = data.incremental.cursor;
+          lastPk = Array.isArray(data.incremental.primary_key) ? data.incremental.primary_key : [];
+        }
+      }
+      if (lastPk.length !== pkIdents.length) lastPk = [];
+      if (lastCursor === undefined) {
+        where = `where ${cursorIdent} is not null`;
+      } else if (pkIdents.length > 0 && lastPk.length === pkIdents.length) {
+        const tupleLeft = [cursorIdent, ...pkIdents].join(", ");
+        const tupleRight = placeholders(1 + pkIdents.length);
+        params.push(lastCursor, ...lastPk);
+        where = `where (${tupleLeft}) > (${tupleRight}) and ${cursorIdent} is not null`;
+      } else {
+        params.push(lastCursor);
+        where = `where ${cursorIdent} > ?`;
+      }
+    }
+    const [rows] = await client.query<RowDataPacket[]>(
+      `select count(*) as count from ${table} ${where}`,
+      params,
+    );
+    return Number(rows[0]?.count ?? 0);
+  } finally {
+    await client.end();
+  }
+}
+
 export const sourceMysql: SourceConnector = {
   spec,
   check,
   discover,
+  countRecords,
   read,
 };

@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
 reporting.
 
-**Status:** `1.0.0-beta.23`. The automated suite has 213 tests across 25 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.0.0-beta.25`. The automated suite has 213 tests across 25 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -69,9 +69,9 @@ reporting.
 
 - REST API with configurable authentication (bearer token, trusted ingress identity, or disabled) and
   role checks.
-- Web UI for connections, schema-driven connector forms, secret management, stream editing,
-  schedules, schema review, jobs (including stopping an active job), logs, quality, transforms,
-  usage, and the admin audit log.
+- Web UI for connections, schema-driven connector forms, secret management, stream editing and
+  removal, schedules, schema review, jobs (including stopping an active job), logs, quality,
+  transforms, usage, and the admin audit log.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.

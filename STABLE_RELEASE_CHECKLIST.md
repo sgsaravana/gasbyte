@@ -1,14 +1,15 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.22`
+**Current version:** `1.0.0-beta.24`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-04 on `main` at `c761f76`
-(`1.0.0-beta.22`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-04 on `main` at `9345331`
+(`1.0.0-beta.24`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
-connection-navigation reset behavior, and jobs-page spacing.
+connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellation, stream removal,
+sticky stream-picker headers, and per-stream record totals.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -30,13 +31,14 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta.22 is released on `main` at `c761f76`; PR #51 adds jobs-page spacing. The
-`feature/stop-job` branch adds the Jobs UI stop action and cancellation propagation through
-post-load phases; it does not change the support matrix or release scope. The automated and local
-verification gates pass. Remaining stable-release work is cluster deployment and
-rolling-restart verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google
-Workspace gate, browser auth and observability checks, and the `1.0.0` version, tag, and publish
-gates. The beta.12 migration rerun stays open until migrations freeze.
+**Current focus:** Beta.24 is released on `main` at `9345331`. It includes explicit stream removal,
+sticky add-streams headers, and per-stream record totals in sync logs. The
+`feature/stream-toggle-actions` branch adds a Sync toggle and keeps Save and remove controls on one
+line; no support-matrix or release-scope change. The automated and local verification gates pass.
+Remaining stable-release work is cluster deployment and rolling-restart verification, compose and
+staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate, browser auth and observability
+checks, and the `1.0.0` version, tag, and publish gates. The beta.12 migration rerun stays open until
+migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
