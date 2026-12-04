@@ -40,6 +40,7 @@ import { Button } from "./components/ui/button.tsx";
 import { Input } from "./components/ui/input.tsx";
 import { Textarea } from "./components/ui/textarea.tsx";
 import { Checkbox } from "./components/ui/checkbox.tsx";
+import { Switch } from "./components/ui/switch.tsx";
 import { Badge as UiBadge } from "./components/ui/badge.tsx";
 import {
   Table,
@@ -2641,14 +2642,14 @@ function ConnectionDetail(props: {
       ) : null}
 
       <p className="muted small">
-        Unchecking a stream skips it but keeps its settings. Use the remove button to delete the
+        Turning a stream off skips it but keeps its settings. Use the remove button to delete the
         stream configuration and checkpoint.
       </p>
 
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>On</TableHead>
+            <TableHead>Sync</TableHead>
             <TableHead>Stream</TableHead>
             <TableHead>Read</TableHead>
             <TableHead>Write</TableHead>
@@ -2749,7 +2750,12 @@ function StreamEditorRow(props: {
     <>
     <TableRow>
       <TableCell>
-        <Checkbox checked={selected} onCheckedChange={(checked) => setSelected(checked === true)} />
+        <Switch
+          checked={selected}
+          onCheckedChange={setSelected}
+          disabled={busy}
+          aria-label={`Sync ${row.namespace}.${row.stream}`}
+        />
       </TableCell>
       <TableCell>
         {row.namespace}.{row.stream}
@@ -2804,8 +2810,8 @@ function StreamEditorRow(props: {
           options={DELETE_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
         />
       </TableCell>
-      <TableCell>
-        <div className="row gap-1">
+      <TableCell className="whitespace-nowrap">
+        <div className="flex flex-nowrap items-center gap-1">
           <Button size="sm" disabled={busy} onClick={() => void save()}>
             Save
           </Button>
