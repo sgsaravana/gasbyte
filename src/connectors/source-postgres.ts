@@ -378,10 +378,60 @@ async function* readIncremental(
   }
 }
 
+async function countRecords(
+  config: JsonObject,
+  stream: ConfiguredStream,
+  state: StreamState | undefined,
+  ctx: ConnectorContext,
+): Promise<number | null> {
+  const parsed = parseConfig(config);
+  const client = await connectPg(parsed);
+  try {
+    if (ctx.signal.aborted) throw new CancelledError();
+    const table = qualified(stream.namespace, stream.name);
+    let where = "";
+    const params: unknown[] = [];
+    if (stream.syncMode.read === "incremental") {
+      if (!stream.cursor) return null;
+      const cursorIdent = quoteIdent(stream.cursor);
+      const primaryKey = stream.primaryKey[0] ?? [];
+      const pkIdents = primaryKey.map(quoteIdent);
+      let lastCursor: unknown;
+      let lastPk: unknown[] = [];
+      if (state?.data && typeof state.data === "object" && !Array.isArray(state.data)) {
+        const data = state.data as { incremental?: IncrementalState };
+        if (data.incremental) {
+          lastCursor = data.incremental.cursor;
+          lastPk = data.incremental.primary_key ?? [];
+        }
+      }
+      if (lastCursor === undefined) {
+        where = `where ${cursorIdent} is not null`;
+      } else if (pkIdents.length > 0 && lastPk.length === pkIdents.length) {
+        params.push(String(lastCursor), ...lastPk.map(scalarValue));
+        const tupleLeft = [cursorIdent, ...pkIdents].join(", ");
+        const tupleRight = ["$1", ...pkIdents.map((_, index) => `$${index + 2}`)].join(", ");
+        where = `where (${tupleLeft}) > (${tupleRight}) and ${cursorIdent} is not null`;
+      } else {
+        params.push(String(lastCursor));
+        where = `where ${cursorIdent} > $1`;
+      }
+    }
+    const result = await client.query<{ count: string }>(
+      `select count(*)::text as count from ${table} ${where}`,
+      params,
+    );
+    return Number(result.rows[0]?.count ?? 0);
+  } finally {
+    await client.end();
+  }
+}
+
 export const sourcePostgres: SourceConnector = {
   spec,
   check,
   discover,
+  countRecords,
   read,
 };
 

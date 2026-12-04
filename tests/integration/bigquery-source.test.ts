@@ -72,6 +72,36 @@ describeBigQuery("BigQuery source against a real project", () => {
     expect((await read(stream)).ids).toEqual([1, 2, 3]);
   }, 120_000);
 
+  it("counts records for a full refresh and an incremental checkpoint", async () => {
+    const catalog = await sourceBigQuery.discover({ project_id: project!, dataset });
+    const discovered = catalog.streams.find((entry) => entry.name === table)!;
+    const ctx = { signal: new AbortController().signal, logger: () => {}, batchSize: 2 };
+    const full = buildConfiguredStream({ discovered, syncMode: { read: "full_refresh", write: "append" } });
+    expect(
+      await sourceBigQuery.countRecords!(
+        { project_id: project!, dataset, ...(location ? { location } : {}) },
+        full,
+        undefined,
+        ctx,
+      ),
+    ).toBe(3);
+
+    const incremental = buildConfiguredStream({
+      discovered,
+      syncMode: { read: "incremental", write: "append" },
+      cursor: "updated_at",
+    });
+    const result = await read(incremental);
+    expect(
+      await sourceBigQuery.countRecords!(
+        { project_id: project!, dataset, ...(location ? { location } : {}) },
+        incremental,
+        result.state!,
+        ctx,
+      ),
+    ).toBe(0);
+  }, 120_000);
+
   it("resumes an incremental read from cursor state", async () => {
     const catalog = await sourceBigQuery.discover({ project_id: project!, dataset });
     const discovered = catalog.streams.find((stream) => stream.name === table)!;

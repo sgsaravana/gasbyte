@@ -200,9 +200,31 @@ export async function runSync(
 
         for (const target of targets) {
           if (streamSignal.aborted) throw new CancelledError();
+          const streamState = streamStates.get(streamDisplayName(target.stream));
+          let total: number | null = null;
+          if (source.countRecords) {
+            try {
+              total = await source.countRecords(
+                resolved.sourceConfig,
+                target.stream,
+                streamState,
+                ctx,
+              );
+            } catch (error) {
+              if (isCancelled(error)) throw error;
+              send(
+                "DEBUG",
+                `stream ${target.label}: record count unavailable: ${publicError(error)}`,
+              );
+            }
+          }
+          const totalText =
+            total === null
+              ? "record count unavailable"
+              : `${total.toLocaleString()} record${total === 1 ? "" : "s"}`;
           send(
             "INFO",
-            `stream ${target.label}: starting ${target.stream.syncMode.read}/${target.stream.syncMode.write}`,
+            `stream ${target.label}: starting ${target.stream.syncMode.read}/${target.stream.syncMode.write} (${totalText})`,
           );
           await destination.beginStream(resolved.destinationConfig, target.stream, ctx);
           begun.push(target);
