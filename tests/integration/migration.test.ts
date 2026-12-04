@@ -90,6 +90,22 @@ async function insertRepresentativeData(db: Db): Promise<void> {
   );
 
   await db.query(
+    `insert into audit_log (workspace_id, actor, action, object_type, object_id)
+     values ($1, $2, $3, $4, $5), ($1, $6, $7, $8, $9)`,
+    [
+      WORKSPACE_ID,
+      "alice@example.com",
+      "source.create",
+      "source",
+      SOURCE_ID,
+      "bob@example.com",
+      "destination.create",
+      "destination",
+      DESTINATION_ID,
+    ],
+  );
+
+  await db.query(
     `insert into connections (
        id, workspace_id, source_id, destination_id, name, status, discovered_catalog, schema_hash,
        schedule, schema_policy, auto_backfill, next_run_at, last_schema_check_at, pending_catalog, pending_diff
@@ -241,6 +257,17 @@ describe("migration upgrade path", () => {
       [CONNECTION_ID],
     );
     expect(connection.rows).toEqual([{ id: CONNECTION_ID, name: "upgrade-connection", status: "active" }]);
+
+    const source = await env.db.query<{ created_by: string | null }>(
+      `select created_by from sources where id = $1`,
+      [SOURCE_ID],
+    );
+    expect(source.rows).toEqual([{ created_by: "alice@example.com" }]);
+    const destination = await env.db.query<{ created_by: string | null }>(
+      `select created_by from destinations where id = $1`,
+      [DESTINATION_ID],
+    );
+    expect(destination.rows).toEqual([{ created_by: "bob@example.com" }]);
 
     const state = await env.db.query<{ version: number; data: unknown }>(
       `select version, data from states where connection_id = $1 and namespace = $2 and stream = $3`,

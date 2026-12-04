@@ -46,7 +46,7 @@ import {
   TableHeader,
   TableRow,
 } from "./components/ui/table.tsx";
-import { Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound } from "lucide-react";
+import { ArrowLeft, Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 
@@ -180,6 +180,13 @@ export function App() {
 
   useEffect(() => {
     if (tab !== "jobs") setActiveJob(null);
+  }, [tab]);
+
+  useEffect(() => {
+    if (tab !== "connections") {
+      setSelectedConnection(null);
+      setShowNew(false);
+    }
   }, [tab]);
 
   useEffect(() => {
@@ -457,6 +464,7 @@ export function App() {
                   </p>
                 </div>
                 <Button type="button" variant="ghost" onClick={() => setShowNew(false)}>
+                  <ArrowLeft className="h-4 w-4" />
                   Back to connections
                 </Button>
               </div>
@@ -1492,6 +1500,7 @@ function Secrets(props: {
               </p>
             </div>
             <Button type="button" variant="ghost" onClick={closeForm}>
+              <ArrowLeft className="h-4 w-4" />
               Back to secrets
             </Button>
           </div>
@@ -1768,6 +1777,8 @@ function Endpoints(props: {
                 <TableHead>Name</TableHead>
                 <TableHead>Connector</TableHead>
                 <TableHead>Connection</TableHead>
+                <TableHead>Created</TableHead>
+                <TableHead>Created by</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
@@ -1777,6 +1788,10 @@ function Endpoints(props: {
                   <TableCell>{row.name}</TableCell>
                   <TableCell>{connectorLabel(row.connector)}</TableCell>
                   <TableCell>{checkBadge(row)}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {new Date(row.created_at).toLocaleString()}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">{row.created_by ?? "—"}</TableCell>
                   <TableCell>
                     <div className="row-actions">
                       <Button
@@ -1803,7 +1818,7 @@ function Endpoints(props: {
               ))}
               {props.rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
                     No {props.kind} yet.
                   </TableCell>
                 </TableRow>
@@ -1818,6 +1833,7 @@ function Endpoints(props: {
           <div className="section-head">
             <h2>{editing ? `Edit ${singular}` : `Add ${singular}`}</h2>
             <Button type="button" variant="ghost" onClick={closeForm}>
+              <ArrowLeft className="h-4 w-4" />
               Back to {props.kind}
             </Button>
           </div>
@@ -2181,6 +2197,7 @@ function ConnectionDetail(props: {
         <div className="section-head">
           <h2>Connection</h2>
           <Button type="button" variant="ghost" onClick={onClose}>
+            <ArrowLeft className="h-4 w-4" />
             Back to connections
           </Button>
         </div>
@@ -2212,6 +2229,7 @@ function ConnectionDetail(props: {
               : " · manual schedule"}
           </span>
           <Button type="button" variant="ghost" onClick={onClose}>
+            <ArrowLeft className="h-4 w-4" />
             Back to connections
           </Button>
         </div>
