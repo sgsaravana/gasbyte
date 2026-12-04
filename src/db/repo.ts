@@ -122,6 +122,7 @@ export interface ConnectionSummary extends ConnectionRow {
   destination_name: string;
   destination_connector: string;
   stream_count: number;
+  last_run_at: Date | null;
 }
 
 const DEFAULT_WORKSPACE = "default";
@@ -360,7 +361,8 @@ export async function listConnections(db: Db, workspaceId: string): Promise<Conn
     await db.query<ConnectionSummary>(
       `select c.*, s.name as source_name, s.connector as source_connector,
               d.name as destination_name, d.connector as destination_connector,
-              (select count(*)::int from stream_configs sc where sc.connection_id = c.id) as stream_count
+              (select count(*)::int from stream_configs sc where sc.connection_id = c.id) as stream_count,
+              (select max(j.created_at) from jobs j where j.connection_id = c.id) as last_run_at
        from connections c
        join sources s on s.id = c.source_id
        join destinations d on d.id = c.destination_id

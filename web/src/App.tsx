@@ -16,6 +16,9 @@ import type {
   DestinationRow,
   Identity,
   Job,
+  JobPage,
+  JobStats,
+  JobStatsRange,
   LogLine,
   SecretInfo,
   SecretKind,
@@ -171,7 +174,6 @@ export function App() {
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [connectors, setConnectors] = useState<ConnectorSpec[]>([]);
   const [secrets, setSecrets] = useState<SecretInfo[]>([]);
-  const [jobs, setJobs] = useState<Job[]>([]);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [activeJob, setActiveJob] = useState<string | null>(null);
   const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
@@ -204,7 +206,6 @@ export function App() {
       destinationResponse,
       connectionResponse,
       connectorResponse,
-      jobResponse,
       secretResponse,
       identityResponse,
     ] = await Promise.all([
@@ -212,7 +213,6 @@ export function App() {
       api<{ destinations: DestinationRow[] }>("/destinations"),
       api<{ connections: ConnectionSummary[] }>("/connections"),
       api<{ connectors: ConnectorSpec[] }>("/connectors"),
-      api<{ jobs: Job[] }>("/jobs?limit=50"),
       api<{ secrets: SecretInfo[] }>("/secrets"),
       api<Identity>("/auth/me"),
     ]);
@@ -220,7 +220,6 @@ export function App() {
     setDestinations(destinationResponse.destinations);
     setConnections(connectionResponse.connections);
     setConnectors(connectorResponse.connectors);
-    setJobs(jobResponse.jobs);
     setSecrets(secretResponse.secrets);
     setIdentity(identityResponse);
   }, []);
@@ -258,22 +257,12 @@ export function App() {
     };
   }, [start]);
 
-  useEffect(() => {
-    if (!authed) return;
-    const timer = setInterval(() => {
-      void api<{ jobs: Job[] }>("/jobs?limit=50").then((response) => setJobs(response.jobs)).catch(() => undefined);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [authed]);
-
   const runSync = async (connection: ConnectionSummary) => {
     try {
       const response = await api<{ job: Job }>(`/connections/${connection.id}/sync`, { method: "POST" });
       setActiveJob(response.job.id);
       setTab("jobs");
       setError(null);
-      const refreshed = await api<{ jobs: Job[] }>("/jobs?limit=50");
-      setJobs(refreshed.jobs);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -499,6 +488,7 @@ export function App() {
                     <TableHead>Source</TableHead>
                     <TableHead>Destination</TableHead>
                     <TableHead>Streams</TableHead>
+                    <TableHead>Last run</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead />
                   </TableRow>
@@ -514,6 +504,11 @@ export function App() {
                       <TableCell>{connection.source_name}</TableCell>
                       <TableCell>{connection.destination_name}</TableCell>
                       <TableCell className="tabular-nums">{connection.stream_count}</TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {connection.last_run_at
+                          ? new Date(connection.last_run_at).toLocaleString()
+                          : "Not run yet"}
+                      </TableCell>
                       <TableCell>
                         <StatusBadge status={connection.status} />
                       </TableCell>
@@ -533,7 +528,7 @@ export function App() {
                   ))}
                   {connections.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                      <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
                         No connections yet.
                       </TableCell>
                     </TableRow>
@@ -567,49 +562,7 @@ export function App() {
         ) : null}
 
         {tab === "jobs" ? (
-          <section>
-            <div className="section-head">
-              <div>
-                <h2>Jobs</h2>
-                <p className="muted text-sm">Select a job to inspect its logs.</p>
-              </div>
-            </div>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Connection</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Attempts</TableHead>
-                  <TableHead>Created</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {jobs.map((job) => (
-                  <TableRow
-                    key={job.id}
-                    className="cursor-pointer"
-                    data-state={job.id === activeJob ? "selected" : undefined}
-                    onClick={() => setActiveJob(job.id)}
-                  >
-                    <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
-                    <TableCell>
-                      <StatusBadge status={job.status} />
-                      {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
-                    </TableCell>
-                    <TableCell className="tabular-nums">{job.attempts}</TableCell>
-                    <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
-                  </TableRow>
-                ))}
-                {jobs.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
-                      No jobs yet.
-                    </TableCell>
-                  </TableRow>
-                ) : null}
-              </TableBody>
-            </Table>
-          </section>
+          <JobsView activeJob={activeJob} onSelectJob={setActiveJob} onError={setError} />
         ) : null}
 
         {tab === "audit" ? <AuditLog onError={setError} /> : null}
@@ -645,6 +598,269 @@ export function App() {
         ) : null}
       </main>
     </div>
+  );
+}
+
+const JOB_PAGE_SIZES = [10, 25, 50, 100];
+
+const JOB_STATS_RANGES: Array<{ value: JobStatsRange; label: string }> = [
+  { value: "1h", label: "Last hour" },
+  { value: "6h", label: "Last 6 hours" },
+  { value: "24h", label: "Last 24 hours" },
+  { value: "7d", label: "Last 7 days" },
+  { value: "30d", label: "Last 30 days" },
+];
+
+function jobBucketLabel(start: string, range: JobStatsRange): string {
+  const date = new Date(start);
+  if (range === "7d") {
+    return date.toLocaleDateString([], { weekday: "short" });
+  }
+  if (range === "30d") {
+    return date.toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function JobsView(props: {
+  activeJob: string | null;
+  onSelectJob: (id: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(25);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [total, setTotal] = useState(0);
+  const [statsRange, setStatsRange] = useState<JobStatsRange>("24h");
+  const [stats, setStats] = useState<JobStats | null>(null);
+  const [busy, setBusy] = useState(false);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+
+  const loadJobs = useCallback(
+    async (quiet = false) => {
+      if (!quiet) setBusy(true);
+      try {
+        const response = await api<JobPage>(`/jobs?limit=${pageSize}&offset=${page * pageSize}`);
+        setJobs(response.jobs);
+        setTotal(response.total);
+      } catch (caught) {
+        props.onError(caught instanceof Error ? caught.message : String(caught));
+      } finally {
+        if (!quiet) setBusy(false);
+      }
+    },
+    [page, pageSize, props.onError],
+  );
+
+  const loadStats = useCallback(async () => {
+    try {
+      setStats(await api<JobStats>(`/jobs/stats?range=${statsRange}`));
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [statsRange, props.onError]);
+
+  useEffect(() => {
+    void loadJobs();
+    const timer = setInterval(() => void loadJobs(true), 3000);
+    return () => clearInterval(timer);
+  }, [loadJobs]);
+
+  useEffect(() => {
+    void loadStats();
+    const timer = setInterval(() => void loadStats(), 10_000);
+    return () => clearInterval(timer);
+  }, [loadStats]);
+
+  useEffect(() => {
+    if (page > 0 && page >= pageCount) setPage(pageCount - 1);
+  }, [page, pageCount]);
+
+  const totals = stats?.totals ?? { total: 0, succeeded: 0, failed: 0, cancelled: 0, active: 0 };
+  const maxBucket = Math.max(
+    1,
+    ...(stats?.buckets ?? []).map(
+      (bucket) => bucket.succeeded + bucket.failed + bucket.cancelled + bucket.active,
+    ),
+  );
+  const labelEvery = Math.max(1, Math.ceil((stats?.buckets.length ?? 1) / 8));
+
+  return (
+    <section>
+      <div className="section-head">
+        <div>
+          <h2>Jobs</h2>
+          <p className="muted text-sm">Select a job to inspect its logs.</p>
+        </div>
+        <div className="section-actions">
+          <SelectField
+            value={statsRange}
+            onValueChange={(value) => setStatsRange(value as JobStatsRange)}
+            className="min-w-[150px]"
+            options={JOB_STATS_RANGES}
+          />
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+        {[
+          { label: "Total jobs", value: totals.total, tone: "" },
+          { label: "Succeeded", value: totals.succeeded, tone: "text-[var(--success)]" },
+          { label: "Failed", value: totals.failed, tone: "text-[var(--destructive)]" },
+          { label: "Cancelled", value: totals.cancelled, tone: "text-muted-foreground" },
+          { label: "Active", value: totals.active, tone: "text-[var(--warning)]" },
+        ].map((card) => (
+          <div key={card.label} className="card gap-1 p-4">
+            <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              {card.label}
+            </span>
+            <span className={`text-2xl font-semibold tabular-nums ${card.tone}`}>{card.value}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="card">
+        <div className="row justify-between">
+          <div>
+            <h3 className="text-base font-semibold">Job summary</h3>
+            <p className="muted small">
+              {JOB_STATS_RANGES.find((range) => range.value === statsRange)?.label ?? statsRange}
+            </p>
+          </div>
+          <div className="row gap-3 text-xs text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
+              Succeeded
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[var(--destructive)]" />
+              Failed
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[var(--warning)]" />
+              Active
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-[var(--muted-foreground)]" />
+              Cancelled
+            </span>
+          </div>
+        </div>
+        {stats && stats.buckets.length > 0 ? (
+          <div className="flex gap-1">
+            {stats.buckets.map((bucket, index) => {
+              const bucketTotal = bucket.succeeded + bucket.failed + bucket.cancelled + bucket.active;
+              const stackHeight = (bucketTotal / maxBucket) * 100;
+              const segments = [
+                { value: bucket.succeeded, className: "bg-[var(--success)]" },
+                { value: bucket.failed, className: "bg-[var(--destructive)]" },
+                { value: bucket.active, className: "bg-[var(--warning)]" },
+                { value: bucket.cancelled, className: "bg-[var(--muted-foreground)]" },
+              ].filter((segment) => segment.value > 0);
+              return (
+                <div
+                  key={bucket.start}
+                  className="flex min-w-0 flex-1 flex-col gap-1"
+                  title={`${new Date(bucket.start).toLocaleString()}: ${bucket.succeeded} succeeded, ${bucket.failed} failed, ${bucket.cancelled} cancelled, ${bucket.active} active`}
+                >
+                  <div className="flex h-32 items-end">
+                    <div
+                      className="flex w-full flex-col-reverse overflow-hidden rounded-sm"
+                      style={{ height: `${stackHeight}%` }}
+                    >
+                      {segments.map((segment) => (
+                        <div
+                          key={segment.className}
+                          className={segment.className}
+                          style={{ height: `${(segment.value / bucketTotal) * 100}%` }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <span className="h-4 truncate text-center text-[10px] text-muted-foreground">
+                    {index % labelEvery === 0 ? jobBucketLabel(bucket.start, statsRange) : ""}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="py-12 text-center text-sm text-muted-foreground">No job activity in this period.</p>
+        )}
+      </div>
+
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Connection</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Attempts</TableHead>
+            <TableHead>Created</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {jobs.map((job) => (
+            <TableRow
+              key={job.id}
+              className="cursor-pointer"
+              data-state={job.id === props.activeJob ? "selected" : undefined}
+              onClick={() => props.onSelectJob(job.id)}
+            >
+              <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
+              <TableCell>
+                <StatusBadge status={job.status} />
+                {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
+              </TableCell>
+              <TableCell className="tabular-nums">{job.attempts}</TableCell>
+              <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
+            </TableRow>
+          ))}
+          {jobs.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                {busy ? "Loading jobs…" : "No jobs yet."}
+              </TableCell>
+            </TableRow>
+          ) : null}
+        </TableBody>
+      </Table>
+
+      <div className="row justify-between">
+        <span className="muted small">
+          {total === 0
+            ? "0 jobs"
+            : `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, total)} of ${total} jobs`}
+        </span>
+        <div className="row">
+          <label className="flex items-center gap-2 text-sm">
+            Per page
+            <SelectField
+              value={String(pageSize)}
+              onValueChange={(value) => {
+                setPageSize(Number(value));
+                setPage(0);
+              }}
+              className="w-[88px]"
+              options={JOB_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
+            />
+          </label>
+          <Button variant="outline" size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
+            Previous
+          </Button>
+          <span className="muted small">
+            Page {page + 1} of {pageCount}
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={page + 1 >= pageCount}
+            onClick={() => setPage(page + 1)}
+          >
+            Next
+          </Button>
+        </div>
+      </div>
+    </section>
   );
 }
 
