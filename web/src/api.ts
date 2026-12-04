@@ -146,6 +146,7 @@ export interface ConnectionSummary {
   destination_name: string;
   stream_count: number;
   status: "active" | "paused";
+  last_run_at: string | null;
 }
 
 export interface StreamConfig {
@@ -165,6 +166,29 @@ export interface Job {
   error_class?: string | null;
   error_message?: string | null;
   created_at: string;
+}
+
+export interface JobPage {
+  jobs: Job[];
+  total: number;
+}
+
+export type JobStatsRange = "1h" | "6h" | "24h" | "7d" | "30d";
+
+export interface JobStatsBucket {
+  start: string;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  active: number;
+}
+
+export interface JobStats {
+  range: JobStatsRange;
+  since: string;
+  until: string;
+  totals: { total: number; succeeded: number; failed: number; cancelled: number; active: number };
+  buckets: JobStatsBucket[];
 }
 
 export interface LogLine {

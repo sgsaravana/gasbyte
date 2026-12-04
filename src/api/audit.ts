@@ -29,6 +29,7 @@ const ROUTE_ACTIONS: Record<string, string> = {
   "GET /api/destinations/:id": "destination.read",
   "GET /api/jobs": "job.list",
   "GET /api/jobs/:id": "job.read",
+  "GET /api/jobs/stats": "job.stats",
   "GET /api/jobs/:id/events": "job.events",
   "GET /api/jobs/:id/logs": "job.logs",
   "GET /api/jobs/:id/logs/download": "job.logs.download",

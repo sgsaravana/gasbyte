@@ -167,7 +167,18 @@ export const openApiDocument = {
     "/connections/{id}/sync": {
       post: { summary: "Enqueue a manual sync", responses: { "200": { description: "existing job" }, "202": { description: "queued" } } },
     },
-    "/jobs": { get: { summary: "List jobs", responses: { "200": { description: "jobs" } } } },
+    "/jobs": {
+      get: {
+        summary: "List jobs (paginated with limit and offset)",
+        responses: { "200": { description: "jobs and total count" } },
+      },
+    },
+    "/jobs/stats": {
+      get: {
+        summary: "Job counts and bucketed summary for a range (1h, 6h, 24h, 7d, 30d)",
+        responses: { "200": { description: "totals and time buckets" } },
+      },
+    },
     "/jobs/{id}": { get: { summary: "Get a job", responses: { "200": { description: "job" } } } },
     "/jobs/{id}/logs": { get: { summary: "Job logs (after id)", responses: { "200": { description: "logs" } } } },
     "/jobs/{id}/events": { get: { summary: "Server-sent events stream of logs and terminal status", responses: { "200": { description: "event stream" } } } },

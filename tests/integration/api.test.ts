@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { TestEnv } from "../helpers/env.ts";
 import { seedItems, startEnv } from "../helpers/env.ts";
@@ -136,6 +137,65 @@ describe("REST API", () => {
     const connections = await app.inject({ method: "GET", url: "/api/connections", headers: auth });
     const list = (await json(connections)).connections as Array<{ name: string; stream_count: number }>;
     expect(list.find((entry) => entry.name === "api-sync")?.stream_count).toBe(1);
+  }, 120_000);
+
+  it("paginates jobs and returns range statistics", async () => {
+    const connection = await env.db.query<{ id: string }>(
+      "select id from connections where workspace_id = $1 and name = 'api-sync'",
+      [env.workspace.id],
+    );
+    const connectionId = connection.rows[0]!.id;
+    for (let index = 0; index < 5; index += 1) {
+      await env.db.query(
+        `insert into jobs (id, workspace_id, connection_id, status, created_at)
+         values ($1, $2, $3, $4, now() - ($5 || ' minutes')::interval)`,
+        [
+          randomUUID(),
+          env.workspace.id,
+          connectionId,
+          index % 2 === 0 ? "succeeded" : "failed",
+          String(index * 5),
+        ],
+      );
+    }
+
+    const first = await app.inject({ method: "GET", url: "/api/jobs?limit=2&offset=0", headers: auth });
+    expect(first.statusCode).toBe(200);
+    const firstPage = (await json(first)) as {
+      jobs: Array<{ id: string }>;
+      total: number;
+    };
+    expect(firstPage.jobs).toHaveLength(2);
+    expect(firstPage.total).toBeGreaterThanOrEqual(5);
+
+    const second = await app.inject({ method: "GET", url: "/api/jobs?limit=2&offset=2", headers: auth });
+    const secondPage = (await json(second)) as { jobs: Array<{ id: string }> };
+    expect(secondPage.jobs).toHaveLength(2);
+    expect(secondPage.jobs.some((job) => firstPage.jobs.some((previous) => previous.id === job.id))).toBe(false);
+
+    const statsResponse = await app.inject({
+      method: "GET",
+      url: "/api/jobs/stats?range=24h",
+      headers: auth,
+    });
+    expect(statsResponse.statusCode).toBe(200);
+    const stats = (await json(statsResponse)) as {
+      totals: { total: number; succeeded: number; failed: number; cancelled: number; active: number };
+      buckets: Array<{ succeeded: number; failed: number; cancelled: number; active: number }>;
+    };
+    expect(stats.buckets).toHaveLength(24);
+    expect(stats.totals.total).toBeGreaterThanOrEqual(5);
+    const bucketed = stats.buckets.reduce(
+      (sum, bucket) => sum + bucket.succeeded + bucket.failed + bucket.cancelled + bucket.active,
+      0,
+    );
+    expect(bucketed).toBe(stats.totals.total);
+
+    const connections = await app.inject({ method: "GET", url: "/api/connections", headers: auth });
+    const summary = ((await json(connections)).connections as Array<{ id: string; last_run_at: string | null }>).find(
+      (entry) => entry.id === connectionId,
+    );
+    expect(summary?.last_run_at).toBeTruthy();
   }, 120_000);
 
   it("adds newly discovered streams to an existing connection", async () => {

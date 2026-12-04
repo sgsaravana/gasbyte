@@ -167,21 +167,110 @@ export async function getJob(db: Db, workspaceId: string, jobId: string): Promis
   return row.rows[0] ?? null;
 }
 
+export interface JobPage {
+  jobs: JobWithConnection[];
+  total: number;
+}
+
 export async function listJobs(
   db: Db,
   workspaceId: string,
-  options: { connectionId?: string; limit?: number } = {},
-): Promise<JobWithConnection[]> {
-  return (
-    await db.query<JobWithConnection>(
+  options: { connectionId?: string; limit?: number; offset?: number } = {},
+): Promise<JobPage> {
+  const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
+  const offset = Math.max(options.offset ?? 0, 0);
+  const [rows, total] = await Promise.all([
+    db.query<JobWithConnection>(
       `select j.*, c.name as connection_name from jobs j
        join connections c on c.id = j.connection_id
        where j.workspace_id = $1 and ($2::uuid is null or j.connection_id = $2::uuid)
-       order by j.created_at desc
-       limit $3`,
-      [workspaceId, options.connectionId ?? null, Math.min(options.limit ?? 50, 200)],
-    )
-  ).rows;
+       order by j.created_at desc, j.id desc
+       limit $3 offset $4`,
+      [workspaceId, options.connectionId ?? null, limit, offset],
+    ),
+    db.query<{ total: number }>(
+      `select count(*)::int as total from jobs
+       where workspace_id = $1 and ($2::uuid is null or connection_id = $2::uuid)`,
+      [workspaceId, options.connectionId ?? null],
+    ),
+  ]);
+  return { jobs: rows.rows, total: total.rows[0]?.total ?? 0 };
+}
+
+export const JOB_STATS_RANGES = {
+  "1h": { minutes: 60, bucketMinutes: 5 },
+  "6h": { minutes: 360, bucketMinutes: 30 },
+  "24h": { minutes: 1440, bucketMinutes: 60 },
+  "7d": { minutes: 10_080, bucketMinutes: 360 },
+  "30d": { minutes: 43_200, bucketMinutes: 1440 },
+} as const;
+
+export type JobStatsRange = keyof typeof JOB_STATS_RANGES;
+
+export interface JobStatsBucket {
+  start: string;
+  succeeded: number;
+  failed: number;
+  cancelled: number;
+  active: number;
+}
+
+export interface JobStats {
+  range: JobStatsRange;
+  since: string;
+  until: string;
+  totals: { total: number; succeeded: number; failed: number; cancelled: number; active: number };
+  buckets: JobStatsBucket[];
+}
+
+export async function jobStats(db: Db, workspaceId: string, range: JobStatsRange): Promise<JobStats> {
+  const spec = JOB_STATS_RANGES[range];
+  const until = new Date();
+  const since = new Date(until.getTime() - spec.minutes * 60_000);
+  const rows = await db.query<{
+    bucket_start: Date;
+    total: number;
+    succeeded: number;
+    failed: number;
+    cancelled: number;
+    active: number;
+  }>(
+    `select date_bin($3::interval, j.created_at, $2::timestamptz) as bucket_start,
+       count(*)::int as total,
+       (count(*) filter (where j.status = 'succeeded'))::int as succeeded,
+       (count(*) filter (where j.status = 'failed'))::int as failed,
+       (count(*) filter (where j.status = 'cancelled'))::int as cancelled,
+       (count(*) filter (where j.status in ('pending', 'claimed', 'running')))::int as active
+     from jobs j
+     where j.workspace_id = $1 and j.created_at >= $2 and j.created_at < $4
+     group by bucket_start
+     order by bucket_start`,
+    [workspaceId, since, `${spec.bucketMinutes} minutes`, until],
+  );
+
+  const byStart = new Map(rows.rows.map((row) => [new Date(row.bucket_start).toISOString(), row]));
+  const bucketCount = Math.ceil(spec.minutes / spec.bucketMinutes);
+  const buckets: JobStatsBucket[] = [];
+  const totals = { total: 0, succeeded: 0, failed: 0, cancelled: 0, active: 0 };
+  for (let index = 0; index < bucketCount; index += 1) {
+    const start = new Date(since.getTime() + index * spec.bucketMinutes * 60_000);
+    const key = start.toISOString();
+    const row = byStart.get(key);
+    const bucket: JobStatsBucket = {
+      start: key,
+      succeeded: row?.succeeded ?? 0,
+      failed: row?.failed ?? 0,
+      cancelled: row?.cancelled ?? 0,
+      active: row?.active ?? 0,
+    };
+    buckets.push(bucket);
+    totals.succeeded += bucket.succeeded;
+    totals.failed += bucket.failed;
+    totals.cancelled += bucket.cancelled;
+    totals.active += bucket.active;
+  }
+  totals.total = totals.succeeded + totals.failed + totals.cancelled + totals.active;
+  return { range, since: since.toISOString(), until: until.toISOString(), totals, buckets };
 }
 
 export async function startAttempt(db: Db, job: JobRow): Promise<AttemptRow> {

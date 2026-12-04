@@ -42,7 +42,13 @@ import {
   finishAudit,
   type JobLogRow,
 } from "../db/repo.ts";
-import { enqueueJob, getJob, listJobs as listJobRows, requestCancel } from "../db/queue.ts";
+import {
+  enqueueJob,
+  getJob,
+  jobStats,
+  listJobs as listJobRows,
+  requestCancel,
+} from "../db/queue.ts";
 import { VERSION } from "../core/version.ts";
 import {
   createQualityCheck,
@@ -1134,9 +1140,19 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get("/api/jobs", async (request) => {
     const query = z
-      .object({ connection_id: z.string().optional(), limit: z.coerce.number().int().min(1).max(200).optional() })
+      .object({
+        connection_id: z.string().optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
+        offset: z.coerce.number().int().min(0).max(10_000_000).optional(),
+      })
       .parse(request.query);
-    return { jobs: await listJobRows(options.db, options.workspaceId, query) };
+    return listJobRows(options.db, options.workspaceId, query);
+  });
+  app.get("/api/jobs/stats", async (request) => {
+    const query = z
+      .object({ range: z.enum(["1h", "6h", "24h", "7d", "30d"]).default("24h") })
+      .parse(request.query);
+    return jobStats(options.db, options.workspaceId, query.range);
   });
   app.get("/api/jobs/:id", async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
