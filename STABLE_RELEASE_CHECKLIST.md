@@ -31,7 +31,9 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
 **Current focus:** Beta.22 is released on `main` at `c761f76`; PR #51 adds jobs-page spacing. The
-automated and local verification gates pass. Remaining stable-release work is cluster deployment and
+`feature/stop-job` branch adds the Jobs UI stop action and cancellation propagation through
+post-load phases; it does not change the support matrix or release scope. The automated and local
+verification gates pass. Remaining stable-release work is cluster deployment and
 rolling-restart verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google
 Workspace gate, browser auth and observability checks, and the `1.0.0` version, tag, and publish
 gates. The beta.12 migration rerun stays open until migrations freeze.

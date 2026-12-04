@@ -2124,11 +2124,28 @@ function Endpoints(props: {
 function JobLogs({ jobId }: { jobId: string }) {
   const [lines, setLines] = useState<LogLine[]>([]);
   const [status, setStatus] = useState("");
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelState, setCancelState] = useState<"idle" | "requesting" | "requested">("idle");
+  const [cancelMessage, setCancelMessage] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
+  const canCancel = ["pending", "claimed", "running"].includes(status);
+
+  useEffect(() => {
+    if (!canCancel) {
+      setConfirmCancel(false);
+      if (cancelState === "requested") {
+        setCancelState("idle");
+        setCancelMessage(status === "cancelled" ? "Job stopped." : "Job finished before it could be stopped.");
+      }
+    }
+  }, [canCancel, cancelState, status]);
 
   useEffect(() => {
     setLines([]);
     setStatus("");
+    setConfirmCancel(false);
+    setCancelState("idle");
+    setCancelMessage(null);
     let after = 0;
     let stopped = false;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -2145,9 +2162,6 @@ function JobLogs({ jobId }: { jobId: string }) {
           setLines((previous) => [...previous, ...logResponse.logs]);
         }
         setStatus(jobResponse.job.status);
-        if (["succeeded", "failed", "cancelled"].includes(jobResponse.job.status) && logResponse.logs.length === 0) {
-          clearInterval(timer);
-        }
       } catch {
         // transient
       }
@@ -2160,6 +2174,26 @@ function JobLogs({ jobId }: { jobId: string }) {
     };
   }, [jobId]);
 
+  const cancelJob = async () => {
+    setCancelState("requesting");
+    setCancelMessage(null);
+    try {
+      const result = await api<{ cancelled: boolean }>(`/jobs/${jobId}/cancel`, { method: "POST" });
+      setConfirmCancel(false);
+      if (result.cancelled) {
+        setCancelState("requested");
+        setCancelMessage("Cancellation requested. Waiting for the current batch to finish…");
+      } else {
+        setCancelState("idle");
+        setCancelMessage("Job already finished.");
+      }
+    } catch (caught) {
+      setCancelState("idle");
+      setConfirmCancel(false);
+      setCancelMessage(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
   }, [lines]);
@@ -2170,8 +2204,50 @@ function JobLogs({ jobId }: { jobId: string }) {
         <h2>
           Logs <StatusBadge status={status || "pending"} />
         </h2>
-        <span className="muted mono small">{jobId}</span>
+        <div className="row">
+          {canCancel ? (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => setConfirmCancel(true)}
+              disabled={cancelState !== "idle"}
+            >
+              {cancelState === "requesting" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              {cancelState === "idle" ? "Stop job" : "Cancelling…"}
+            </Button>
+          ) : null}
+          <span className="muted mono small">{jobId}</span>
+        </div>
       </div>
+      {confirmCancel ? (
+        <div className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm">
+          <p className="font-medium">Stop this job?</p>
+          <p className="mt-1 text-muted-foreground">
+            It stops after the current batch. Data already written stays in the destination; the next run
+            resumes or restarts depending on the write mode.
+          </p>
+          <div className="mt-3 flex flex-wrap justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmCancel(false)}
+              disabled={cancelState === "requesting"}
+            >
+              Keep running
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => void cancelJob()}
+              disabled={cancelState === "requesting"}
+            >
+              {cancelState === "requesting" ? "Stopping…" : "Stop job"}
+            </Button>
+          </div>
+        </div>
+      ) : cancelMessage ? (
+        <p className="mb-3 text-sm text-muted-foreground">{cancelMessage}</p>
+      ) : null}
       <pre className="logs">
         {lines.map((line) => (
           <div key={line.id}>

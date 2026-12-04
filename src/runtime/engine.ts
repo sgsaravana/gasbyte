@@ -316,6 +316,7 @@ export async function runSync(
       await mapLimit(selected, streamConcurrency, (row) => runTargets([row]));
     }
     if (failedError) throw failedError;
+    if (signal.aborted) throw new CancelledError();
 
     let transformations: TransformRunSummary | undefined;
     try {
@@ -326,6 +327,7 @@ export async function runSync(
           connectionId: bundle.connection.id,
           jobId: job.id,
           destinationConfig: resolved.destinationConfig,
+          signal,
           log: send,
         },
       );
@@ -336,9 +338,12 @@ export async function runSync(
         );
       }
     } catch (error) {
+      if (isCancelled(error)) throw error;
       // Transform failures are reported separately and never fail the data load.
       send("WARN", `transform execution failed: ${publicError(error)}`);
     }
+
+    if (signal.aborted) throw new CancelledError();
 
     let quality: QualityRunSummary | undefined;
     try {
@@ -360,8 +365,11 @@ export async function runSync(
         );
       }
     } catch (error) {
+      if (isCancelled(error)) throw error;
       send("WARN", `quality checks failed to run: ${publicError(error)}`);
     }
+
+    if (signal.aborted) throw new CancelledError();
 
     send(
       "INFO",
