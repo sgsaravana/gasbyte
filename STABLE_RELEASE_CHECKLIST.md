@@ -6,7 +6,8 @@
 **Last cross-checked:** 2026-12-04 on `feature/cdc-multi-stream-update` based on `main` at `548e0db`
 (`1.0.0-beta.17`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
-its `connection.stream.add` audit action, and BigQuery merge statement size splitting.
+its `connection.stream.add` audit action, BigQuery merge statement size splitting, endpoint
+`created_by` tracking, and connection-navigation reset behavior.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.

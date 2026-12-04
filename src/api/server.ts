@@ -556,6 +556,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       connector: body.connector,
       name: body.name,
       config,
+      createdBy: request.auth?.actor ?? null,
     });
     if (check) {
       await setSourceCheck(options.db, options.workspaceId, row.id, check);
@@ -626,6 +627,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       connector: body.connector,
       name: body.name,
       config,
+      createdBy: request.auth?.actor ?? null,
     });
     if (check) {
       await setDestinationCheck(options.db, options.workspaceId, row.id, check);

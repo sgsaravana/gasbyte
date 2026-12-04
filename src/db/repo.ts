@@ -19,6 +19,7 @@ export interface SourceRow {
   last_check_ok: boolean | null;
   last_check_message: string | null;
   created_at: Date;
+  created_by: string | null;
   updated_at: Date;
 }
 
@@ -138,12 +139,12 @@ export async function ensureDefaultWorkspace(db: Db): Promise<WorkspaceRow> {
 export async function createSource(
   db: Db,
   workspaceId: string,
-  input: { connector: string; name: string; config: JsonObject },
+  input: { connector: string; name: string; config: JsonObject; createdBy?: string | null },
 ): Promise<SourceRow> {
   const row = await db.query<SourceRow>(
-    `insert into sources (id, workspace_id, connector, name, config)
-     values ($1, $2, $3, $4, $5) returning *`,
-    [randomUUID(), workspaceId, input.connector, input.name, input.config],
+    `insert into sources (id, workspace_id, connector, name, config, created_by)
+     values ($1, $2, $3, $4, $5, $6) returning *`,
+    [randomUUID(), workspaceId, input.connector, input.name, input.config, input.createdBy ?? null],
   );
   return row.rows[0]!;
 }
@@ -204,12 +205,12 @@ export async function deleteSource(db: Db, workspaceId: string, id: string): Pro
 export async function createDestination(
   db: Db,
   workspaceId: string,
-  input: { connector: string; name: string; config: JsonObject },
+  input: { connector: string; name: string; config: JsonObject; createdBy?: string | null },
 ): Promise<DestinationRow> {
   const row = await db.query<DestinationRow>(
-    `insert into destinations (id, workspace_id, connector, name, config)
-     values ($1, $2, $3, $4, $5) returning *`,
-    [randomUUID(), workspaceId, input.connector, input.name, input.config],
+    `insert into destinations (id, workspace_id, connector, name, config, created_by)
+     values ($1, $2, $3, $4, $5, $6) returning *`,
+    [randomUUID(), workspaceId, input.connector, input.name, input.config, input.createdBy ?? null],
   );
   return row.rows[0]!;
 }

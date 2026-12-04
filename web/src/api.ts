@@ -120,6 +120,8 @@ export interface SourceRow {
   last_checked_at: string | null;
   last_check_ok: boolean | null;
   last_check_message: string | null;
+  created_at: string;
+  created_by: string | null;
 }
 
 export interface DestinationRow extends SourceRow {}

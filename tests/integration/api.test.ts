@@ -202,8 +202,12 @@ describe("REST API", () => {
       id: string;
       name: string;
       last_check_ok: boolean | null;
+      created_at: string;
+      created_by: string | null;
     };
     expect(source.last_check_ok).toBe(true);
+    expect(source.created_by).toBe("env-token");
+    expect(source.created_at).toBeTruthy();
 
     const sourceUpdate = await app.inject({
       method: "PUT",
@@ -234,8 +238,12 @@ describe("REST API", () => {
     const destination = (await json(destinationResponse)).destination as {
       id: string;
       last_check_ok: boolean | null;
+      created_at: string;
+      created_by: string | null;
     };
     expect(destination.last_check_ok).toBe(true);
+    expect(destination.created_by).toBe("env-token");
+    expect(destination.created_at).toBeTruthy();
 
     const destinationUpdate = await app.inject({
       method: "PUT",
