@@ -73,7 +73,13 @@ import { resolveConnectionConfigs } from "../runtime/engine.ts";
 import { streamFromRow } from "../runtime/engine.ts";
 import { certifySource } from "../cdk/certify.ts";
 import { metrics } from "../runtime/metrics.ts";
-import { checkConnection, createConnectionFromSelection, discoverSource, refreshCatalog } from "../runtime/connections.ts";
+import {
+  addStreamsToConnection,
+  checkConnection,
+  createConnectionFromSelection,
+  discoverSource,
+  refreshCatalog,
+} from "../runtime/connections.ts";
 import { applyPendingSchema } from "../runtime/schema.ts";
 import {
   authenticateRequest,
@@ -157,30 +163,30 @@ async function endpointCheck(
   }
 }
 
+const streamSelectionBody = z.object({
+  namespace: z.string().optional(),
+  stream: z.string().min(1),
+  read: z.enum(["full_refresh", "incremental", "cdc"]).optional(),
+  write: z.enum(["append", "overwrite", "append_deduped", "overwrite_deduped"]).optional(),
+  cursor: z.string().nullable().optional(),
+  primaryKeys: z.array(z.string()).nullable().optional(),
+  selectedFields: z.array(z.string()).nullable().optional(),
+  hashedFields: z.array(z.string()).optional(),
+  deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
+  selected: z.boolean().optional(),
+});
+
 const connectionBody = z.object({
   name: z.string().min(1).max(120),
   source: z.string().min(1),
   destination: z.string().min(1),
-  streams: z
-    .array(
-      z.object({
-        namespace: z.string().optional(),
-        stream: z.string().min(1),
-        read: z.enum(["full_refresh", "incremental", "cdc"]).optional(),
-        write: z.enum(["append", "overwrite", "append_deduped", "overwrite_deduped"]).optional(),
-        cursor: z.string().nullable().optional(),
-        primaryKeys: z.array(z.string()).nullable().optional(),
-        selectedFields: z.array(z.string()).nullable().optional(),
-        hashedFields: z.array(z.string()).optional(),
-        deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
-        selected: z.boolean().optional(),
-      }),
-    )
-    .min(1),
+  streams: z.array(streamSelectionBody).min(1),
   schedule: z.unknown().optional(),
   schemaPolicy: z.enum(["propagate_fields", "propagate_all", "manual", "pause"]).optional(),
   autoBackfill: z.boolean().optional(),
 });
+
+const addStreamsBody = z.object({ streams: z.array(streamSelectionBody).min(1) });
 
 const qualityKindSchema = z.enum(["row_count", "freshness", "null_fraction", "duplicate_count"]);
 const qualityBody = z.object({
@@ -700,6 +706,23 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string() }).parse(request.params);
     return refreshCatalog(options, options.workspaceId, id);
   });
+  app.post("/api/connections/:id/streams", async (request, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = addStreamsBody.parse(request.body ?? {});
+    const result = await addStreamsToConnection(options, options.workspaceId, id, body.streams);
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "connection.stream.add",
+      objectType: "connection",
+      objectId: result.bundle.connection.id,
+      detail: { streams: result.added },
+    });
+    await reply.code(201).send({
+      connection: result.bundle.connection,
+      streams: result.bundle.streams,
+      added: result.added,
+    });
+  });
   app.post("/api/connections/:id/sync", async (request, reply) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
@@ -793,14 +816,6 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       syncMode: { read: body.read ?? row.read_mode, write: body.write ?? row.write_mode },
     };
     validateConfiguredStream(merged);
-    const selectedCount = bundle.streams.filter((candidate) =>
-      candidate.namespace === row.namespace && candidate.stream === row.stream
-        ? (body.selected ?? row.selected)
-        : candidate.selected,
-    ).length;
-    if (merged.syncMode.read === "cdc" && selectedCount > 1) {
-      throw new ConnectorError("config", "CDC connections support one selected stream per connection");
-    }
 
     const discovered = bundle.connection.discovered_catalog?.streams.find(
       (candidate) => candidate.namespace === row.namespace && candidate.name === row.stream,

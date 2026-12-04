@@ -73,6 +73,8 @@ export interface StreamState {
 export interface ReadBatch {
   records: RecordMessage[];
   state: StreamState | null;
+  /** Present when a read covers multiple streams; identifies the batch's target stream. */
+  stream?: { namespace: string; name: string };
   /** Present when the source detected an additive schema change. */
   schema?: JsonSchema;
   /** Present for change-data-capture batches. */

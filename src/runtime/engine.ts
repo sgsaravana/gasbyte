@@ -8,7 +8,7 @@ import {
   saveState,
   updateStreamSchema,
 } from "../db/repo.ts";
-import type { ConfiguredStream, ConnectorContext, JsonObject, JsonValue, StreamState } from "../core/types.ts";
+import type { ConfiguredStream, ConnectorContext, JsonObject, JsonValue, ReadBatch, StreamState } from "../core/types.ts";
 import { ConnectorError, CancelledError, classifyError, isCancelled, publicError } from "../core/errors.ts";
 import {
   buildConfiguredStream,
@@ -46,6 +46,12 @@ export interface EngineDeps {
   hooks?: {
     afterBatch?: (info: { stream: string; records: number; state: StreamState | null }) => Promise<void>;
   };
+}
+
+interface SyncTarget {
+  stream: ConfiguredStream;
+  label: string;
+  hashedFields: string[];
 }
 
 export interface AttemptResult {
@@ -150,107 +156,165 @@ export async function runSync(
     const streamSignal = AbortSignal.any([signal, streamAbort.signal]);
     let failedError: unknown;
 
-    const syncStream = async (row: StreamConfigRow): Promise<void> => {
-      const label = streamKey(row.namespace, row.stream);
+    const runTargets = async (rows: StreamConfigRow[]): Promise<void> => {
+      const labels = rows.map((row) => streamKey(row.namespace, row.stream));
+      const begun: SyncTarget[] = [];
+      const ctx: ConnectorContext = {
+        signal: streamSignal,
+        logger: (level, message, extra) =>
+          send(level, extra ? `${message} ${JSON.stringify(extra)}` : message),
+        batchSize: deps.batchSize ?? 1000,
+      };
       try {
         if (streamSignal.aborted) throw new CancelledError();
-        const stream = streamFromRow(row);
-        validateConfiguredStream(stream);
-        const discovered = bundle.connection.discovered_catalog
-          ? findStream(bundle.connection.discovered_catalog, stream.namespace, stream.name)
-          : undefined;
-        if (discovered && !discovered.supportedReadModes.includes(stream.syncMode.read)) {
-          throw new ConnectorError("config", `source does not support ${stream.syncMode.read} for ${label}`);
-        }
+        const targets = rows.map((row): SyncTarget => {
+          const stream = streamFromRow(row);
+          validateConfiguredStream(stream);
+          const discovered = bundle.connection.discovered_catalog
+            ? findStream(bundle.connection.discovered_catalog, stream.namespace, stream.name)
+            : undefined;
+          if (discovered && !discovered.supportedReadModes.includes(stream.syncMode.read)) {
+            throw new ConnectorError("config", `source does not support ${stream.syncMode.read} for ${streamKey(stream.namespace, stream.name)}`);
+          }
+          return {
+            stream,
+            label: streamKey(stream.namespace, stream.name),
+            hashedFields: stream.hashedFields ?? [],
+          };
+        });
 
-        const ctx: ConnectorContext = {
-          signal: streamSignal,
-          logger: (level, message, extra) =>
-            send(level, extra ? `${message} ${JSON.stringify(extra)}` : message),
-          batchSize: deps.batchSize ?? 1000,
-        };
         const piiSalt = deps.piiSalt ?? process.env.GASBYTE_PII_SALT ?? bundle.connection.workspace_id;
-        const hashedFields = stream.hashedFields ?? [];
 
         // Overwrite truncates at beginStream, so a resumed full refresh would leave a hole.
         // Restart such streams from the beginning on every attempt.
         const streamStates = new Map(states);
-        if (
-          stream.syncMode.read === "full_refresh" &&
-          (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped")
-        ) {
-          streamStates.delete(streamDisplayName(stream));
+        for (const target of targets) {
+          if (
+            target.stream.syncMode.read === "full_refresh" &&
+            (target.stream.syncMode.write === "overwrite" ||
+              target.stream.syncMode.write === "overwrite_deduped")
+          ) {
+            streamStates.delete(streamDisplayName(target.stream));
+          }
         }
 
-        send("INFO", `stream ${label}: starting ${stream.syncMode.read}/${stream.syncMode.write}`);
-        await destination.beginStream(resolved.destinationConfig, stream, ctx);
-        try {
-          for await (const batch of source.read(resolved.sourceConfig, [stream], streamStates, ctx)) {
-            if (streamSignal.aborted) throw new CancelledError();
-            if (batch.schema) {
-              const nextSchema = normalizeSchema(batch.schema);
-              stream.jsonSchema = nextSchema;
-              validateConfiguredStream(stream);
-              await updateStreamSchema(
-                deps.db,
-                bundle.connection.id,
-                stream.namespace,
-                stream.name,
-                nextSchema,
-                stream.isResumable,
+        for (const target of targets) {
+          if (streamSignal.aborted) throw new CancelledError();
+          send(
+            "INFO",
+            `stream ${target.label}: starting ${target.stream.syncMode.read}/${target.stream.syncMode.write}`,
+          );
+          await destination.beginStream(resolved.destinationConfig, target.stream, ctx);
+          begun.push(target);
+        }
+
+        const targetsByKey = new Map(targets.map((target) => [target.label, target]));
+        const resolveTarget = (batch: ReadBatch): SyncTarget => {
+          if (batch.stream) {
+            const target = targetsByKey.get(streamKey(batch.stream.namespace, batch.stream.name));
+            if (!target) {
+              throw new ConnectorError(
+                "platform",
+                `source returned a batch for unselected stream ${streamKey(batch.stream.namespace, batch.stream.name)}`,
               );
-              // Re-run DDL so new columns exist before this transaction's records land.
-              await destination.beginStream(resolved.destinationConfig, stream, ctx);
-              send("INFO", `stream ${label}: schema evolved`);
             }
-            if (batch.records.length > 0) {
-              if (hashedFields.length > 0) {
-                for (const record of batch.records) {
-                  hashRecordFields(record.data, hashedFields, piiSalt);
-                }
+            return target;
+          }
+          if (targets.length === 1) return targets[0]!;
+          throw new ConnectorError("platform", "source returned a batch without a stream for a multi-stream read");
+        };
+
+        for await (const batch of source.read(
+          resolved.sourceConfig,
+          targets.map((target) => target.stream),
+          streamStates,
+          ctx,
+        )) {
+          if (streamSignal.aborted) throw new CancelledError();
+          const target = resolveTarget(batch);
+          const { stream, label, hashedFields } = target;
+          if (batch.schema) {
+            const nextSchema = normalizeSchema(batch.schema);
+            stream.jsonSchema = nextSchema;
+            validateConfiguredStream(stream);
+            await updateStreamSchema(
+              deps.db,
+              bundle.connection.id,
+              stream.namespace,
+              stream.name,
+              nextSchema,
+              stream.isResumable,
+            );
+            // Re-run DDL so new columns exist before this transaction's records land.
+            await destination.beginStream(resolved.destinationConfig, stream, ctx);
+            send("INFO", `stream ${label}: schema evolved`);
+          }
+          if (batch.records.length > 0) {
+            if (hashedFields.length > 0) {
+              for (const record of batch.records) {
+                hashRecordFields(record.data, hashedFields, piiSalt);
               }
-              await destination.writeBatch(resolved.destinationConfig, stream, batch.records, ctx);
-              batches += 1;
-              records += batch.records.length;
-              for (const record of batch.records) bytes += jsonByteLength(record.data);
-              send("INFO", `stream ${label}: committed ${batch.records.length} records`);
             }
-            if (batch.state) {
-              await saveState(deps.db, bundle.connection.id, stream.namespace, stream.name, batch.state, {
-                blobs: deps.blobs,
-                thresholdBytes: deps.stateBlobThreshold,
-              });
-              states.set(streamDisplayName(stream), batch.state);
-              await ctx.onStateCommitted?.(batch.state);
-            }
-            if (batch.stats) {
-              await saveCdcStatus(deps.db, bundle.connection.id, stream.namespace, stream.name, {
-                slot: batch.stats.slot,
-                lastLsn: batch.stats.lsn,
-                lagSeconds: batch.stats.lagSeconds,
-              });
-            }
-            await deps.hooks?.afterBatch?.({
-              stream: label,
-              records: batch.records.length,
-              state: batch.state,
+            await destination.writeBatch(resolved.destinationConfig, stream, batch.records, ctx);
+            batches += 1;
+            records += batch.records.length;
+            for (const record of batch.records) bytes += jsonByteLength(record.data);
+            send("INFO", `stream ${label}: committed ${batch.records.length} records`);
+          }
+          if (batch.state) {
+            await saveState(deps.db, bundle.connection.id, stream.namespace, stream.name, batch.state, {
+              blobs: deps.blobs,
+              thresholdBytes: deps.stateBlobThreshold,
+            });
+            states.set(streamDisplayName(stream), batch.state);
+            await ctx.onStateCommitted?.(batch.state);
+          }
+          if (batch.stats) {
+            await saveCdcStatus(deps.db, bundle.connection.id, stream.namespace, stream.name, {
+              slot: batch.stats.slot,
+              lastLsn: batch.stats.lsn,
+              lagSeconds: batch.stats.lagSeconds,
             });
           }
-        } finally {
-          await destination.finishStream?.(resolved.destinationConfig, stream, ctx);
+          await deps.hooks?.afterBatch?.({
+            stream: label,
+            records: batch.records.length,
+            state: batch.state,
+          });
         }
-        streamCount += 1;
-        send("INFO", `stream ${label}: complete`);
+
+        for (const target of targets) {
+          streamCount += 1;
+          send("INFO", `stream ${target.label}: complete`);
+        }
       } catch (error) {
         if (!failedError) {
           failedError = error;
-          failedStream = label;
+          failedStream = begun.at(-1)?.label ?? labels[0];
           streamAbort.abort();
+        }
+      } finally {
+        for (const target of begun.reverse()) {
+          try {
+            await destination.finishStream?.(resolved.destinationConfig, target.stream, ctx);
+          } catch (error) {
+            if (!failedError) {
+              failedError = error;
+              failedStream = target.label;
+              streamAbort.abort();
+            }
+          }
         }
       }
     };
 
-    await mapLimit(selected, streamConcurrency, syncStream);
+    // A CDC read consumes one logical replication slot per connection, so its streams
+    // are read together. Other sources keep per-stream concurrency.
+    if (source.spec.capabilities.cdc) {
+      await runTargets(selected);
+    } else {
+      await mapLimit(selected, streamConcurrency, (row) => runTargets([row]));
+    }
     if (failedError) throw failedError;
 
     let transformations: TransformRunSummary | undefined;

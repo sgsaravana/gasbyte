@@ -68,6 +68,17 @@ function flattenPk(primaryKey: string[][]): string {
   return (primaryKey[0] ?? []).join(",");
 }
 
+function defaultStreamChoice(stream: StreamSchema, enabled = false): StreamChoice {
+  const read = stream.supportedReadModes[0] ?? "full_refresh";
+  return {
+    enabled,
+    read,
+    write: read === "cdc" ? "append_deduped" : "append",
+    cursor: stream.cursorFields[0] ?? "",
+    pk: flattenPk(stream.primaryKey),
+  };
+}
+
 function StatusBadge({ status, label, title }: { status: string; label?: string; title?: string }) {
   const variant =
     status === "failed"
@@ -836,13 +847,7 @@ function NewConnection(props: {
       setCatalog(response.catalog);
       const next: Record<string, StreamChoice> = {};
       for (const stream of response.catalog.streams) {
-        next[keyOf(stream)] = {
-          enabled: false,
-          read: stream.supportedReadModes[0] ?? "full_refresh",
-          write: "append",
-          cursor: stream.cursorFields[0] ?? "",
-          pk: flattenPk(stream.primaryKey),
-        };
+        next[keyOf(stream)] = defaultStreamChoice(stream);
       }
       setChoices(next);
     } catch (caught) {
@@ -963,7 +968,27 @@ function StreamPicker(props: {
   setChoices: (update: (previous: Record<string, StreamChoice>) => Record<string, StreamChoice>) => void;
 }) {
   const update = (key: string, patch: Partial<StreamChoice>) => {
-    props.setChoices((previous) => ({ ...previous, [key]: { ...previous[key]!, ...patch } }));
+    props.setChoices((previous) => {
+      const current = previous[key]!;
+      const next = { ...current, ...patch };
+      // CDC replays the recent log on each bounded run, so the destination must dedupe by key.
+      if (patch.read === "cdc" && current.read !== "cdc" && next.write === "append") {
+        next.write = "append_deduped";
+      }
+      return { ...previous, [key]: next };
+    });
+  };
+  const allSelected =
+    props.streams.length > 0 && props.streams.every((stream) => props.choices[keyOf(stream)]?.enabled);
+  const toggleAll = (checked: boolean) => {
+    props.setChoices((previous) => {
+      const next = { ...previous };
+      for (const stream of props.streams) {
+        const key = keyOf(stream);
+        next[key] = { ...next[key]!, enabled: checked };
+      }
+      return next;
+    });
   };
   return (
     <div className="stream-picker">
@@ -971,7 +996,9 @@ function StreamPicker(props: {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead />
+              <TableHead>
+                <Checkbox checked={allSelected} onCheckedChange={(checked) => toggleAll(checked === true)} />
+              </TableHead>
               <TableHead>Stream</TableHead>
               <TableHead>Read</TableHead>
               <TableHead>Write</TableHead>
@@ -1978,6 +2005,80 @@ function ScheduleEditor(props: { value: Schedule; onChange: (value: Schedule) =>
   );
 }
 
+function AddStreamsPanel(props: {
+  connectionId: string;
+  streams: StreamSchema[];
+  onAdded: () => Promise<void>;
+  onClose: () => void;
+  onError: (message: string) => void;
+}) {
+  const [choices, setChoices] = useState<Record<string, StreamChoice>>(() => {
+    const next: Record<string, StreamChoice> = {};
+    for (const stream of props.streams) next[keyOf(stream)] = defaultStreamChoice(stream);
+    return next;
+  });
+  const [busy, setBusy] = useState(false);
+  const selected = Object.values(choices).filter((choice) => choice.enabled).length;
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const streams = props.streams
+        .filter((stream) => choices[keyOf(stream)]?.enabled)
+        .map((stream) => {
+          const choice = choices[keyOf(stream)]!;
+          return {
+            namespace: stream.namespace,
+            stream: stream.name,
+            read: choice.read,
+            write: choice.write,
+            ...(choice.read === "incremental" ? { cursor: choice.cursor || null } : {}),
+            ...(choice.pk.trim()
+              ? { primaryKeys: choice.pk.split(",").map((field) => field.trim()).filter(Boolean) }
+              : {}),
+            selected: true,
+          };
+        });
+      if (streams.length === 0) throw new Error("select at least one stream");
+      await api(`/connections/${props.connectionId}/streams`, {
+        method: "POST",
+        body: JSON.stringify({ streams }),
+      });
+      await props.onAdded();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="card">
+      <div className="section-head">
+        <h3>Add streams</h3>
+        <Button type="button" variant="ghost" onClick={props.onClose}>
+          Cancel
+        </Button>
+      </div>
+      {props.streams.length === 0 ? (
+        <p className="muted small">Every stream in the refreshed source catalog is already configured.</p>
+      ) : (
+        <>
+          <p className="muted small">
+            Select tables to add. The list is refreshed from the source when you open this panel.
+          </p>
+          <StreamPicker streams={props.streams} choices={choices} setChoices={setChoices} />
+          <div className="row">
+            <Button variant="default" disabled={busy || selected === 0} onClick={() => void submit()}>
+              Add {selected} stream{selected === 1 ? "" : "s"}
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function ConnectionDetail(props: {
   id: string;
   onClose: () => void;
@@ -1992,6 +2093,8 @@ function ConnectionDetail(props: {
   const [policy, setPolicy] = useState<ConnectionDetailRow["schema_policy"]>("manual");
   const [schedule, setSchedule] = useState<Schedule>({ type: "manual" });
   const [autoBackfill, setAutoBackfill] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [addCatalog, setAddCatalog] = useState<Catalog | null>(null);
 
   const load = useCallback(async () => {
     const next = await api<ConnectionBundle>(`/connections/${id}`);
@@ -2039,6 +2142,22 @@ function ConnectionDetail(props: {
     }
   };
 
+  const openAddStreams = async () => {
+    setBusy(true);
+    try {
+      const result = await api<SchemaEvaluation>(`/connections/${id}/discover`, { method: "POST" });
+      setEvaluation(result);
+      setAddCatalog(result.catalog);
+      setAdding(true);
+      await load();
+      await onChanged();
+    } catch (caught) {
+      fail(caught);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const applySchema = async () => {
     setBusy(true);
     try {
@@ -2071,6 +2190,13 @@ function ConnectionDetail(props: {
       </section>
     );
   }
+
+  const availableStreams = (addCatalog?.streams ?? []).filter(
+    (stream) =>
+      !bundle.streams.some(
+        (row) => row.namespace === stream.namespace && row.stream === stream.name,
+      ),
+  );
 
   return (
     <div className="card detail">
@@ -2130,12 +2256,31 @@ function ConnectionDetail(props: {
           <RefreshCw className="h-4 w-4" />
           Refresh schema
         </Button>
+        <Button variant="outline" disabled={busy} onClick={() => void openAddStreams()}>
+          <Plus className="h-4 w-4" />
+          Add streams
+        </Button>
         {bundle.connection.pending_catalog ? (
           <Button disabled={busy} onClick={() => void applySchema()}>
             Apply pending changes
           </Button>
         ) : null}
       </div>
+
+      {adding ? (
+        <AddStreamsPanel
+          connectionId={id}
+          streams={availableStreams}
+          onAdded={async () => {
+            await load();
+            await onChanged();
+            setAdding(false);
+            setAddCatalog(null);
+          }}
+          onClose={() => setAdding(false)}
+          onError={onError}
+        />
+      ) : null}
 
       {evaluation ? (
         <div className="diff">

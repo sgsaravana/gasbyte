@@ -90,12 +90,17 @@ function replicationClientConfig(config: CdcConfig): Record<string, unknown> {
   };
 }
 
-async function ensureSetup(client: pg.Client, config: CdcConfig, stream: ConfiguredStream): Promise<void> {
-  const table = qualified(stream.namespace, stream.name);
+async function ensureSetup(
+  client: pg.Client,
+  config: CdcConfig,
+  streams: ConfiguredStream[],
+): Promise<{ createdSlot: boolean }> {
   const publication = await client.query("select 1 from pg_publication where pubname = $1", [config.publication]);
   if (publication.rows.length === 0) {
-    await client.query(`create publication ${quoteIdent(config.publication)} for table ${table}`);
-  } else {
+    await client.query(`create publication ${quoteIdent(config.publication)}`);
+  }
+  for (const stream of streams) {
+    const table = qualified(stream.namespace, stream.name);
     const member = await client.query(
       `select 1 from pg_publication_tables
        where pubname = $1 and schemaname = $2 and tablename = $3`,
@@ -114,60 +119,11 @@ async function ensureSetup(client: pg.Client, config: CdcConfig, stream: Configu
     if (slot.rows[0].slot_type !== "logical" || slot.rows[0].plugin !== "pgoutput") {
       throw new ConnectorError("config", `slot ${config.slot} exists but is not a pgoutput logical slot`);
     }
-    return;
+    return { createdSlot: false };
   }
   await client.query("select pg_create_logical_replication_slot($1, 'pgoutput')", [config.slot]);
+  return { createdSlot: true };
 }
-
-async function snapshotStream(
-  client: pg.Client,
-  config: CdcConfig,
-  stream: ConfiguredStream,
-  ctx: ConnectorContext,
-): Promise<{ lsn: string; records: number }> {
-  const primaryKey = stream.primaryKey[0] ?? [];
-  if (primaryKey.length === 0) throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
-  await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-  let lsn = "";
-  let records = 0;
-  try {
-    const lsnRow = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
-    lsn = lsnRow.rows[0]!.lsn;
-    const table = qualified(stream.namespace, stream.name);
-    const order = primaryKey.map(quoteIdent).join(", ");
-    for (let offset = 0; ; offset += ctx.batchSize) {
-      if (ctx.signal.aborted) throw new CancelledError();
-      const rows = await client.query<Record<string, unknown>>(
-        `select * from ${table} order by ${order} limit $1 offset $2`,
-        [ctx.batchSize, offset],
-      );
-      if (rows.rows.length === 0) break;
-      records += rows.rows.length;
-      const batch: ReadBatch = {
-        records: rows.rows.map((row) => ({
-          stream: stream.name,
-          namespace: stream.namespace,
-          data: toJsonObject(row),
-          emittedAt: new Date().toISOString(),
-          meta: { op: "r", snapshot: true },
-        })),
-        state: null,
-        stats: { slot: config.slot, lsn, lagSeconds: 0 },
-      };
-      yieldBatch(batch);
-      // The generator cannot yield from this helper; snapshotStream returns pages instead.
-      throw new Error("unreachable");
-    }
-    await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => undefined);
-    throw error;
-  }
-  return { lsn, records };
-}
-
-// Placeholder replaced by the streaming implementation below.
-function yieldBatch(_batch: ReadBatch): void {}
 
 export const sourcePostgresCdc: SourceConnector = {
   spec,
@@ -259,61 +215,74 @@ async function* readCdc(
   states: Map<string, StreamState>,
   ctx: ConnectorContext,
 ): AsyncIterable<ReadBatch> {
-  if (streams.length !== 1) {
-    throw new ConnectorError("config", "CDC supports one stream per sync; create one connection per table");
-  }
+  if (streams.length === 0) throw new ConnectorError("config", "CDC requires at least one stream");
   const parsed = parseConfig(config);
-  const stream = streams[0]!;
-  const stored = states.get(streamKey(stream.namespace, stream.name));
-  let state =
-    stored?.data && typeof stored.data === "object" && !Array.isArray(stored.data)
-      ? (stored.data as { phase?: string; lsn?: string })
-      : undefined;
+  const storedPhase = (stream: ConfiguredStream): string | undefined => {
+    const data = states.get(streamKey(stream.namespace, stream.name))?.data;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
+    return "phase" in data && typeof data.phase === "string" ? data.phase : undefined;
+  };
 
   const client = await connectPg(parsed);
   let targetLsn: string;
   try {
-    await ensureSetup(client, parsed, stream);
-    if (!state || state.phase !== "stream") {
+    const { createdSlot } = await ensureSetup(client, parsed, streams);
+    // A newly created slot has no usable position, so every stream starts from a snapshot.
+    const needsSnapshot = createdSlot ? streams : streams.filter((stream) => storedPhase(stream) !== "stream");
+    if (needsSnapshot.length > 0) {
       if (!parsed.snapshot) throw new ConnectorError("config", "no checkpoint and snapshot=false");
-      const table = qualified(stream.namespace, stream.name);
-      const primaryKey = stream.primaryKey[0]!;
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      let snapshotLsn = "";
       try {
         const lsnRow = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
-        const snapshotLsn = lsnRow.rows[0]!.lsn;
-        const order = primaryKey.map(quoteIdent).join(", ");
-        for (let offset = 0; ; offset += parsed.batch_size) {
-          if (ctx.signal.aborted) throw new CancelledError();
-          const rows = await client.query<Record<string, unknown>>(
-            `select * from ${table} order by ${order} limit $1 offset $2`,
-            [parsed.batch_size, offset],
-          );
-          if (rows.rows.length === 0) break;
-          yield {
-            records: rows.rows.map((row) => ({
-              stream: stream.name,
-              namespace: stream.namespace,
-              data: toJsonObject(row),
-              emittedAt: new Date().toISOString(),
-              meta: { op: "r", snapshot: true },
-            })),
-            state: null,
-            stats: { lsn: snapshotLsn, lagSeconds: 0, slot: parsed.slot },
-          };
-          if (rows.rows.length < parsed.batch_size) break;
+        snapshotLsn = lsnRow.rows[0]!.lsn;
+        for (const stream of needsSnapshot) {
+          const primaryKey = stream.primaryKey[0] ?? [];
+          if (primaryKey.length === 0) {
+            throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
+          }
+          const table = qualified(stream.namespace, stream.name);
+          const order = primaryKey.map(quoteIdent).join(", ");
+          for (let offset = 0; ; offset += parsed.batch_size) {
+            if (ctx.signal.aborted) throw new CancelledError();
+            const rows = await client.query<Record<string, unknown>>(
+              `select * from ${table} order by ${order} limit $1 offset $2`,
+              [parsed.batch_size, offset],
+            );
+            if (rows.rows.length === 0) break;
+            yield {
+              stream: { namespace: stream.namespace, name: stream.name },
+              records: rows.rows.map((row) => ({
+                stream: stream.name,
+                namespace: stream.namespace,
+                data: toJsonObject(row),
+                emittedAt: new Date().toISOString(),
+                meta: { op: "r", snapshot: true },
+              })),
+              state: null,
+              stats: { lsn: snapshotLsn, lagSeconds: 0, slot: parsed.slot },
+            };
+            if (rows.rows.length < parsed.batch_size) break;
+          }
         }
         await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      }
+      // A single-stream sync can move the slot past its snapshot immediately. With several
+      // streams, the slot may still hold changes for streams that are already streaming, so
+      // only a slot created for this snapshot is safe to advance.
+      if (createdSlot || streams.length === 1) {
         await client.query("select pg_replication_slot_advance($1, $2)", [parsed.slot, snapshotLsn]);
-        state = { phase: "stream", lsn: snapshotLsn };
+      }
+      for (const stream of needsSnapshot) {
         yield {
+          stream: { namespace: stream.namespace, name: stream.name },
           records: [],
           state: { version: 1, data: { phase: "stream", lsn: snapshotLsn } },
           stats: { lsn: snapshotLsn, lagSeconds: 0, slot: parsed.slot },
         };
-      } catch (error) {
-        await client.query("ROLLBACK").catch(() => undefined);
-        throw error;
       }
     }
 
@@ -323,7 +292,7 @@ async function* readCdc(
     await client.end();
   }
 
-  yield* streamChanges(parsed, stream, ctx, targetLsn);
+  yield* streamChanges(parsed, streams, ctx, targetLsn);
 }
 
 interface QueuedMessage {
@@ -333,10 +302,11 @@ interface QueuedMessage {
 
 async function* streamChanges(
   config: CdcConfig,
-  stream: ConfiguredStream,
+  streams: ConfiguredStream[],
   ctx: ConnectorContext,
   targetLsn: string,
 ): AsyncIterable<ReadBatch> {
+  const byKey = new Map(streams.map((stream) => [streamKey(stream.namespace, stream.name), stream]));
   const service = new LogicalReplicationService(replicationClientConfig(config), {
     acknowledge: { auto: false, timeoutSeconds: 0 },
     flowControl: { enabled: false },
@@ -371,10 +341,11 @@ async function* streamChanges(
     wake();
   });
 
-  const transactionRecords: ReadBatch["records"] = [];
-  let pendingSchema: JsonSchema | undefined;
+  const recordsByStream = new Map<string, ReadBatch["records"]>();
+  const pendingSchemas = new Map<string, JsonSchema>();
   let lastActivity = Date.now();
   let committedLsn = "";
+  let lastLagSeconds = 0;
   let stopped = false;
 
   const stop = async (): Promise<void> => {
@@ -390,19 +361,16 @@ async function* streamChanges(
         if (!started && Date.now() > startDeadline) {
           throw new ConnectorError("transient", "logical replication did not start within 10s");
         }
-        if (started && Date.now() - lastActivity > config.idle_ms) {
-          await stop();
-          return;
-        }
-        await new Promise<void>((resolve) => {
-          notify = resolve;
-          setTimeout(() => {
-            if (notify === resolve) {
-              notify = null;
-              resolve();
-            }
-          }, 50);
-        });
+        if (started && Date.now() - lastActivity > config.idle_ms) break;
+        const { promise, resolve } = Promise.withResolvers<void>();
+        notify = resolve;
+        setTimeout(() => {
+          if (notify === resolve) {
+            notify = null;
+            resolve();
+          }
+        }, 50);
+        await promise;
         continue;
       }
 
@@ -410,7 +378,9 @@ async function* streamChanges(
       const { lsn, message } = queue.shift()!;
 
       if (message.tag === "relation") {
-        if (message.schema !== stream.namespace || message.name !== stream.name) continue;
+        const stream = byKey.get(streamKey(message.schema, message.name));
+        if (!stream) continue;
+        const key = streamKey(stream.namespace, stream.name);
         const currentColumns = Object.keys(stream.jsonSchema.properties ?? {}).sort();
         const incomingColumns = message.columns.map((column) => column.name).sort();
         if (JSON.stringify(currentColumns) !== JSON.stringify(incomingColumns)) {
@@ -418,33 +388,40 @@ async function* streamChanges(
           const refreshed = catalog.streams.find(
             (candidate) => candidate.namespace === stream.namespace && candidate.name === stream.name,
           );
-          if (refreshed) pendingSchema = refreshed.jsonSchema;
+          if (refreshed) pendingSchemas.set(key, refreshed.jsonSchema);
         }
         continue;
       }
 
       if (message.tag === "insert" || message.tag === "update") {
-        if (message.relation.schema !== stream.namespace || message.relation.name !== stream.name) continue;
-        transactionRecords.push({
+        const stream = byKey.get(streamKey(message.relation.schema, message.relation.name));
+        if (!stream) continue;
+        const key = streamKey(stream.namespace, stream.name);
+        const records = recordsByStream.get(key) ?? [];
+        records.push({
           stream: stream.name,
           namespace: stream.namespace,
           data: toJsonObject(message.new),
           emittedAt: new Date().toISOString(),
           meta: { op: message.tag === "insert" ? "c" : "u", lsn },
         });
+        recordsByStream.set(key, records);
         continue;
       }
 
       if (message.tag === "delete") {
-        if (message.relation.schema !== stream.namespace || message.relation.name !== stream.name) continue;
-        const data = toJsonObject({ ...(message.key ?? {}), ...(message.old ?? {}) });
-        transactionRecords.push({
+        const stream = byKey.get(streamKey(message.relation.schema, message.relation.name));
+        if (!stream) continue;
+        const key = streamKey(stream.namespace, stream.name);
+        const records = recordsByStream.get(key) ?? [];
+        records.push({
           stream: stream.name,
           namespace: stream.namespace,
-          data,
+          data: toJsonObject({ ...(message.key ?? {}), ...(message.old ?? {}) }),
           emittedAt: new Date().toISOString(),
           meta: { op: "d", deleted: true, lsn },
         });
+        recordsByStream.set(key, records);
         continue;
       }
 
@@ -453,27 +430,55 @@ async function* streamChanges(
         const commitTime = Number(message.commitTime) / 1_000_000 + 946_684_800;
         const lagSeconds = Math.max(0, Date.now() / 1000 - commitTime);
         const state: StreamState = { version: 1, data: { phase: "stream", lsn: commitLsn } };
-        if (pendingSchema) {
-          yield { records: [], state: null, schema: pendingSchema, stats: { lsn: commitLsn, lagSeconds, slot: config.slot } };
-          pendingSchema = undefined;
+        // A transaction can touch several captured tables. Split it into one batch per stream
+        // so the engine commits each destination stream and checkpoint independently.
+        for (const stream of streams) {
+          const key = streamKey(stream.namespace, stream.name);
+          const schema = pendingSchemas.get(key);
+          if (schema) {
+            pendingSchemas.delete(key);
+            yield {
+              stream: { namespace: stream.namespace, name: stream.name },
+              records: [],
+              state: null,
+              schema,
+              stats: { lsn: commitLsn, lagSeconds, slot: config.slot },
+            };
+          }
         }
-        if (transactionRecords.length > 0) {
+        for (const stream of streams) {
+          const key = streamKey(stream.namespace, stream.name);
+          const records = recordsByStream.get(key);
+          if (!records || records.length === 0) continue;
+          recordsByStream.delete(key);
           yield {
-            records: transactionRecords.splice(0),
+            stream: { namespace: stream.namespace, name: stream.name },
+            records,
             state,
             stats: { lsn: commitLsn, lagSeconds, slot: config.slot },
           };
-        } else {
-          yield { records: [], state, stats: { lsn: commitLsn, lagSeconds, slot: config.slot } };
         }
         committedLsn = commitLsn;
+        lastLagSeconds = lagSeconds;
         if (lsnToBigInt(committedLsn) >= target) {
           await stop();
-          return;
+          break;
         }
       }
     }
-    throw new CancelledError();
+    if (ctx.signal.aborted) throw new CancelledError();
+    if (committedLsn) {
+      // Idle streams otherwise keep their snapshot checkpoint forever; advance every
+      // stream's diagnostic state to the last commit this run observed.
+      for (const stream of streams) {
+        yield {
+          stream: { namespace: stream.namespace, name: stream.name },
+          records: [],
+          state: { version: 1, data: { phase: "stream", lsn: committedLsn } },
+          stats: { lsn: committedLsn, lagSeconds: lastLagSeconds, slot: config.slot },
+        };
+      }
+    }
   } finally {
     await stop();
   }

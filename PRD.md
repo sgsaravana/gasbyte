@@ -97,7 +97,8 @@ semantics, and first-class operator controls.
 - Emit inserts, updates, and deletes with enough metadata to apply configurable delete behavior.
 - Detect relation/schema changes and update destination structure before records that need it.
 - Bound each run by a target position plus idle timeout so CDC fits the durable job model.
-- Support one active CDC stream per connection.
+- Support multiple active CDC streams per connection over one shared publication and logical
+  replication slot.
 
 ### 6.5 Data quality
 

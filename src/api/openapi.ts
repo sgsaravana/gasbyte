@@ -146,6 +146,24 @@ export const openApiDocument = {
     "/connections/{id}/discover": {
       post: { summary: "Refresh catalog and return the schema diff", responses: { "200": { description: "catalog and diff" } } },
     },
+    "/connections/{id}/streams": {
+      post: {
+        summary: "Add newly discovered streams to an existing connection",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: { streams: { type: "array", items: { $ref: "#/components/schemas/StreamConfig" } } },
+                required: ["streams"],
+              },
+            },
+          },
+        },
+        responses: { "201": { description: "added streams" }, "400": { description: "invalid or already configured" } },
+      },
+    },
     "/connections/{id}/sync": {
       post: { summary: "Enqueue a manual sync", responses: { "200": { description: "existing job" }, "202": { description: "queued" } } },
     },
