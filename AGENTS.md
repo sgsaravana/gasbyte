@@ -5,6 +5,8 @@
 - Do not commit, push, or create a pull request without explicit instruction from the user.
 - Permission for one of these actions does not extend to the others, and does not extend to later
   actions. Ask for permission every time.
+- **Never commit or push directly on `main`, even if the user asks.** Stop, ask the user, and require
+  a second explicit confirmation before doing so; otherwise create a branch.
 
 ## Release plan sync
 
