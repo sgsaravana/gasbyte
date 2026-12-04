@@ -18,6 +18,7 @@ import {
   deleteKeysSql,
   destinationTableName,
   fieldsForTable,
+  insertRowBatches,
   keyJson,
   mergeSqlBatches,
   parseBigQueryConfig,
@@ -222,11 +223,12 @@ function chunk<T>(items: T[], size: number): T[][] {
 }
 
 async function insertRows(table: Table, rows: Record<string, JsonValue>[]): Promise<void> {
-  if (rows.length === 0) return;
-  try {
-    await table.insert(rows);
-  } catch (error) {
-    throw new ConnectorError("destination", `BigQuery insert failed: ${publicError(error)}`, { cause: error });
+  for (const batch of insertRowBatches(rows)) {
+    try {
+      await table.insert(batch);
+    } catch (error) {
+      throw new ConnectorError("destination", `BigQuery insert failed: ${publicError(error)}`, { cause: error });
+    }
   }
 }
 
