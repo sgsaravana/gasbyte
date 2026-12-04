@@ -2,7 +2,7 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.0.0-beta.19`. The current release adds API readiness/drain, worker lease-attempt
+**Status:** `1.0.0-beta.20`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
 reporting. **213 automated tests across 25 files (195 pass locally; 18 live-service tests need
