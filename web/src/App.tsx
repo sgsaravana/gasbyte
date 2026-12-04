@@ -1219,7 +1219,7 @@ function StreamPicker(props: {
   return (
     <div className="stream-picker">
       <div className="streams">
-        <Table>
+        <Table wrapperClassName="overflow-visible">
           <TableHeader>
             <TableRow>
               <TableHead>
@@ -2640,6 +2640,11 @@ function ConnectionDetail(props: {
         </div>
       ) : null}
 
+      <p className="muted small">
+        Unchecking a stream skips it but keeps its settings. Use the remove button to delete the
+        stream configuration and checkpoint.
+      </p>
+
       <Table>
         <TableHeader>
           <TableRow>
@@ -2661,6 +2666,7 @@ function ConnectionDetail(props: {
               key={`${row.namespace}.${row.stream}`}
               connectionId={id}
               row={row}
+              canRemove={bundle.streams.length > 1}
               onSaved={async () => {
                 await load();
                 await onChanged();
@@ -2678,6 +2684,7 @@ function ConnectionDetail(props: {
 function StreamEditorRow(props: {
   connectionId: string;
   row: StreamConfigRow;
+  canRemove: boolean;
   onSaved: () => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -2692,6 +2699,7 @@ function StreamEditorRow(props: {
   const [hashedFields, setHashedFields] = useState(row.hashed_fields.join(","));
   const [deleteMode, setDeleteMode] = useState(row.delete_mode);
   const [busy, setBusy] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState(false);
 
   const save = async () => {
     setBusy(true);
@@ -2722,7 +2730,23 @@ function StreamEditorRow(props: {
     }
   };
 
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await api(
+        `/connections/${props.connectionId}/streams/${encodeURIComponent(row.namespace)}/${encodeURIComponent(row.stream)}`,
+        { method: "DELETE" },
+      );
+      await props.onSaved();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
+    <>
     <TableRow>
       <TableCell>
         <Checkbox checked={selected} onCheckedChange={(checked) => setSelected(checked === true)} />
@@ -2781,11 +2805,45 @@ function StreamEditorRow(props: {
         />
       </TableCell>
       <TableCell>
-        <Button size="sm" disabled={busy} onClick={() => void save()}>
-          Save
-        </Button>
+        <div className="row gap-1">
+          <Button size="sm" disabled={busy} onClick={() => void save()}>
+            Save
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={`Remove ${row.namespace}.${row.stream}`}
+            title={props.canRemove ? "Remove stream" : "A connection needs at least one stream"}
+            disabled={busy || !props.canRemove}
+            onClick={() => setConfirmRemove(true)}
+          >
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        </div>
       </TableCell>
     </TableRow>
+    {confirmRemove ? (
+      <TableRow>
+        <TableCell colSpan={10}>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm">
+            <span>
+              Remove <strong>{row.namespace}.{row.stream}</strong> from this connection? Checkpoints,
+              CDC status, and quality checks for the stream are deleted. Destination tables and
+              transform models stay.
+            </span>
+            <div className="row gap-2">
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => setConfirmRemove(false)}>
+                Cancel
+              </Button>
+              <Button variant="destructive" size="sm" disabled={busy} onClick={() => void remove()}>
+                Remove stream
+              </Button>
+            </div>
+          </div>
+        </TableCell>
+      </TableRow>
+    ) : null}
+    </>
   );
 }
 

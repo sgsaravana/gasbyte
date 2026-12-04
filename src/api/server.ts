@@ -85,6 +85,7 @@ import {
   createConnectionFromSelection,
   discoverSource,
   refreshCatalog,
+  removeStreamFromConnection,
 } from "../runtime/connections.ts";
 import { applyPendingSchema } from "../runtime/schema.ts";
 import {
@@ -785,6 +786,27 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     });
     const fresh = await getConnectionBundle(options.db, options.workspaceId, updated.id);
     return { connection: fresh?.connection ?? updated };
+  });
+
+  app.delete("/api/connections/:id/streams/:namespace/:stream", async (request, reply) => {
+    const params = z
+      .object({ id: z.string(), namespace: z.string(), stream: z.string() })
+      .parse(request.params);
+    const result = await removeStreamFromConnection(
+      options,
+      options.workspaceId,
+      params.id,
+      params.namespace,
+      params.stream,
+    );
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "connection.stream.remove",
+      objectType: "connection",
+      objectId: result.connectionId,
+      detail: { stream: result.removed, qualityChecks: result.qualityChecks },
+    });
+    await reply.code(204).send();
   });
 
   app.patch("/api/connections/:id/streams/:namespace/:stream", async (request) => {

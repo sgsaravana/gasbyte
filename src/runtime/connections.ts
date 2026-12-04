@@ -351,6 +351,66 @@ export async function addStreamsToConnection(
   return { bundle: updated, added: rows.map((row) => `${row.namespace}.${row.stream}`) };
 }
 
+/**
+ * Remove a stream from a connection. Destination tables and transform models are
+ * left untouched; the stream's checkpoint, CDC status, and quality checks are removed.
+ */
+export async function removeStreamFromConnection(
+  deps: ServiceDeps,
+  workspaceId: string,
+  connectionRef: string,
+  namespace: string,
+  stream: string,
+): Promise<{ connectionId: string; removed: string; qualityChecks: number }> {
+  const bundle = await getConnectionBundle(deps.db, workspaceId, connectionRef);
+  if (!bundle) throw new ConnectorError("config", "connection not found");
+  const row = bundle.streams.find(
+    (candidate) => candidate.namespace === namespace && candidate.stream === stream,
+  );
+  if (!row) throw new ConnectorError("config", "stream not found on connection");
+  if (bundle.streams.length <= 1) {
+    throw new ConnectorError("config", "cannot remove the last stream; delete the connection instead");
+  }
+  const active = await deps.db.query(
+    "select 1 from jobs where connection_id = $1 and status in ('pending', 'claimed', 'running') limit 1",
+    [bundle.connection.id],
+  );
+  if (active.rows.length > 0) {
+    throw new ConnectorError("config", "connection has an active job; retry after it finishes");
+  }
+
+  const qualityChecks = await deps.db.transaction(async (client) => {
+    const deleted = await client.query(
+      "delete from stream_configs where connection_id = $1 and namespace = $2 and stream = $3",
+      [bundle.connection.id, namespace, stream],
+    );
+    if ((deleted.rowCount ?? 0) === 0) {
+      throw new ConnectorError("config", "stream not found on connection");
+    }
+    await client.query("delete from states where connection_id = $1 and namespace = $2 and stream = $3", [
+      bundle.connection.id,
+      namespace,
+      stream,
+    ]);
+    await client.query("delete from cdc_status where connection_id = $1 and namespace = $2 and stream = $3", [
+      bundle.connection.id,
+      namespace,
+      stream,
+    ]);
+    const checks = await client.query(
+      "delete from quality_checks where connection_id = $1 and namespace = $2 and stream = $3",
+      [bundle.connection.id, namespace, stream],
+    );
+    return checks.rowCount ?? 0;
+  });
+
+  return {
+    connectionId: bundle.connection.id,
+    removed: `${namespace}.${stream}`,
+    qualityChecks,
+  };
+}
+
 export async function connectionForRun(
   deps: ServiceDeps,
   workspaceId: string,

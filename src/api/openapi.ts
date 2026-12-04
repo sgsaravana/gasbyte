@@ -212,6 +212,7 @@ export const openApiDocument = {
     },
     "/connections/{id}/streams/{namespace}/{stream}": {
       patch: { summary: "Update stream mode, cursor, keys, PII hashing or delete policy", responses: { "200": { description: "updated" } } },
+      delete: { summary: "Remove a stream, its checkpoint, CDC status, and quality checks", responses: { "204": { description: "removed" } } },
     },
     "/connections/{id}/streams/{namespace}/{stream}/refresh": {
       post: { summary: "Clear a stream and re-enqueue a full snapshot", responses: { "200": { description: "queued" } } },

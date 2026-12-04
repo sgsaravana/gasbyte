@@ -50,6 +50,7 @@ const ROUTE_ACTIONS: Record<string, string> = {
   "POST /api/connections/:id/schema/apply": "connection.schema.apply",
   "POST /api/connections/:id/streams": "connection.stream.add",
   "POST /api/connections/:id/streams/:namespace/:stream/refresh": "connection.stream.refresh",
+  "DELETE /api/connections/:id/streams/:namespace/:stream": "connection.stream.remove",
   "POST /api/connections/:id/sync": "connection.sync",
   "POST /api/connections/:id/transforms": "transform.create",
   "POST /api/connections/:id/transforms/run": "transform.run",
