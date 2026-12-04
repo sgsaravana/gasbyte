@@ -12,6 +12,7 @@ import {
   fieldsForTable,
   keyJson,
   mergeSql,
+  mergeSqlBatches,
   parseBigQueryConfig,
   qualifiedBigQueryTable,
   sqlLiteral,
@@ -112,6 +113,27 @@ describe("BigQuery destination helpers", () => {
       "TO_JSON_STRING(STRUCT(CAST(`id` AS STRING) AS `id`)) IN UNNEST(@keys)",
     );
     expect(keyJson(["a", "b"], { a: 1, b: "x" })).toBe('{"a":"1","b":"x"}');
+  });
+
+  it("splits merge rows so every statement stays under the query limit", () => {
+    const rows = Array.from({ length: 200 }, (_, id) => ({
+      id,
+      name: `row-${id}-${"x".repeat(8_000)}`,
+      total: id,
+      active: true,
+      payload: { id },
+      updated_at: "2026-01-01T00:00:00Z",
+      _extracted_at: "2026-01-01T00:00:00Z",
+      _meta: "{}",
+      _deleted: false,
+      _deleted_at: null,
+    }));
+    const statements = mergeSqlBatches(config, stream(), "src_orders", rows, ["id"], 100_000);
+    expect(statements.length).toBeGreaterThan(1);
+    expect(statements.every((sql) => sql.length <= 100_000)).toBe(true);
+    const mergedRows = statements.reduce((count, sql) => count + (sql.match(/^SELECT /gm)?.length ?? 0), 0);
+    expect(mergedRows).toBe(rows.length);
+    expect(mergeSqlBatches(config, stream(), "src_orders", rows.slice(0, 2), ["id"])).toHaveLength(1);
   });
 });
 

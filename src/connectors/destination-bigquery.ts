@@ -19,7 +19,7 @@ import {
   destinationTableName,
   fieldsForTable,
   keyJson,
-  mergeSql,
+  mergeSqlBatches,
   parseBigQueryConfig,
   qualifiedBigQueryTable,
   type BigQueryConfig,
@@ -242,13 +242,12 @@ async function mergeRows(
     throw new ConnectorError("config", `stream ${stream.name}: deduplicated writes require a primary key`);
   }
   for (const batch of chunk(rows, 200)) {
-    try {
-      await client.query({
-        query: mergeSql(config, stream, tableId, batch, primaryKey),
-        location: config.location,
-      });
-    } catch (error) {
-      throw new ConnectorError("destination", `BigQuery merge failed: ${publicError(error)}`, { cause: error });
+    for (const sql of mergeSqlBatches(config, stream, tableId, batch, primaryKey)) {
+      try {
+        await client.query({ query: sql, location: config.location });
+      } catch (error) {
+        throw new ConnectorError("destination", `BigQuery merge failed: ${publicError(error)}`, { cause: error });
+      }
     }
   }
 }

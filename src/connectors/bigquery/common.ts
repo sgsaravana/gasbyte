@@ -334,6 +334,30 @@ ${updates.length > 0 ? `WHEN MATCHED THEN UPDATE SET ${updates.join(", ")}` : ""
 WHEN NOT MATCHED THEN INSERT (${inserts}) VALUES (${insertValues})`;
 }
 
+/** BigQuery rejects standard SQL statements over 1,048,576 characters. */
+export const BIGQUERY_MAX_QUERY_CHARS = 900_000;
+
+/**
+ * Split merge rows into statements below BigQuery's query-length limit.
+ * A single oversized row is returned as-is; the server error then names the real limit.
+ */
+export function mergeSqlBatches(
+  config: BigQueryConfig,
+  stream: ConfiguredStream,
+  table: string,
+  rows: Array<Record<string, JsonValue>>,
+  primaryKey: string[],
+  maxChars = BIGQUERY_MAX_QUERY_CHARS,
+): string[] {
+  const sql = mergeSql(config, stream, table, rows, primaryKey);
+  if (sql.length <= maxChars || rows.length <= 1) return [sql];
+  const middle = Math.ceil(rows.length / 2);
+  return [
+    ...mergeSqlBatches(config, stream, table, rows.slice(0, middle), primaryKey, maxChars),
+    ...mergeSqlBatches(config, stream, table, rows.slice(middle), primaryKey, maxChars),
+  ];
+}
+
 export function deleteKeysSql(
   config: BigQueryConfig,
   table: string,
