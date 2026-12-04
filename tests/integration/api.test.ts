@@ -133,6 +133,9 @@ describe("REST API", () => {
     const logsResponse = await app.inject({ method: "GET", url: `/api/jobs/${job.id}/logs`, headers: auth });
     const logs = (await json(logsResponse)).logs as Array<{ message: string }>;
     expect(logs.some((log) => log.message.includes("sync finished"))).toBe(true);
+    expect(
+      logs.some((log) => log.message.includes("starting incremental/append_deduped (60 records)")),
+    ).toBe(true);
 
     const connections = await app.inject({ method: "GET", url: "/api/connections", headers: auth });
     const list = (await json(connections)).connections as Array<{ name: string; stream_count: number }>;

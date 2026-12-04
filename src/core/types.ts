@@ -115,6 +115,13 @@ export interface SourceConnector {
   spec: ConnectorSpec;
   check(config: JsonObject): Promise<CheckResult>;
   discover(config: JsonObject): Promise<Catalog>;
+  /** Best-effort count of records the next read will emit; null when unknown. */
+  countRecords?(
+    config: JsonObject,
+    stream: ConfiguredStream,
+    state: StreamState | undefined,
+    ctx: ConnectorContext,
+  ): Promise<number | null>;
   read(
     config: JsonObject,
     streams: ConfiguredStream[],

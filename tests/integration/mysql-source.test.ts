@@ -112,6 +112,13 @@ describeMysql("MySQL source against a real server", () => {
     expect(result.state?.data).toEqual({ full_refresh: expect.objectContaining({ done: true }) });
   }, 60_000);
 
+  it("counts records for a full refresh and an incremental checkpoint", async () => {
+    const ctx = { signal: new AbortController().signal, logger: () => {}, batchSize: 100 };
+    expect(await sourceMysql.countRecords!(connectorConfig(), stream, undefined, ctx)).toBe(250);
+    const result = await read(incremental);
+    expect(await sourceMysql.countRecords!(connectorConfig(), incremental, result.state!, ctx)).toBe(0);
+  }, 60_000);
+
   it("resumes a keyset full refresh from the last committed key", async () => {
     const first = await firstBatch(stream);
     expect(first.records).toBe(100);
