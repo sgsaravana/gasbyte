@@ -2,5 +2,5 @@ apiVersion: v2
 name: gasbyte
 description: Self-hosted ELT platform with scheduler, schema policy and alerting
 type: application
-version: 1.0.0-beta.23
-appVersion: "1.0.0-beta.23"
+version: 1.0.0-beta.24
+appVersion: "1.0.0-beta.24"
