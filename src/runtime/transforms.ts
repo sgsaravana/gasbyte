@@ -2,7 +2,7 @@ import type { Db } from "../db/client.ts";
 import type { TransformModelRow, TransformResult, TransformRunRow } from "../db/transform-repo.ts";
 import { createTransformRun, listEnabledTransformModels } from "../db/transform-repo.ts";
 import type { JsonObject } from "../core/types.ts";
-import { publicError } from "../core/errors.ts";
+import { CancelledError, publicError } from "../core/errors.ts";
 import { connectPg } from "../connectors/postgres/common.ts";
 import { sendAlert } from "./alerts.ts";
 
@@ -11,6 +11,7 @@ export interface TransformRunInput {
   connectionId: string;
   jobId: string | null;
   destinationConfig: JsonObject;
+  signal?: AbortSignal;
   log?: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string) => void;
 }
 
@@ -49,6 +50,7 @@ function orderModels(models: TransformModelRow[]): TransformModelRow[] {
 export async function runTransforms(deps: { db: Db }, input: TransformRunInput): Promise<TransformRunSummary> {
   const models = await listEnabledTransformModels(deps.db, input.connectionId);
   if (models.length === 0) return { models: 0, succeeded: 0, failed: 0, skipped: 0, run: null };
+  if (input.signal?.aborted) throw new CancelledError();
 
   let ordered: TransformModelRow[];
   try {
@@ -83,6 +85,7 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
   try {
     await client.query("select pg_advisory_lock(hashtext($1))", [`gasbyte:transforms:${input.connectionId}`]);
     for (const model of ordered) {
+      if (input.signal?.aborted) throw new CancelledError();
       const dependencyFailure = model.depends_on.find((dependency) => {
         const result = results.find((entry) => entry.name === dependency);
         return !result || result.status !== "succeeded";

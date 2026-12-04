@@ -70,7 +70,8 @@ reporting.
 - REST API with configurable authentication (bearer token, trusted ingress identity, or disabled) and
   role checks.
 - Web UI for connections, schema-driven connector forms, secret management, stream editing,
-  schedules, schema review, jobs, logs, quality, transforms, usage, and the admin audit log.
+  schedules, schema review, jobs (including stopping an active job), logs, quality, transforms,
+  usage, and the admin audit log.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.
