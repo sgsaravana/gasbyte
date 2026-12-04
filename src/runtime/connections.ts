@@ -346,13 +346,6 @@ export async function addStreamsToConnection(
   for (const row of rows) {
     await insertStreamConfigIfMissing(deps.db, bundle.connection.id, row);
   }
-  await audit(deps.db, {
-    workspaceId,
-    action: "connection.stream.add",
-    objectType: "connection",
-    objectId: bundle.connection.id,
-    detail: { streams: rows.map((row) => `${row.namespace}.${row.stream}`) },
-  });
   const updated = await getConnectionBundle(deps.db, workspaceId, connectionRef);
   if (!updated) throw new ConnectorError("platform", "connection disappeared while adding streams");
   return { bundle: updated, added: rows.map((row) => `${row.namespace}.${row.stream}`) };

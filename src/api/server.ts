@@ -710,6 +710,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const body = addStreamsBody.parse(request.body ?? {});
     const result = await addStreamsToConnection(options, options.workspaceId, id, body.streams);
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "connection.stream.add",
+      objectType: "connection",
+      objectId: result.bundle.connection.id,
+      detail: { streams: result.added },
+    });
     await reply.code(201).send({
       connection: result.bundle.connection,
       streams: result.bundle.streams,
