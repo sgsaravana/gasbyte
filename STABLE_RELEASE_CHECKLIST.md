@@ -3,12 +3,12 @@
 **Current version:** `1.0.0-beta.22`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-04 on `main` at `1ddc8d1`
+**Last cross-checked:** 2026-12-04 on `main` at `c761f76`
 (`1.0.0-beta.22`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
-`created_by` tracking, connection last-run, jobs pagination with range summaries, and
-connection-navigation reset behavior.
+`created_by` tracking, connection last-run, jobs pagination with range summaries,
+connection-navigation reset behavior, and jobs-page spacing.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -30,13 +30,11 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta 16 is released and the multi-architecture image is verified. It ships the UI
-polish (connector picker, sidebar identity, favicon, navigation treatment) and the RDS
-`rds_replication` preflight fix from beta.15. Process-level HA kill/failover, the route-level audit
-and RBAC matrices, rollback documentation, capacity guidance, retention/DR documentation, and chart
-auth guards are in place. CI renders and parses the chart and runs the process-level HA harness. Next:
-cluster rolling restart, pod-kill, and Service-routing verification, then compose and staged
-deployment smoke tests and the oauth2-proxy staging gate. Wave 1 migration reruns at schema freeze.
+**Current focus:** Beta.22 is released on `main` at `c761f76`; PR #51 adds jobs-page spacing. The
+automated and local verification gates pass. Remaining stable-release work is cluster deployment and
+rolling-restart verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google
+Workspace gate, browser auth and observability checks, and the `1.0.0` version, tag, and publish
+gates. The beta.12 migration rerun stays open until migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -330,6 +328,19 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Beta 22 verification evidence (2026-12-04)
+
+| Check | Evidence | Result |
+|---|---|---|
+| Merged `main` | `c761f76` (PR #51) | Includes jobs-page spacing; package version `1.0.0-beta.22`. |
+| Tag | `v1.0.0-beta.22` at `51e3176` | Published prerelease; tag points at the pre-version-bump merge commit. |
+| CI | [CI run 47282572256](https://github.com/sgsaravana/gasbyte/actions/runs/47282572256) | Pass on `c761f76`. |
+| Local checks | `bun run typecheck`; `bun test`; `bun run scripts/e2e.ts`; `bun run build`; `bun run verify` | Pass: 221 tests across 26 files (203 pass, 18 live-service skipped, 0 fail); e2e PASS; build and version/doc verification pass. |
+| Image | GHCR `1.0.0-beta.22` index `sha256:9e3651a5…` | amd64/arm64 present; config `GASBYTE_VERSION=1.0.0-beta.22`, package version beta.22, migration `013`, and jobs UI present. |
+
+These are beta.22 regression results. The section 5 `1.0.0` gates remain open and must be rerun on
+the final release commit.
 
 ### Beta 16 release evidence (2026-12-03)
 
