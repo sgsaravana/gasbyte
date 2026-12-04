@@ -1660,6 +1660,7 @@ function Secrets(props: {
                 <TableHead>Name</TableHead>
                 <TableHead>Type</TableHead>
                 <TableHead>Reference</TableHead>
+                <TableHead>Last updated</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
@@ -1671,6 +1672,9 @@ function Secrets(props: {
                     <UiBadge variant="secondary">{secret.kind}</UiBadge>
                   </TableCell>
                   <TableCell className="font-mono text-xs">{`secret://${secret.name}`}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {new Date(secret.updated_at).toLocaleString()}
+                  </TableCell>
                   <TableCell>
                     <div className="row-actions">
                       <Button
@@ -1697,7 +1701,7 @@ function Secrets(props: {
               ))}
               {props.secrets.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                  <TableCell colSpan={5} className="py-10 text-center text-muted-foreground">
                     No secrets yet.
                   </TableCell>
                 </TableRow>

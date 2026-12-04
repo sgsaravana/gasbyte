@@ -106,6 +106,7 @@ export type SecretKind = "string" | "number" | "json";
 export interface SecretInfo {
   name: string;
   kind: SecretKind;
+  updated_at: string;
 }
 
 export interface SecretList {
