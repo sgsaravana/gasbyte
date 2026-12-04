@@ -78,7 +78,7 @@ or integration tests where possible; they are not claimed as visually or operati
 | Additional relational CDC engines | High | Engine-specific reader or runtime | Snapshot plus streaming changes, deletes, and schema changes for each engine |
 | Additional document-store CDC engine | Medium | Engine-specific reader | Snapshot and change stream with resume |
 | Replay from a chosen position or timestamp | Medium | Historical diff surface | Replay reproduces deduplicated state; dry-run diff available |
-| Multiple CDC streams per connection | Medium | Multi-consumer log design | Independent stream checkpoints without competing consumers |
+| Multiple CDC streams per connection | Delivered | Shared publication and slot | One read pass splits commit batches per stream; one connection captures all selected tables |
 | Automatic drop/rename evolution | Low | Safe DDL policy | Explicit approval path; no silent destructive DDL |
 
 ### 4.2 Scale and reliability

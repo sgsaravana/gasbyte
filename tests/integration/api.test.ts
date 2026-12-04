@@ -138,6 +138,53 @@ describe("REST API", () => {
     expect(list.find((entry) => entry.name === "api-sync")?.stream_count).toBe(1);
   }, 120_000);
 
+  it("adds newly discovered streams to an existing connection", async () => {
+    await env.db.query("create table src.api_extra (id integer primary key, label text)");
+    await env.db.query("insert into src.api_extra (id, label) values (1, 'one')");
+
+    const refresh = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/discover",
+      headers: auth,
+    });
+    expect(refresh.statusCode).toBe(200);
+
+    const add = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/streams",
+      headers: auth,
+      payload: {
+        streams: [{ namespace: "src", stream: "api_extra", read: "full_refresh", write: "append" }],
+      },
+    });
+    expect(add.statusCode).toBe(201);
+    expect((await json(add)).added).toEqual(["src.api_extra"]);
+
+    const bundle = await app.inject({ method: "GET", url: "/api/connections/api-sync", headers: auth });
+    const streams = (await json(bundle)).streams as Array<{ namespace: string; stream: string; selected: boolean }>;
+    expect(streams.some((stream) => stream.namespace === "src" && stream.stream === "api_extra" && stream.selected)).toBe(
+      true,
+    );
+
+    const duplicate = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/streams",
+      headers: auth,
+      payload: { streams: [{ namespace: "src", stream: "api_extra" }] },
+    });
+    expect(duplicate.statusCode).toBe(400);
+    expect(duplicate.body).toContain("already configured");
+
+    const missing = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/streams",
+      headers: auth,
+      payload: { streams: [{ namespace: "src", stream: "not_a_table" }] },
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.body).toContain("not found in source");
+  }, 120_000);
+
   it("updates endpoints and records connectivity checks", async () => {
     const sourceResponse = await app.inject({
       method: "POST",

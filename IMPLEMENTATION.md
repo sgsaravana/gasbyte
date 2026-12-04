@@ -60,8 +60,9 @@ credentials) plus a three-process end-to-end smoke pass.**
   snapshot idempotent; CDC streams require a primary key and a deduplicated write mode.
 - **Bounded CDC runs.** Each sync captures a target log position and streams until a commit reaches it,
   then stops after an idle interval. This keeps CDC inside the durable job model without a
-  permanently running sidecar. One active CDC stream per connection is enforced because a logical
-  replication slot has a single consumer.
+  permanently running sidecar. All selected CDC streams in a connection share one publication and
+  logical replication slot; the engine reads them in one pass and splits each commit batch per
+  stream, so a transaction touching several tables advances each stream's checkpoint.
 - **Commit ordering.** The engine persists commit state before invoking the connector's
   post-commit hook; the connector acknowledges the position only then. A crash re-delivers the last
   transaction and the destination merge deduplicates it.
@@ -141,7 +142,6 @@ provider integration.
 | External CDC engines and additional relational engines | One native relational engine | No external runtime or container daemon in this environment; native logical replication is implemented and verified for one engine |
 | Additional document-store CDC | Deferred | Requires an engine-specific change stream and resume model |
 | Replay from an arbitrary position or timestamp | Deferred | Requires a historical diff and dry-run surface; resume uses the last committed position |
-| Multiple CDC streams per connection | One active stream per connection | A logical replication slot has a single consumer |
 | Log-retention preflight | Delivered | Preflight fails on standby sources, non-logical `wal_level`, exhausted slots or WAL senders, a user without `REPLICATION`/superuser/`rds_replication` membership, an active/foreign/lost slot, and `max_slot_wal_keep_size=0`. It reports the configured retention size rather than predicting a time window. |
 | Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames appear as drop plus add and require review |
 | PII column exclusion and encryption | Field hashing only | HMAC hashing is implemented; exclusion and column encryption are future work |
@@ -168,8 +168,7 @@ provider integration.
 3. Add multi-workspace scoping and billing-grade usage reconciliation.
 4. Complete cluster rolling restart, Service routing, and pod-termination verification for HA
    drain/failover; add distributed tracing alongside metrics.
-5. Add CDC engines for additional data stores, replay from a chosen position, and multiple active CDC
-   streams per connection.
+5. Add CDC engines for additional data stores and replay from a chosen position.
 6. Add additional warehouse and object-storage destinations.
 7. Add independent transform schedules, an isolated external transform runtime, declarative
    reconciliation, agent integration, identity federation, and browser-driven UI tests.

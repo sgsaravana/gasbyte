@@ -6,16 +6,20 @@ import {
   getConnectionBundle,
   getDestination,
   getSource,
+  insertStreamConfigIfMissing,
   loadSecrets,
   updateDiscoveredCatalog,
   updateStreamSchema,
+  type NewStreamConfig,
 } from "../db/repo.ts";
 import type {
   Catalog,
   ConfiguredStream,
+  DestinationConnector,
   JsonObject,
   JsonValue,
   ReadMode,
+  StreamSchema,
   SyncMode,
   WriteMode,
 } from "../core/types.ts";
@@ -23,7 +27,6 @@ import { ConnectorError, publicError } from "../core/errors.ts";
 import {
   assertModeSupported,
   buildConfiguredStream,
-  capabilitiesFor,
   diffCatalog,
   flattenPrimaryKey,
   type CatalogDiff,
@@ -165,6 +168,76 @@ export async function refreshCatalog(
   return { catalog, diff, schemaHash };
 }
 
+function buildStreamConfig(
+  discovered: StreamSchema,
+  selection: StreamSelection,
+  destinationConnector: DestinationConnector,
+  available: string,
+): NewStreamConfig {
+  const read = selection.read ?? "full_refresh";
+  const write = selection.write ?? "append";
+  const syncMode: SyncMode = { read, write };
+  const cursor =
+    selection.cursor !== undefined
+      ? selection.cursor
+      : read === "incremental"
+        ? (discovered.cursorFields[0] ?? null)
+        : null;
+  const primaryKeys =
+    selection.primaryKeys !== undefined
+      ? selection.primaryKeys
+      : flattenPrimaryKey(discovered.primaryKey);
+  let configured: ConfiguredStream;
+  try {
+    configured = buildConfiguredStream({
+      discovered,
+      syncMode,
+      cursor,
+      primaryKeys,
+      selectedFields: selection.selectedFields ?? null,
+    });
+    assertModeSupported(discovered, syncMode);
+  } catch (error) {
+    throw new ConnectorError("config", publicError(error), { cause: error });
+  }
+
+  const destinationCaps = destinationConnector.spec.capabilities.writeModes ?? [];
+  if (!destinationCaps.includes(write)) {
+    throw new ConnectorError(
+      "config",
+      `destination does not support write mode "${write}" (supports: ${destinationCaps.join(", ") || "none"}; stream ${available})`,
+    );
+  }
+  return {
+    namespace: configured.namespace,
+    stream: configured.name,
+    selected: selection.selected ?? true,
+    readMode: read,
+    writeMode: write,
+    cursorField: configured.cursor,
+    primaryKeys: configured.primaryKey[0] ?? [],
+    selectedFields: configured.selectedFields,
+    schema: configured.jsonSchema,
+    isResumable: configured.isResumable,
+    hashedFields: selection.hashedFields ?? [],
+    deleteMode: selection.deleteMode ?? "soft",
+  };
+}
+
+function matchDiscovered(catalog: Catalog, selection: StreamSelection): StreamSchema {
+  const discovered = catalog.streams.find(
+    (candidate) =>
+      candidate.name === selection.stream &&
+      (!selection.namespace || candidate.namespace === selection.namespace),
+  );
+  if (discovered) return discovered;
+  const available = catalog.streams.map((candidate) => `${candidate.namespace}.${candidate.name}`).join(", ");
+  throw new ConnectorError(
+    "config",
+    `stream "${selection.namespace ? `${selection.namespace}.` : ""}${selection.stream}" not found in source (available: ${available})`,
+  );
+}
+
 export async function createConnectionFromSelection(
   deps: ServiceDeps,
   workspaceId: string,
@@ -200,63 +273,13 @@ export async function createConnectionFromSelection(
   }
 
   const streams = input.streams.map((selection) => {
-    const discovered =
-      catalog.streams.find(
-        (candidate) =>
-          candidate.name === selection.stream &&
-          (!selection.namespace || candidate.namespace === selection.namespace),
-      ) ?? null;
-    if (!discovered) {
-      const available = catalog.streams.map((candidate) => `${candidate.namespace}.${candidate.name}`).join(", ");
-      throw new ConnectorError(
-        "config",
-        `stream "${selection.namespace ? `${selection.namespace}.` : ""}${selection.stream}" not found in source (available: ${available})`,
-      );
-    }
-    const read = selection.read ?? "full_refresh";
-    const write = selection.write ?? "append";
-    const syncMode: SyncMode = { read, write };
-    const cursor =
-      selection.cursor !== undefined
-        ? selection.cursor
-        : read === "incremental"
-          ? (discovered.cursorFields[0] ?? null)
-          : null;
-    const primaryKeys =
-      selection.primaryKeys !== undefined
-        ? selection.primaryKeys
-        : flattenPrimaryKey(discovered.primaryKey);
-    const configured = buildConfiguredStream({
+    const discovered = matchDiscovered(catalog, selection);
+    return buildStreamConfig(
       discovered,
-      syncMode,
-      cursor,
-      primaryKeys,
-      selectedFields: selection.selectedFields ?? null,
-    });
-    assertModeSupported(discovered, syncMode);
-
-    const destinationCaps = destinationConnector.spec.capabilities.writeModes ?? [];
-    if (!destinationCaps.includes(write)) {
-      throw new ConnectorError("config", `destination does not support write mode "${write}"`);
-    }
-    const readCaps = capabilitiesFor(discovered).readModes;
-    if (!readCaps.includes(read)) {
-      throw new ConnectorError("config", `source does not support read mode "${read}"`);
-    }
-    return {
-      namespace: configured.namespace,
-      stream: configured.name,
-      selected: selection.selected ?? true,
-      readMode: read,
-      writeMode: write,
-      cursorField: configured.cursor,
-      primaryKeys: configured.primaryKey[0] ?? [],
-      selectedFields: configured.selectedFields,
-      schema: configured.jsonSchema,
-      isResumable: configured.isResumable,
-      hashedFields: selection.hashedFields ?? [],
-      deleteMode: selection.deleteMode ?? "soft",
-    };
+      selection,
+      destinationConnector,
+      `${discovered.namespace}.${discovered.name}`,
+    );
   });
 
   const schedule = parseSchedule(input.schedule ?? { type: "manual" });
@@ -283,6 +306,56 @@ export async function createConnectionFromSelection(
   const bundle = await getConnectionBundle(deps.db, workspaceId, connection.id);
   if (!bundle) throw new ConnectorError("platform", "connection was created but could not be read back");
   return bundle;
+}
+
+/**
+ * Add newly discovered streams to an existing connection. The catalog must have been refreshed
+ * first (`refreshCatalog`) so available tables match the source.
+ */
+export async function addStreamsToConnection(
+  deps: ServiceDeps,
+  workspaceId: string,
+  connectionRef: string,
+  selections: StreamSelection[],
+): Promise<{ bundle: ConnectionBundle; added: string[] }> {
+  if (selections.length === 0) throw new ConnectorError("config", "select at least one stream");
+  const bundle = await getConnectionBundle(deps.db, workspaceId, connectionRef);
+  if (!bundle) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
+  const catalog = bundle.connection.discovered_catalog;
+  if (!catalog) {
+    throw new ConnectorError("config", "refresh the source catalog before adding streams");
+  }
+
+  const existing = new Set(bundle.streams.map((row) => `${row.namespace}.${row.stream}`));
+  const destinationConnector = getDestinationConnector(bundle.destination.connector);
+  const seen = new Set<string>();
+  const rows: NewStreamConfig[] = [];
+  for (const selection of selections) {
+    const discovered = matchDiscovered(catalog, selection);
+    const key = `${discovered.namespace}.${discovered.name}`;
+    if (existing.has(key)) {
+      throw new ConnectorError("config", `stream "${key}" is already configured on this connection`);
+    }
+    if (seen.has(key)) {
+      throw new ConnectorError("config", `stream "${key}" is selected more than once`);
+    }
+    seen.add(key);
+    rows.push(buildStreamConfig(discovered, selection, destinationConnector, key));
+  }
+
+  for (const row of rows) {
+    await insertStreamConfigIfMissing(deps.db, bundle.connection.id, row);
+  }
+  await audit(deps.db, {
+    workspaceId,
+    action: "connection.stream.add",
+    objectType: "connection",
+    objectId: bundle.connection.id,
+    detail: { streams: rows.map((row) => `${row.namespace}.${row.stream}`) },
+  });
+  const updated = await getConnectionBundle(deps.db, workspaceId, connectionRef);
+  if (!updated) throw new ConnectorError("platform", "connection disappeared while adding streams");
+  return { bundle: updated, added: rows.map((row) => `${row.namespace}.${row.stream}`) };
 }
 
 export async function connectionForRun(

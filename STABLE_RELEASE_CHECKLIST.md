@@ -1,11 +1,11 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.16`
+**Current version:** `1.0.0-beta.17`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-03 on `docs/beta-16-checklist` based on `main` at `c3c6b76`
-(`1.0.0-beta.16`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the released HA drain/failover changes.
+**Last cross-checked:** 2026-12-04 on `feature/cdc-multi-stream-update` based on `main` at `548e0db`
+(`1.0.0-beta.17`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC and the add-streams endpoint.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -96,7 +96,7 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 | Additional relational CDC engines | High | Defer with matrix | Ship and document the supported CDC engine(s); list others as unsupported. |
 | Additional document-store CDC engine | Medium | Defer | Post-1.0. |
 | Replay from a chosen position or timestamp | Medium | Defer | Last-committed-position resume is the v1 behavior; document no arbitrary replay. |
-| Multiple CDC streams per connection | Medium | Defer | PRD v1 requires one active CDC stream per connection. |
+| Multiple CDC streams per connection | Medium | Delivered | Shared publication/slot; one read pass splits commit batches per stream and checkpoints each stream independently. |
 | Log-retention preflight | High | Required | Add or complete a preflight that fails before sync when retention, slot, or privilege requirements are unsafe, with remediation text. |
 | Type-mapping matrix | Medium | Required | Table-driven tests for every supported source/destination pair and additive schema widening path. |
 | Automatic drop/rename evolution | Low | Defer with limits | Additive DDL only; document that drops become nulls and renames require review. |
@@ -315,7 +315,6 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 |---|---|---|---|---|
 | Additional CDC engines | v1 supports one native relational engine | Users needing other engines cannot use CDC | Maintainer | Post-1.0 |
 | Arbitrary CDC replay | Requires historical diff/dry-run design | Recovery is limited to last committed position | Maintainer | Post-1.0 |
-| Multiple CDC streams per connection | Single-consumer log model | One active CDC stream per connection | Maintainer | Post-1.0 |
 | Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames need review | Maintainer | Post-1.0 |
 | Binary/columnar transport | Throughput optimization | Lower throughput than the original target | Maintainer | Post-1.0 |
 | Container-isolated connectors | No sandbox runtime in v1 | Connectors run in-process | Maintainer | Post-1.0 |
