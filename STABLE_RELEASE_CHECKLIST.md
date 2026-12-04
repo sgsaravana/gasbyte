@@ -1,10 +1,10 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.22`
+**Current version:** `1.0.0-beta.21`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-04 on `main` at `1ddc8d1`
-(`1.0.0-beta.22`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-04 on `feature/jobs-pagination-stats` based on `main` at `de817e0`
+(`1.0.0-beta.21`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries, and

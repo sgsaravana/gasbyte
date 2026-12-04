@@ -719,7 +719,7 @@ function JobsView(props: {
         ))}
       </div>
 
-      <div className="card mt-6">
+      <div className="card">
         <div className="row justify-between">
           <div>
             <h3 className="text-base font-semibold">Job summary</h3>
@@ -789,45 +789,43 @@ function JobsView(props: {
         )}
       </div>
 
-      <div className="mt-6">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Connection</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Attempts</TableHead>
-              <TableHead>Created</TableHead>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Connection</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Attempts</TableHead>
+            <TableHead>Created</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {jobs.map((job) => (
+            <TableRow
+              key={job.id}
+              className="cursor-pointer"
+              data-state={job.id === props.activeJob ? "selected" : undefined}
+              onClick={() => props.onSelectJob(job.id)}
+            >
+              <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
+              <TableCell>
+                <StatusBadge status={job.status} />
+                {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
+              </TableCell>
+              <TableCell className="tabular-nums">{job.attempts}</TableCell>
+              <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
             </TableRow>
-          </TableHeader>
-          <TableBody>
-            {jobs.map((job) => (
-              <TableRow
-                key={job.id}
-                className="cursor-pointer"
-                data-state={job.id === props.activeJob ? "selected" : undefined}
-                onClick={() => props.onSelectJob(job.id)}
-              >
-                <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
-                <TableCell>
-                  <StatusBadge status={job.status} />
-                  {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
-                </TableCell>
-                <TableCell className="tabular-nums">{job.attempts}</TableCell>
-                <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
-              </TableRow>
-            ))}
-            {jobs.length === 0 ? (
-              <TableRow>
-                <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
-                  {busy ? "Loading jobs…" : "No jobs yet."}
-                </TableCell>
-              </TableRow>
-            ) : null}
-          </TableBody>
-        </Table>
-      </div>
+          ))}
+          {jobs.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                {busy ? "Loading jobs…" : "No jobs yet."}
+              </TableCell>
+            </TableRow>
+          ) : null}
+        </TableBody>
+      </Table>
 
-      <div className="row justify-between mt-4">
+      <div className="row justify-between">
         <span className="muted small">
           {total === 0
             ? "0 jobs"
