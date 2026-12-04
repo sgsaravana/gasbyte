@@ -399,8 +399,13 @@ describe("REST API", () => {
     const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
     expect(list.body).toContain("pgurl");
     expect(list.body).not.toContain(env.url);
-    expect(list.json().secrets).toContainEqual({ name: "pgurl", kind: "string" });
-    expect(list.json().secrets).toContainEqual({ name: "json-secret", kind: "json" });
+    const secretRows = (await json(list)).secrets as Array<{ name: string; kind: string; updated_at: string }>;
+    expect(secretRows.find((secret) => secret.name === "pgurl")).toMatchObject({ name: "pgurl", kind: "string" });
+    expect(secretRows.find((secret) => secret.name === "json-secret")).toMatchObject({
+      name: "json-secret",
+      kind: "json",
+    });
+    expect(secretRows.every((secret) => secret.updated_at)).toBe(true);
 
     const sourceResponse = await app.inject({
       method: "POST",
@@ -450,7 +455,11 @@ describe("REST API", () => {
     });
     expect(extra.statusCode).toBe(200);
     const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
-    expect(list.json().secrets).toContainEqual({ name: "rotate-me", kind: "json" });
+    const secretRows = (await json(list)).secrets as Array<{ name: string; kind: string; updated_at: string }>;
+    expect(secretRows.find((secret) => secret.name === "rotate-me")).toMatchObject({
+      name: "rotate-me",
+      kind: "json",
+    });
     expect(list.body).not.toContain("renamed");
 
     const invalid = await app.inject({

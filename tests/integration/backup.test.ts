@@ -208,4 +208,16 @@ describe("workspace backup and restore", () => {
     expect(restoredModel!.depends_on).toEqual([]);
     expect(restoredModel!.enabled).toBe(true);
   });
+
+  it("restores legacy secret backups that lack updated_at", async () => {
+    const backup = await exportWorkspace(env.db, env.workspace);
+    for (const row of backup.tables.secrets as Array<Record<string, unknown>>) delete row.updated_at;
+
+    await importWorkspace(env.db, env.workspace.id, backup);
+    const secret = await env.db.query<{ updated_at: Date }>(
+      "select updated_at from secrets where workspace_id = $1 and name = 'api-key'",
+      [env.workspace.id],
+    );
+    expect(secret.rows[0]?.updated_at).toBeInstanceOf(Date);
+  });
 });

@@ -276,6 +276,12 @@ describe("migration upgrade path", () => {
     expect(state.rows).toEqual([
       { version: 7, data: { cursor: "2026-01-01T00:00:00.000Z", records: 4242, checksum: "abc123" } },
     ]);
+
+    const secret = await env.db.query<{ created_at: Date; updated_at: Date }>(
+      `select created_at, updated_at from secrets where workspace_id = $1 and name = $2`,
+      [WORKSPACE_ID, "warehouse-password"],
+    );
+    expect(secret.rows[0]?.updated_at).toEqual(secret.rows[0]?.created_at);
   }, 120_000);
 
   it("is idempotent when the full migration set runs twice", async () => {

@@ -530,6 +530,7 @@ export type SecretKind = "string" | "number" | "json";
 export interface SecretRow {
   name: string;
   kind: SecretKind;
+  updated_at: Date;
 }
 
 export async function putSecret(
@@ -541,7 +542,7 @@ export async function putSecret(
 ): Promise<void> {
   await db.query(
     `insert into secrets (workspace_id, name, encrypted, kind) values ($1, $2, $3, $4)
-     on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, kind = excluded.kind, created_at = now()`,
+     on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, kind = excluded.kind, updated_at = now()`,
     [workspaceId, name, encrypted, kind],
   );
 }
@@ -556,7 +557,7 @@ export async function loadSecrets(db: Db, workspaceId: string): Promise<Map<stri
 
 export async function listSecrets(db: Db, workspaceId: string): Promise<SecretRow[]> {
   const rows = await db.query<SecretRow>(
-    "select name, kind from secrets where workspace_id = $1 order by name",
+    "select name, kind, updated_at from secrets where workspace_id = $1 order by name",
     [workspaceId],
   );
   return rows.rows;
@@ -582,7 +583,7 @@ export async function updateSecretValue(
   encrypted: EncryptedValue,
 ): Promise<boolean> {
   const result = await db.query(
-    "update secrets set encrypted = $3 where workspace_id = $1 and name = $2",
+    "update secrets set encrypted = $3, updated_at = now() where workspace_id = $1 and name = $2",
     [workspaceId, name, encrypted],
   );
   return (result.rowCount ?? 0) > 0;

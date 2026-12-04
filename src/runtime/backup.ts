@@ -155,6 +155,10 @@ export async function importWorkspace(
       const prepared = sourceRows.map((row) => {
         if (!entry.scoped) return row;
         return { ...(row as Record<string, unknown>), workspace_id: workspaceId };
+      }).map((row) => {
+        if (entry.table !== "secrets") return row;
+        const record = row as Record<string, unknown>;
+        return { ...record, updated_at: record.updated_at ?? record.created_at ?? new Date().toISOString() };
       });
       await client.query(`insert into ${entry.table} select * from json_populate_recordset(null::${entry.table}, $1::json)`, [
         JSON.stringify(prepared),
