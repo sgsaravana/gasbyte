@@ -10,6 +10,7 @@ import {
   deleteKeysSql,
   destinationTableName,
   fieldsForTable,
+  insertRowBatches,
   keyJson,
   mergeSql,
   mergeSqlBatches,
@@ -113,6 +114,20 @@ describe("BigQuery destination helpers", () => {
       "TO_JSON_STRING(STRUCT(CAST(`id` AS STRING) AS `id`)) IN UNNEST(@keys)",
     );
     expect(keyJson(["a", "b"], { a: 1, b: "x" })).toBe('{"a":"1","b":"x"}');
+  });
+
+  it("splits streaming inserts so every request stays under the payload limit", () => {
+    const rows = Array.from({ length: 5 }, (_, id) => ({ id, payload: "x".repeat(100) }));
+    const batches = insertRowBatches(rows, 250);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flat()).toHaveLength(rows.length);
+    for (const batch of batches) {
+      const bytes = batch.reduce((total, row) => total + Buffer.byteLength(JSON.stringify(row)), 0);
+      expect(bytes).toBeLessThanOrEqual(250);
+    }
+
+    const oversized = [{ payload: "x".repeat(300) }];
+    expect(insertRowBatches(oversized, 100)).toEqual([oversized]);
   });
 
   it("splits merge rows so every statement stays under the query limit", () => {

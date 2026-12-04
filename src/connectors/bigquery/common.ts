@@ -337,6 +337,34 @@ WHEN NOT MATCHED THEN INSERT (${inserts}) VALUES (${insertValues})`;
 /** BigQuery rejects standard SQL statements over 1,048,576 characters. */
 export const BIGQUERY_MAX_QUERY_CHARS = 900_000;
 
+/** Streaming inserts reject request payloads over 10 MiB; leave room for protocol overhead. */
+export const BIGQUERY_MAX_INSERT_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Split rows into streaming-insert requests below BigQuery's payload limit.
+ * A single oversized row still gets its own batch; the server error then reports the real limit.
+ */
+export function insertRowBatches(
+  rows: Array<Record<string, JsonValue>>,
+  maxBytes = BIGQUERY_MAX_INSERT_BYTES,
+): Array<Array<Record<string, JsonValue>>> {
+  const batches: Array<Array<Record<string, JsonValue>>> = [];
+  let current: Array<Record<string, JsonValue>> = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const size = Buffer.byteLength(JSON.stringify(row));
+    if (current.length > 0 && bytes + size > maxBytes) {
+      batches.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(row);
+    bytes += size;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
 /**
  * Split merge rows into statements below BigQuery's query-length limit.
  * A single oversized row is returned as-is; the server error then names the real limit.
