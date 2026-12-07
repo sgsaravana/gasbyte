@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AuditPage,
   AuditRow,
@@ -386,7 +386,9 @@ export function App() {
               onClick={() => setTab(name)}
             >
               <span className="nav-label">
-                <Icon className="nav-icon h-4 w-4" />
+                <span className="nav-icon-wrap">
+                  <Icon className="nav-icon h-4 w-4" />
+                </span>
                 {label}
               </span>
             </Button>
@@ -2394,6 +2396,16 @@ function AddStreamsPanel(props: {
   );
 }
 
+interface StreamDraft {
+  namespace: string;
+  stream: string;
+  body: Record<string, unknown>;
+}
+
+function streamDraftKey(namespace: string, stream: string): string {
+  return `${namespace}\u0000${stream}`;
+}
+
 function ConnectionDetail(props: {
   id: string;
   onClose: () => void;
@@ -2410,6 +2422,8 @@ function ConnectionDetail(props: {
   const [autoBackfill, setAutoBackfill] = useState(false);
   const [adding, setAdding] = useState(false);
   const [addCatalog, setAddCatalog] = useState<Catalog | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, StreamDraft>>({});
+  const [savingAll, setSavingAll] = useState(false);
 
   const load = useCallback(async () => {
     const next = await api<ConnectionBundle>(`/connections/${id}`);
@@ -2418,6 +2432,11 @@ function ConnectionDetail(props: {
     setPolicy(next.connection.schema_policy);
     setSchedule(next.connection.schedule);
     setAutoBackfill(next.connection.auto_backfill);
+    const keys = new Set(next.streams.map((stream) => streamDraftKey(stream.namespace, stream.stream)));
+    setDrafts((previous) => {
+      const remaining = Object.entries(previous).filter(([key]) => keys.has(key));
+      return remaining.length === Object.keys(previous).length ? previous : Object.fromEntries(remaining);
+    });
   }, [id]);
 
   useEffect(() => {
@@ -2425,7 +2444,52 @@ function ConnectionDetail(props: {
     void load().catch((caught) => onError(caught instanceof Error ? caught.message : String(caught)));
   }, [load, onError]);
 
+  useEffect(() => {
+    setDrafts({});
+    setSavingAll(false);
+  }, [id]);
+
   const fail = (caught: unknown) => onError(caught instanceof Error ? caught.message : String(caught));
+
+  const reportDraft = useCallback((key: string, draft: StreamDraft | null) => {
+    setDrafts((previous) => {
+      if (!draft) {
+        if (!(key in previous)) return previous;
+        const next = { ...previous };
+        delete next[key];
+        return next;
+      }
+      const existing = previous[key];
+      if (existing && JSON.stringify(existing.body) === JSON.stringify(draft.body)) return previous;
+      return { ...previous, [key]: draft };
+    });
+  }, []);
+
+  const saveAllStreams = async () => {
+    const pending = Object.values(drafts);
+    if (pending.length === 0) return;
+    setSavingAll(true);
+    try {
+      for (const draft of pending) {
+        await api(
+          `/connections/${id}/streams/${encodeURIComponent(draft.namespace)}/${encodeURIComponent(draft.stream)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(draft.body),
+          },
+        );
+      }
+      setDrafts({});
+      await load();
+      await onChanged();
+    } catch (caught) {
+      fail(caught);
+    } finally {
+      setSavingAll(false);
+    }
+  };
+
+  const dirtyCount = Object.keys(drafts).length;
 
   const saveSettings = async () => {
     setBusy(true);
@@ -2645,10 +2709,19 @@ function ConnectionDetail(props: {
         </div>
       ) : null}
 
-      <p className="muted small">
-        Turning a stream off skips it but keeps its settings. Use the remove button to delete the
-        stream configuration and checkpoint.
-      </p>
+      <div className="row flex-wrap items-center justify-between gap-3">
+        <p className="muted small">
+          Turning a stream off skips it but keeps its settings. Use the remove button to delete the
+          stream configuration and checkpoint.
+        </p>
+        <Button
+          size="sm"
+          disabled={savingAll || dirtyCount === 0}
+          onClick={() => void saveAllStreams()}
+        >
+          {savingAll ? "Saving…" : dirtyCount > 0 ? `Save all (${dirtyCount})` : "Save all"}
+        </Button>
+      </div>
 
       <Table>
         <TableHeader>
@@ -2672,6 +2745,8 @@ function ConnectionDetail(props: {
               connectionId={id}
               row={row}
               canRemove={bundle.streams.length > 1}
+              savingAll={savingAll}
+              onDraftChange={reportDraft}
               onSaved={async () => {
                 await load();
                 await onChanged();
@@ -2690,6 +2765,8 @@ function StreamEditorRow(props: {
   connectionId: string;
   row: StreamConfigRow;
   canRemove: boolean;
+  savingAll: boolean;
+  onDraftChange: (key: string, draft: StreamDraft | null) => void;
   onSaved: () => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -2706,27 +2783,53 @@ function StreamEditorRow(props: {
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
+  const draftKey = streamDraftKey(row.namespace, row.stream);
+  const body = useMemo(
+    () => ({
+      selected,
+      read,
+      write,
+      cursor: cursor || null,
+      primaryKeys: pk.split(",").map((field) => field.trim()).filter(Boolean),
+      selectedFields: fieldsSelected.trim()
+        ? fieldsSelected.split(",").map((field) => field.trim()).filter(Boolean)
+        : null,
+      hashedFields: hashedFields
+        .split(",")
+        .map((field) => field.trim())
+        .filter(Boolean),
+      deleteMode,
+    }),
+    [selected, read, write, cursor, pk, fieldsSelected, hashedFields, deleteMode],
+  );
+  const dirty =
+    JSON.stringify(body) !==
+    JSON.stringify({
+      selected: row.selected,
+      read: row.read_mode,
+      write: row.write_mode,
+      cursor: row.cursor_field ?? null,
+      primaryKeys: row.primary_keys,
+      selectedFields: row.selected_fields ?? null,
+      hashedFields: row.hashed_fields,
+      deleteMode: row.delete_mode,
+    });
+
+  useEffect(() => {
+    props.onDraftChange(draftKey, dirty ? { namespace: row.namespace, stream: row.stream, body } : null);
+  }, [draftKey, dirty, body, row.namespace, row.stream, props.onDraftChange]);
+
   const save = async () => {
     setBusy(true);
     try {
-      await api(`/connections/${props.connectionId}/streams/${row.namespace}/${row.stream}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          selected,
-          read,
-          write,
-          cursor: cursor || null,
-          primaryKeys: pk.split(",").map((field) => field.trim()).filter(Boolean),
-          selectedFields: fieldsSelected.trim()
-            ? fieldsSelected.split(",").map((field) => field.trim()).filter(Boolean)
-            : null,
-          hashedFields: hashedFields
-            .split(",")
-            .map((field) => field.trim())
-            .filter(Boolean),
-          deleteMode,
-        }),
-      });
+      await api(
+        `/connections/${props.connectionId}/streams/${encodeURIComponent(row.namespace)}/${encodeURIComponent(row.stream)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        },
+      );
+      props.onDraftChange(draftKey, null);
       await props.onSaved();
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
@@ -2816,7 +2919,7 @@ function StreamEditorRow(props: {
       </TableCell>
       <TableCell className="whitespace-nowrap">
         <div className="flex flex-nowrap items-center gap-1">
-          <Button size="sm" disabled={busy} onClick={() => void save()}>
+          <Button size="sm" disabled={busy || props.savingAll || !dirty} onClick={() => void save()}>
             Save
           </Button>
           <Button
@@ -2824,7 +2927,7 @@ function StreamEditorRow(props: {
             size="icon"
             aria-label={`Remove ${row.namespace}.${row.stream}`}
             title={props.canRemove ? "Remove stream" : "A connection needs at least one stream"}
-            disabled={busy || !props.canRemove}
+            disabled={busy || props.savingAll || !props.canRemove}
             onClick={() => setConfirmRemove(true)}
           >
             <Trash2 className="h-4 w-4" />

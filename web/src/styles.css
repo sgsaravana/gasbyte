@@ -174,69 +174,88 @@
     @apply inline-flex items-center gap-2 transition-transform duration-150 ease-out;
   }
 
+  .nav-icon-wrap {
+    @apply inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-colors duration-150;
+  }
+
   .nav-icon {
     @apply transition-colors duration-150;
   }
 
-  nav button[aria-current="page"] .nav-icon {
-    color: var(--nav-color);
+  nav button[aria-current="page"] .nav-icon-wrap {
+    background-color: var(--nav-color);
+    color: var(--nav-color-foreground);
   }
 
   .nav-tone-connections {
-    --nav-color: #7dd3fc;
+    --nav-color: #38bdf8;
+    --nav-color-foreground: #082f49;
   }
 
   .nav-tone-sources {
-    --nav-color: #86efac;
+    --nav-color: #4ade80;
+    --nav-color-foreground: #052e16;
   }
 
   .nav-tone-destinations {
-    --nav-color: #fde68a;
+    --nav-color: #fbbf24;
+    --nav-color-foreground: #451a03;
   }
 
   .nav-tone-connectors {
-    --nav-color: #c4b5fd;
+    --nav-color: #a78bfa;
+    --nav-color-foreground: #2e1065;
   }
 
   .nav-tone-secrets {
-    --nav-color: #fca5a5;
+    --nav-color: #f87171;
+    --nav-color-foreground: #450a0a;
   }
 
   .nav-tone-jobs {
-    --nav-color: #67e8f9;
+    --nav-color: #22d3ee;
+    --nav-color-foreground: #083344;
   }
 
   .nav-tone-audit {
-    --nav-color: #d8b4fe;
+    --nav-color: #c084fc;
+    --nav-color-foreground: #3b0764;
   }
 
   @media (prefers-color-scheme: dark) {
     .nav-tone-connections {
-      --nav-color: #0c4a6e;
+      --nav-color: #0369a1;
+      --nav-color-foreground: #f0f9ff;
     }
 
     .nav-tone-sources {
-      --nav-color: #14532d;
+      --nav-color: #15803d;
+      --nav-color-foreground: #f0fdf4;
     }
 
     .nav-tone-destinations {
-      --nav-color: #713f12;
+      --nav-color: #b45309;
+      --nav-color-foreground: #fffbeb;
     }
 
     .nav-tone-connectors {
-      --nav-color: #4c1d95;
+      --nav-color: #6d28d9;
+      --nav-color-foreground: #f5f3ff;
     }
 
     .nav-tone-secrets {
-      --nav-color: #7f1d1d;
+      --nav-color: #b91c1c;
+      --nav-color-foreground: #fef2f2;
     }
 
     .nav-tone-jobs {
-      --nav-color: #164e63;
+      --nav-color: #0e7490;
+      --nav-color-foreground: #ecfeff;
     }
 
     .nav-tone-audit {
-      --nav-color: #581c87;
+      --nav-color: #7e22ce;
+      --nav-color-foreground: #faf5ff;
     }
   }
 
