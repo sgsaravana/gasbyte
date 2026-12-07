@@ -432,7 +432,7 @@ async function* readStream(
   }
   const table = qualifiedBigQueryTableIn(config, stream.namespace, stream.name);
   const selectList = columns.map(quoteIdent).join(", ");
-  const batchSize = Math.max(1, Math.floor(ctx.batchSize || config.batch_size));
+  const batchSize = Math.max(1, Math.floor(ctx.batchSize ?? config.batch_size));
 
   if (stream.syncMode.read === "incremental") {
     if (!stream.cursor) throw new ConnectorError("config", `stream ${stream.name}: incremental requires a cursor`);

@@ -106,7 +106,8 @@ export interface ConnectorSpec {
 export interface ConnectorContext {
   signal: AbortSignal;
   logger: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string, extra?: JsonObject) => void;
-  batchSize: number;
+  /** Global override; when unset, connectors use their configured batch_size. */
+  batchSize?: number;
   /** Called after the engine durably persists batch state. */
   onStateCommitted?: (state: StreamState) => void | Promise<void>;
 }

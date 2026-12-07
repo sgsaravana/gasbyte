@@ -217,6 +217,7 @@ async function* readCdc(
 ): AsyncIterable<ReadBatch> {
   if (streams.length === 0) throw new ConnectorError("config", "CDC requires at least one stream");
   const parsed = parseConfig(config);
+  const batchSize = ctx.batchSize ?? parsed.batch_size;
   const storedPhase = (stream: ConfiguredStream): string | undefined => {
     const data = states.get(streamKey(stream.namespace, stream.name))?.data;
     if (!data || typeof data !== "object" || Array.isArray(data)) return undefined;
@@ -243,11 +244,11 @@ async function* readCdc(
           }
           const table = qualified(stream.namespace, stream.name);
           const order = primaryKey.map(quoteIdent).join(", ");
-          for (let offset = 0; ; offset += parsed.batch_size) {
+          for (let offset = 0; ; offset += batchSize) {
             if (ctx.signal.aborted) throw new CancelledError();
             const rows = await client.query<Record<string, unknown>>(
               `select * from ${table} order by ${order} limit $1 offset $2`,
-              [parsed.batch_size, offset],
+              [batchSize, offset],
             );
             if (rows.rows.length === 0) break;
             yield {
@@ -262,7 +263,7 @@ async function* readCdc(
               state: null,
               stats: { lsn: snapshotLsn, lagSeconds: 0, slot: parsed.slot },
             };
-            if (rows.rows.length < parsed.batch_size) break;
+            if (rows.rows.length < batchSize) break;
           }
         }
         await client.query("COMMIT");

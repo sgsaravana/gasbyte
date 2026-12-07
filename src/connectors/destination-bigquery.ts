@@ -310,7 +310,7 @@ async function writeBatch(
   const parsed = parseConfig(config);
   const client = clientFor(parsed, ctx);
   const tableId = bigQueryTableId(parsed, stream.name);
-  const batchSize = Math.min(ctx.batchSize || parsed.batch_size, 1000);
+  const batchSize = ctx.batchSize ?? parsed.batch_size;
   const dedupe = stream.syncMode.write === "append_deduped" || stream.syncMode.write === "overwrite_deduped";
   const deleteMode = stream.deleteMode ?? "soft";
   const primaryKey = stream.primaryKey[0] ?? [];

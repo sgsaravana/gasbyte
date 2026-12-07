@@ -128,6 +128,27 @@ describe("sync engine against real Postgres", () => {
     expect(await destCount(env, "items", target.schema)).toBe(250);
   }, 120_000);
 
+  it("uses the connector batch_size when no global override is supplied", async () => {
+    const target = await connection("connector-batch", "full_refresh", "overwrite");
+    const sizes: number[] = [];
+    const result = await runSync(
+      {
+        db: env.db,
+        secretBox: env.secretBox,
+        hooks: {
+          afterBatch: async (info) => {
+            if (info.records > 0) sizes.push(info.records);
+          },
+        },
+      },
+      fakeJob(target.bundle.connection.id, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(250);
+    expect(sizes).toEqual([100, 100, 50]);
+  }, 120_000);
+
   it("crash during overwrite full refresh restarts without holes", async () => {
     const target = await connection("crash-overwrite", "full_refresh", "overwrite");
     let batches = 0;

@@ -213,7 +213,7 @@ async function* readStream(
     throw new ConnectorError("schema", `stream ${stream.name} has no discovered columns`);
   }
   const selectList = columns.map(quoteIdent).join(", ");
-  const batchSize = ctx.batchSize || config.batch_size;
+  const batchSize = ctx.batchSize ?? config.batch_size;
 
   if (stream.syncMode.read === "incremental") {
     if (!stream.cursor) throw new ConnectorError("config", `stream ${stream.name}: incremental requires a cursor`);
