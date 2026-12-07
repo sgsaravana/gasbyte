@@ -1344,10 +1344,13 @@ function SecretSelect(props: {
   const options = props.secrets.map((secret) => ({
     value: `${SECRET_PREFIX}${secret.name}`,
     label: `${secret.name} (${secret.kind})`,
+    description: secret.description,
   }));
-  if (current && !known.has(current)) options.unshift({ value: current, label: current });
+  if (current && !known.has(current)) options.unshift({ value: current, label: current, description: "" });
   const inlineValue = "__inline__";
   const secretName = current.startsWith(SECRET_PREFIX) ? current.slice(SECRET_PREFIX.length) : "";
+  const selectedSecret = props.secrets.find((secret) => `${SECRET_PREFIX}${secret.name}` === current);
+  const selectedDescription = selectedSecret?.description ? ` — ${selectedSecret.description}` : "";
   return (
     <Select
       value={current || inlineValue}
@@ -1356,18 +1359,29 @@ function SecretSelect(props: {
       <SelectTrigger
         hideIndicator
         aria-label={secretName ? `Using secret ${secretName}` : "Use a saved secret"}
-        title={secretName ? `Using secret: ${secretName}` : "Use a saved secret or inline value"}
+        title={
+          secretName
+            ? `Using secret: ${secretName}${selectedDescription}`
+            : "Use a saved secret or inline value"
+        }
         className={`h-9 w-9 shrink-0 justify-center p-0 ${
           current ? "border-primary/40 bg-primary/10 text-primary" : "text-muted-foreground"
         }`}
       >
         <KeyRound className="h-4 w-4" />
       </SelectTrigger>
-      <SelectContent align="end" className="min-w-[220px]">
+      <SelectContent align="end" className="min-w-[320px] max-w-[420px]">
         <SelectItem value={inlineValue}>Use inline value</SelectItem>
         {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
+          <SelectItem key={option.value} value={option.value} className="items-start py-2">
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate">{option.label}</span>
+              {option.description ? (
+                <span className="line-clamp-2 whitespace-normal break-words text-xs font-normal text-muted-foreground">
+                  {option.description}
+                </span>
+              ) : null}
+            </span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -1554,6 +1568,7 @@ function Secrets(props: {
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [kind, setKind] = useState<SecretKind>("string");
+  const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<SecretInfo | null>(null);
   const [formRequested, setFormRequested] = useState(false);
@@ -1570,30 +1585,36 @@ function Secrets(props: {
       if (!editing && !/^[A-Za-z0-9_.-]+$/.test(name)) {
         throw new Error("secret names may contain letters, numbers, dot, dash and underscore");
       }
-      if (!value) throw new Error("secret value is empty");
-      const kindToCheck = editing?.kind ?? kind;
-      if (kindToCheck === "number" && !Number.isFinite(Number(value))) {
-        throw new Error("number secrets require a numeric value");
+      if (!editing && !value) throw new Error("secret value is empty");
+      if (editing && !value && description === editing.description) {
+        throw new Error("enter a new value or change the description");
       }
-      if (kindToCheck === "json") {
-        try {
-          JSON.parse(value);
-        } catch {
-          throw new Error("json secrets require valid JSON");
+      if (value) {
+        const kindToCheck = editing?.kind ?? kind;
+        if (kindToCheck === "number" && !Number.isFinite(Number(value))) {
+          throw new Error("number secrets require a numeric value");
+        }
+        if (kindToCheck === "json") {
+          try {
+            JSON.parse(value);
+          } catch {
+            throw new Error("json secrets require valid JSON");
+          }
         }
       }
       if (editing) {
         await api(`/secrets/${encodeURIComponent(editing.name)}`, {
           method: "PATCH",
-          body: JSON.stringify({ value }),
+          body: JSON.stringify({ ...(value ? { value } : {}), description }),
         });
       } else {
-        await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind }) });
+        await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind, description }) });
       }
       setEditing(null);
       setName("");
       setValue("");
       setKind("string");
+      setDescription("");
       setFormRequested(false);
       await props.onChanged();
     } catch (caught) {
@@ -1618,6 +1639,7 @@ function Secrets(props: {
     setName("");
     setValue("");
     setKind("string");
+    setDescription("");
     setFormRequested(true);
     setEmptyDismissed(false);
   };
@@ -1627,6 +1649,7 @@ function Secrets(props: {
     setName(secret.name);
     setKind(secret.kind);
     setValue("");
+    setDescription(secret.description);
     setFormRequested(true);
     setEmptyDismissed(false);
   };
@@ -1636,6 +1659,7 @@ function Secrets(props: {
     setName("");
     setValue("");
     setKind("string");
+    setDescription("");
     setFormRequested(false);
     setEmptyDismissed(true);
   };
@@ -1661,8 +1685,9 @@ function Secrets(props: {
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead>Type</TableHead>
+                <TableHead>Description</TableHead>
                 <TableHead>Reference</TableHead>
-                <TableHead>Last updated</TableHead>
+                <TableHead>Value updated</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
@@ -1672,6 +1697,9 @@ function Secrets(props: {
                   <TableCell className="font-medium">{secret.name}</TableCell>
                   <TableCell>
                     <UiBadge variant="secondary">{secret.kind}</UiBadge>
+                  </TableCell>
+                  <TableCell className="max-w-[320px] truncate text-muted-foreground" title={secret.description || undefined}>
+                    {secret.description || "—"}
                   </TableCell>
                   <TableCell className="font-mono text-xs">{`secret://${secret.name}`}</TableCell>
                   <TableCell className="text-muted-foreground">
@@ -1703,7 +1731,7 @@ function Secrets(props: {
               ))}
               {props.secrets.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-10 text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
                     No secrets yet.
                   </TableCell>
                 </TableRow>
@@ -1720,7 +1748,7 @@ function Secrets(props: {
               <h2>{editing ? "Edit secret" : "Add secret"}</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 {editing
-                  ? "Overwrite the encrypted value. The name and type cannot be changed."
+                  ? "Update the value or description. The name and type cannot be changed."
                   : "Store a reusable encrypted value for connector configuration."}
               </p>
             </div>
@@ -1755,7 +1783,17 @@ function Secrets(props: {
               </label>
             </div>
             <label>
-              {editing ? "New value" : "Value"}
+              Description (optional)
+              <Textarea
+                rows={2}
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="What this secret is for or about"
+                maxLength={2000}
+              />
+            </label>
+            <label>
+              {editing ? "New value (optional)" : "Value"}
               <Textarea
                 rows={5}
                 value={value}
@@ -1776,7 +1814,8 @@ function Secrets(props: {
             <p className="text-sm text-muted-foreground">
               {editing ? (
                 <>
-                  Only the value changes. Existing <code>secret://name</code> references keep working.
+                  Value and description updates keep existing <code>secret://name</code> references
+                  working.
                 </>
               ) : (
                 <>
@@ -1786,7 +1825,13 @@ function Secrets(props: {
               )}
             </p>
             <div className="row">
-              <Button disabled={busy || !value || (!editing && !name)} onClick={() => void save()}>
+              <Button
+                disabled={
+                  busy ||
+                  (editing ? !value && description === editing.description : !value || !name)
+                }
+                onClick={() => void save()}
+              >
                 {busy ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : editing ? (
@@ -1794,7 +1839,7 @@ function Secrets(props: {
                 ) : (
                   <KeyRound className="h-4 w-4" />
                 )}
-                {editing ? "Overwrite value" : "Save secret"}
+                {editing ? "Save changes" : "Save secret"}
               </Button>
             </div>
           </div>

@@ -436,7 +436,7 @@ describe("REST API", () => {
       method: "POST",
       url: "/api/secrets",
       headers: auth,
-      payload: { name: "pgurl", value: env.url },
+      payload: { name: "pgurl", value: env.url, description: "Primary Postgres URL" },
     });
     expect(secretResponse.statusCode).toBe(201);
 
@@ -444,7 +444,7 @@ describe("REST API", () => {
       method: "POST",
       url: "/api/secrets",
       headers: auth,
-      payload: { name: "json-secret", value: "{\"a\":1}", kind: "json" },
+      payload: { name: "json-secret", value: "{\"a\":1}", kind: "json", description: "JSON config for tests" },
     });
     expect(typed.statusCode).toBe(201);
     const invalid = await app.inject({
@@ -458,11 +458,21 @@ describe("REST API", () => {
     const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
     expect(list.body).toContain("pgurl");
     expect(list.body).not.toContain(env.url);
-    const secretRows = (await json(list)).secrets as Array<{ name: string; kind: string; updated_at: string }>;
-    expect(secretRows.find((secret) => secret.name === "pgurl")).toMatchObject({ name: "pgurl", kind: "string" });
+    const secretRows = (await json(list)).secrets as Array<{
+      name: string;
+      kind: string;
+      description: string;
+      updated_at: string;
+    }>;
+    expect(secretRows.find((secret) => secret.name === "pgurl")).toMatchObject({
+      name: "pgurl",
+      kind: "string",
+      description: "Primary Postgres URL",
+    });
     expect(secretRows.find((secret) => secret.name === "json-secret")).toMatchObject({
       name: "json-secret",
       kind: "json",
+      description: "JSON config for tests",
     });
     expect(secretRows.every((secret) => secret.updated_at)).toBe(true);
 
@@ -486,7 +496,7 @@ describe("REST API", () => {
       method: "POST",
       url: "/api/secrets",
       headers: auth,
-      payload: { name: "rotate-me", value: "{\"a\":1}", kind: "json" },
+      payload: { name: "rotate-me", value: "{\"a\":1}", kind: "json", description: "Rotating JSON" },
     });
     expect(created.statusCode).toBe(201);
 
@@ -497,7 +507,37 @@ describe("REST API", () => {
       payload: { value: "{\"a\":2}" },
     });
     expect(updated.statusCode).toBe(200);
-    expect(await json(updated)).toMatchObject({ name: "rotate-me", kind: "json" });
+    expect(await json(updated)).toMatchObject({
+      name: "rotate-me",
+      kind: "json",
+      description: "Rotating JSON",
+    });
+
+    const fixedValueTime = "2026-01-01T00:00:00.000Z";
+    await env.db.query("update secrets set updated_at = $2 where name = $1", ["rotate-me", fixedValueTime]);
+
+    const descriptionOnly = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/rotate-me",
+      headers: auth,
+      payload: { description: "Updated description" },
+    });
+    expect(descriptionOnly.statusCode).toBe(200);
+    expect(await json(descriptionOnly)).toMatchObject({ description: "Updated description" });
+
+    const afterDescription = await env.db.query<{ updated_at: Date }>(
+      "select updated_at from secrets where name = $1",
+      ["rotate-me"],
+    );
+    expect(afterDescription.rows[0]?.updated_at.toISOString()).toBe(fixedValueTime);
+
+    const noChanges = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/rotate-me",
+      headers: auth,
+      payload: {},
+    });
+    expect(noChanges.statusCode).toBe(400);
 
     const stored = await env.db.query<{ encrypted: EncryptedValue; kind: string }>(
       "select encrypted, kind from secrets where name = $1",
@@ -514,12 +554,24 @@ describe("REST API", () => {
     });
     expect(extra.statusCode).toBe(200);
     const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
-    const secretRows = (await json(list)).secrets as Array<{ name: string; kind: string; updated_at: string }>;
+    const secretRows = (await json(list)).secrets as Array<{
+      name: string;
+      kind: string;
+      description: string;
+      updated_at: string;
+    }>;
     expect(secretRows.find((secret) => secret.name === "rotate-me")).toMatchObject({
       name: "rotate-me",
       kind: "json",
+      description: "Updated description",
     });
     expect(list.body).not.toContain("renamed");
+
+    const afterValue = await env.db.query<{ updated_at: Date }>(
+      "select updated_at from secrets where name = $1",
+      ["rotate-me"],
+    );
+    expect(afterValue.rows[0]!.updated_at.getTime()).toBeGreaterThan(new Date(fixedValueTime).getTime());
 
     const invalid = await app.inject({
       method: "PATCH",

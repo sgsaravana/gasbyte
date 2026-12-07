@@ -11,8 +11,8 @@ import {
   deleteConnection,
   deleteDestination,
   deleteSecret,
-  getSecretKind,
-  updateSecretValue,
+  getSecret,
+  updateSecret,
   deleteSource,
   getConnectionBundle,
   getDestination,
@@ -1262,6 +1262,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         name: z.string().regex(/^[A-Za-z0-9_.-]+$/),
         value: z.string().min(1),
         kind: z.enum(["string", "number", "json"]).default("string"),
+        description: z.string().max(2000).optional(),
       })
       .superRefine((value, ctx) => {
         if (value.kind === "number" && !Number.isFinite(Number(value.value))) {
@@ -1276,39 +1277,54 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         }
       })
       .parse(request.body);
-    await putSecret(options.db, options.workspaceId, body.name, options.secretBox.encrypt(body.value), body.kind);
+    await putSecret(
+      options.db,
+      options.workspaceId,
+      body.name,
+      options.secretBox.encrypt(body.value),
+      body.kind,
+      body.description ?? "",
+    );
     await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "secret.put",
       objectType: "secret",
       objectId: body.name,
     });
-    await reply.code(201).send({ name: body.name, kind: body.kind });
+    await reply.code(201).send({ name: body.name, kind: body.kind, description: body.description ?? "" });
   });
   app.patch("/api/secrets/:name", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);
-    const body = z.object({ value: z.string().min(1) }).parse(request.body);
-    const kind = await getSecretKind(options.db, options.workspaceId, name);
-    if (!kind) {
+    const body = z
+      .object({
+        value: z.string().min(1).optional(),
+        description: z.string().max(2000).optional(),
+      })
+      .refine((value) => value.value !== undefined || value.description !== undefined, {
+        message: "provide a value or description",
+      })
+      .parse(request.body);
+    const secret = await getSecret(options.db, options.workspaceId, name);
+    if (!secret) {
       await reply.code(404).send({ error: "secret not found" });
       return;
     }
-    if (kind === "number" && !Number.isFinite(Number(body.value))) {
-      throw new ConnectorError("config", "number secrets require a numeric value");
-    }
-    if (kind === "json") {
-      try {
-        JSON.parse(body.value);
-      } catch {
-        throw new ConnectorError("config", "json secrets require valid JSON");
+    if (body.value !== undefined) {
+      if (secret.kind === "number" && !Number.isFinite(Number(body.value))) {
+        throw new ConnectorError("config", "number secrets require a numeric value");
+      }
+      if (secret.kind === "json") {
+        try {
+          JSON.parse(body.value);
+        } catch {
+          throw new ConnectorError("config", "json secrets require valid JSON");
+        }
       }
     }
-    const updated = await updateSecretValue(
-      options.db,
-      options.workspaceId,
-      name,
-      options.secretBox.encrypt(body.value),
-    );
+    const updated = await updateSecret(options.db, options.workspaceId, name, {
+      ...(body.value !== undefined ? { encrypted: options.secretBox.encrypt(body.value) } : {}),
+      ...(body.description !== undefined ? { description: body.description } : {}),
+    });
     if (!updated) {
       await reply.code(404).send({ error: "secret not found" });
       return;
@@ -1318,8 +1334,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       action: "secret.update",
       objectType: "secret",
       objectId: name,
+      detail: { fields: Object.keys(body) },
     });
-    return { name, kind };
+    return { name, kind: secret.kind, description: body.description ?? secret.description };
   });
   app.delete("/api/secrets/:name", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);
