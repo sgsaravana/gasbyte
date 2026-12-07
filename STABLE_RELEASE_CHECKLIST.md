@@ -12,8 +12,9 @@ connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellatio
 sticky stream-picker headers, per-stream record totals, secret last-updated timestamps,
 per-connector batch-size precedence for source pages and destination writes, the bounded prefetch
 pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, a default
-stream concurrency of 4, per-stream draft/Save All controls, filled active-navigation icon chips,
-optional secret descriptions, and value-only secret update timestamps.
+stream concurrency of 4, per-stream draft/Save All controls, color-matched active-navigation
+icons and labels, audit filter/table spacing, optional secret descriptions, and value-only secret
+update timestamps.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -41,13 +42,13 @@ last-updated timestamps; it does not change the support matrix or release scope.
 `feature/tunable-batch-size` branch makes the per-connector `batch_size` setting effective, removes
 the 1000-row destination clamp, adds a bounded prefetch pipeline, makes raw destination writes
 optional, adds set-based destination writes, raises default stream concurrency to 4, adds
-per-stream draft tracking with Save All, strengthens active-navigation icons, adds optional secret
-descriptions with value-update audit timestamps, and re-measures throughput without changing the
-support matrix or release scope. The automated and local verification gates pass. Remaining
-stable-release work is cluster deployment and rolling-restart verification, compose and
-staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate, browser auth and
-observability checks, and the `1.0.0` version, tag, and publish gates. The beta.12 migration rerun
-stays open until migrations freeze.
+per-stream draft tracking with Save All, color-matches active-navigation icons and labels, adds
+audit filter/table spacing, adds optional secret descriptions with value-update audit timestamps,
+and re-measures throughput without changing the support matrix or release scope. The automated and
+local verification gates pass. Remaining stable-release work is cluster deployment and rolling-restart
+verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate,
+browser auth and observability checks, and the `1.0.0` version, tag, and publish gates. The beta.12
+migration rerun stays open until migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.

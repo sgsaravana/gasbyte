@@ -386,9 +386,7 @@ export function App() {
               onClick={() => setTab(name)}
             >
               <span className="nav-label">
-                <span className="nav-icon-wrap">
-                  <Icon className="nav-icon h-4 w-4" />
-                </span>
+                <Icon className="nav-icon h-4 w-4" />
                 {label}
               </span>
             </Button>
@@ -966,7 +964,7 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
         </div>
       </form>
 
-      <Table>
+      <Table wrapperClassName="mt-6">
         <TableHeader>
           <TableRow>
             <TableHead>Time</TableHead>
