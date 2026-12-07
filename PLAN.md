@@ -39,8 +39,8 @@ The core invariants across all phases:
 - API readiness/drain, worker lease-attempt fencing, and scheduler advisory-lock failover.
 - Manual, interval, and calendar schedules with leader election.
 - Schema discovery, manual approval, additive propagation, and pause policies.
-- Relational source and destination connectors; HTTP source; declarative connectors; compatibility
-  adapter for an external record/state protocol.
+- Relational source and destination connectors; S3/GCS JSONL object-storage destinations; HTTP
+  source; declarative connectors; compatibility adapter for an external record/state protocol.
 - Full-refresh and incremental reads; append, overwrite, and deduplicated writes.
 - Resumable full refresh for declarative sources; large-state offload.
 - CDC with snapshot handoff, commit-ordered log position advancement, delete policies, additive

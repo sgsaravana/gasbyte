@@ -27,9 +27,11 @@
     "build": "bun build src/api/main.ts src/worker/main.ts --outdir dist --target bun && npm run web:build"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
     "@fastify/static": "^11.0.0",
     "@fastify/swagger": "^9.4.2",
     "@google-cloud/bigquery": "^9.6.1",
+    "@google-cloud/storage": "^9.0.0",
     "commander": "^14.0.0",
     "cron-parser": "^5.10.7",
     "fastify": "^5.6.1",
