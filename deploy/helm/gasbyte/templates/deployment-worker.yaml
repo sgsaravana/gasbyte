@@ -31,6 +31,8 @@ spec:
               value: /app/data
             - name: GASBYTE_WORKER_CONCURRENCY
               value: {{ .Values.worker.concurrency | quote }}
+            - name: GASBYTE_STREAM_CONCURRENCY
+              value: {{ .Values.worker.streamConcurrency | quote }}
             - name: GASBYTE_WORKER_POLL_MS
               value: {{ .Values.worker.pollMs | quote }}
             - name: GASBYTE_LOG_RETENTION_DAYS

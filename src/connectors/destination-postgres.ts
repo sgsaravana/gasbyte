@@ -21,6 +21,8 @@ const destinationConfigSchema = pgConnectionSchema.and(
     schema: z.string().min(1).default("public"),
     prefix: z.string().default(""),
     batch_size: z.number().int().min(1).max(10000).default(1000),
+    write_raw: z.boolean().default(true),
+    set_based_writes: z.boolean().default(true),
   }),
 );
 
@@ -48,6 +50,18 @@ const spec: ConnectorSpec = {
       schema: { type: "string", default: "public" },
       prefix: { type: "string", default: "" },
       batch_size: { type: "integer", default: 1000 },
+      write_raw: {
+        type: "boolean",
+        title: "Write raw rows",
+        default: true,
+        description: "Insert each source record into the _raw table; disable to skip an extra write per row",
+      },
+      set_based_writes: {
+        type: "boolean",
+        title: "Set-based writes",
+        default: true,
+        description: "Use JSON record sets instead of parameterized multi-row inserts",
+      },
     },
     required: [],
   },
@@ -119,13 +133,15 @@ async function ensureTables(client: pg.Client, config: DestinationConfig, stream
        add column if not exists ${quoteIdent("_deleted_at")} timestamptz`,
   );
 
-  await client.query(
-    `create table if not exists ${qualified(names.schema, names.raw)} (
-       ${quoteIdent("_raw_id")} uuid primary key default gen_random_uuid(),
-       ${quoteIdent("_extracted_at")} timestamptz not null,
-       ${quoteIdent("_data")} jsonb not null
-     )`,
-  );
+  if (config.write_raw) {
+    await client.query(
+      `create table if not exists ${qualified(names.schema, names.raw)} (
+         ${quoteIdent("_raw_id")} uuid primary key default gen_random_uuid(),
+         ${quoteIdent("_extracted_at")} timestamptz not null,
+         ${quoteIdent("_data")} jsonb not null
+       )`,
+    );
+  }
 
   await client.query(
     `create table if not exists ${qualified(names.schema, names.history)} (
@@ -210,7 +226,7 @@ function chunk<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
-async function writeBatch(
+async function writeBatchLegacy(
   client: pg.Client,
   config: DestinationConfig,
   stream: ConfiguredStream,
@@ -234,17 +250,19 @@ async function writeBatch(
       const deleted = batch.filter((record) => record.meta?.deleted === true);
       const extractedAt = normal.map((record) => record.emittedAt);
 
-      const rawParams: unknown[] = [];
-      const rawTuples: string[] = [];
-      for (const record of batch) {
-        rawTuples.push(`($${rawParams.length + 1}::timestamptz, $${rawParams.length + 2}::jsonb)`);
-        rawParams.push(record.emittedAt, JSON.stringify(record.data));
+      if (config.write_raw) {
+        const rawParams: unknown[] = [];
+        const rawTuples: string[] = [];
+        for (const record of batch) {
+          rawTuples.push(`($${rawParams.length + 1}::timestamptz, $${rawParams.length + 2}::jsonb)`);
+          rawParams.push(record.emittedAt, JSON.stringify(record.data));
+        }
+        await client.query(
+          `insert into ${qualified(names.schema, names.raw)} (${quoteIdent("_extracted_at")}, ${quoteIdent("_data")})
+           values ${rawTuples.join(", ")}`,
+          rawParams,
+        );
       }
-      await client.query(
-        `insert into ${qualified(names.schema, names.raw)} (${quoteIdent("_extracted_at")}, ${quoteIdent("_data")})
-         values ${rawTuples.join(", ")}`,
-        rawParams,
-      );
 
       const typedParams: unknown[] = [];
       const historyParams: unknown[] = [];
@@ -340,6 +358,185 @@ async function writeBatch(
   }
 }
 
+const SET_BASED_MAX_ROWS = 10_000;
+
+function jsonColumnValue(type: string, value: unknown): unknown {
+  if (type === "jsonb" && typeof value === "string") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+async function writeBatchSetBased(
+  client: pg.Client,
+  config: DestinationConfig,
+  stream: ConfiguredStream,
+  records: RecordMessage[],
+  ctx: ConnectorContext,
+): Promise<void> {
+  const names = tableNames(config, stream);
+  const columns = columnsOf(stream);
+  const types = columns.map((column) => columnType(stream, column));
+  const primaryKey = stream.primaryKey[0] ?? [];
+  const dedupe = stream.syncMode.write === "append_deduped" || stream.syncMode.write === "overwrite_deduped";
+  const writeHistory = dedupe;
+  const batchSize = Math.min(ctx.batchSize ?? config.batch_size, SET_BASED_MAX_ROWS);
+  const chunks = chunk(records, batchSize);
+
+  const typedColumns = `${columns.map(quoteIdent).join(", ")}, ${quoteIdent("_extracted_at")}, ${quoteIdent("_meta")}`;
+  const typedDefinitions = [
+    ...columns.map((column, index) => `${quoteIdent(column)} ${types[index]}`),
+    `${quoteIdent("_extracted_at")} timestamptz`,
+    `${quoteIdent("_meta")} jsonb`,
+  ].join(", ");
+  const typedSelects = columns.map((column) => `x.${quoteIdent(column)}`).join(", ");
+
+  let conflict = "";
+  if (dedupe && primaryKey.length > 0) {
+    const updates = columns
+      .filter((column) => !primaryKey.includes(column))
+      .map((column) => `${quoteIdent(column)} = excluded.${quoteIdent(column)}`);
+    updates.push(`${quoteIdent("_extracted_at")} = excluded.${quoteIdent("_extracted_at")}`);
+    updates.push(`${quoteIdent("_meta")} = excluded.${quoteIdent("_meta")}`);
+    updates.push(`${quoteIdent("_deleted")} = false`);
+    updates.push(`${quoteIdent("_deleted_at")} = null`);
+    conflict = `on conflict (${primaryKey.map(quoteIdent).join(", ")}) do update set ${updates.join(", ")}
+                where excluded.${quoteIdent("_extracted_at")} >= ${quoteIdent(names.table)}.${quoteIdent("_extracted_at")}`;
+  }
+
+  await client.query("BEGIN");
+  try {
+    for (const batch of chunks) {
+      const normal = batch.filter((record) => record.meta?.deleted !== true);
+      const deleted = batch.filter((record) => record.meta?.deleted === true);
+
+      if (config.write_raw) {
+        const rawRows = batch.map((record) => ({
+          _extracted_at: record.emittedAt,
+          _data: record.data,
+        }));
+        await client.query(
+          `insert into ${qualified(names.schema, names.raw)}
+             (${quoteIdent("_extracted_at")}, ${quoteIdent("_data")})
+           select x.${quoteIdent("_extracted_at")}, x.${quoteIdent("_data")}
+           from jsonb_to_recordset($1::jsonb) as x(
+             ${quoteIdent("_extracted_at")} timestamptz,
+             ${quoteIdent("_data")} jsonb
+           )`,
+          [JSON.stringify(rawRows)],
+        );
+      }
+
+      if (normal.length > 0) {
+        const typedRows = normal.map((record) => {
+          const data = stream.selectedFields ? pickFields(record.data, stream.selectedFields) : record.data;
+          const errors: Array<{ field: string; message: string }> = [];
+          const row: Record<string, unknown> = {};
+          for (let index = 0; index < columns.length; index++) {
+            const column = columns[index]!;
+            const coerced = coerceValue(stream.jsonSchema.properties?.[column] ?? {}, data[column]);
+            if (coerced.error) errors.push({ field: column, message: coerced.error });
+            row[column] = jsonColumnValue(types[index]!, coerced.value);
+          }
+          row._extracted_at = record.emittedAt;
+          row._meta = errors.length > 0 ? { errors } : {};
+          return row;
+        });
+        const typedJson = JSON.stringify(typedRows);
+
+        await client.query(
+          `insert into ${qualified(names.schema, names.table)} (${typedColumns})
+           select ${typedSelects}, x.${quoteIdent("_extracted_at")}, x.${quoteIdent("_meta")}
+           from jsonb_to_recordset($1::jsonb) as x(${typedDefinitions})
+           ${conflict}`,
+          [typedJson],
+        );
+
+        if (writeHistory) {
+          await client.query(
+            `insert into ${qualified(names.schema, names.history)}
+               (${columns.map(quoteIdent).join(", ")}, ${quoteIdent("_extracted_at")})
+             select ${typedSelects}, x.${quoteIdent("_extracted_at")}
+             from jsonb_to_recordset($1::jsonb) as x(${typedDefinitions})`,
+            [typedJson],
+          );
+        }
+      }
+
+      if (deleted.length > 0 && primaryKey.length > 0 && (stream.deleteMode ?? "soft") !== "ignore") {
+        if ((stream.deleteMode ?? "soft") === "hard") {
+          const pkRows = deleted.map((record) => {
+            const row: Record<string, unknown> = {};
+            for (const column of primaryKey) {
+              row[column] = jsonColumnValue(columnType(stream, column), record.data[column] ?? null);
+            }
+            return row;
+          });
+          const pkDefinitions = primaryKey
+            .map((column) => `${quoteIdent(column)} ${columnType(stream, column)}`)
+            .join(", ");
+          const pkSelects = primaryKey.map((column) => `x.${quoteIdent(column)}`).join(", ");
+          await client.query(
+            `delete from ${qualified(names.schema, names.table)}
+             where (${primaryKey.map(quoteIdent).join(", ")}) in (
+               select ${pkSelects}
+               from jsonb_to_recordset($1::jsonb) as x(${pkDefinitions})
+             )`,
+            [JSON.stringify(pkRows)],
+          );
+        } else {
+          const tombstones = deleted.map((record) => {
+            const row: Record<string, unknown> = {};
+            for (let index = 0; index < columns.length; index++) {
+              const column = columns[index]!;
+              row[column] = primaryKey.includes(column)
+                ? jsonColumnValue(types[index]!, record.data[column] ?? null)
+                : null;
+            }
+            row._extracted_at = record.emittedAt;
+            row._meta = { deleted: true };
+            return row;
+          });
+          await client.query(
+            `insert into ${qualified(names.schema, names.table)}
+               (${typedColumns}, ${quoteIdent("_deleted")}, ${quoteIdent("_deleted_at")})
+             select ${typedSelects}, x.${quoteIdent("_extracted_at")}, x.${quoteIdent("_meta")}, true, now()
+             from jsonb_to_recordset($1::jsonb) as x(${typedDefinitions})
+             on conflict (${primaryKey.map(quoteIdent).join(", ")}) do update set
+               ${quoteIdent("_deleted")} = true,
+               ${quoteIdent("_deleted_at")} = now(),
+               ${quoteIdent("_extracted_at")} = excluded.${quoteIdent("_extracted_at")}`,
+            [JSON.stringify(tombstones)],
+          );
+        }
+      }
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}
+
+async function writeBatch(
+  client: pg.Client,
+  config: DestinationConfig,
+  stream: ConfiguredStream,
+  records: RecordMessage[],
+  ctx: ConnectorContext,
+): Promise<void> {
+  if (records.length === 0) return;
+  if (config.set_based_writes) {
+    await writeBatchSetBased(client, config, stream, records, ctx);
+    return;
+  }
+  await writeBatchLegacy(client, config, stream, records, ctx);
+}
+
 const check = async (config: JsonObject): Promise<CheckResult> => {
   const parsed = parseConfig(config);
   const client = await connectPg(parsed);
@@ -361,10 +558,10 @@ const beginStream = async (config: JsonObject, stream: ConfiguredStream): Promis
     await ensureTables(client, parsed, stream);
     if (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") {
       const names = tableNames(parsed, stream);
+      const tables = [names.table, names.history];
+      if (parsed.write_raw) tables.push(names.raw);
       await client.query(
-        `truncate table ${qualified(names.schema, names.table)},
-                         ${qualified(names.schema, names.raw)},
-                         ${qualified(names.schema, names.history)}`,
+        `truncate table ${tables.map((table) => qualified(names.schema, table)).join(", ")}`,
       );
     }
     await client.query("COMMIT");
@@ -421,10 +618,10 @@ const clearStream = async (config: JsonObject, stream: ConfiguredStream): Promis
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`gasbyte-ddl:${parsed.schema}`]);
     await ensureTables(client, parsed, stream);
     const names = tableNames(parsed, stream);
+    const tables = [names.table, names.history];
+    if (parsed.write_raw) tables.push(names.raw);
     await client.query(
-      `truncate table ${qualified(names.schema, names.table)},
-                       ${qualified(names.schema, names.raw)},
-                       ${qualified(names.schema, names.history)}`,
+      `truncate table ${tables.map((table) => qualified(names.schema, table)).join(", ")}`,
     );
     await client.query("COMMIT");
   } catch (error) {

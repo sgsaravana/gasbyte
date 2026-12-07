@@ -13,6 +13,7 @@ api:
 worker:
   replicas: 1
   concurrency: 2
+  streamConcurrency: 4
   pollMs: 1000
   logRetentionDays: 14
   # Workers finish their current job; expired leases are recovered by a peer.

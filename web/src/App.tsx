@@ -381,12 +381,12 @@ export function App() {
             <Button
               key={name}
               variant={tab === name ? "default" : "ghost"}
-              className="justify-start"
+              className={`justify-start nav-tone-${name}`}
               aria-current={tab === name ? "page" : undefined}
               onClick={() => setTab(name)}
             >
               <span className="nav-label">
-                <Icon className="h-4 w-4" />
+                <Icon className="nav-icon h-4 w-4" />
                 {label}
               </span>
             </Button>

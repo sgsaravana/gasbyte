@@ -9,8 +9,10 @@
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
 connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellation, stream removal,
-sticky stream-picker headers, per-stream record totals, secret last-updated timestamps, and
-per-connector batch-size precedence for source pages and destination writes.
+sticky stream-picker headers, per-stream record totals, secret last-updated timestamps,
+per-connector batch-size precedence for source pages and destination writes, the bounded prefetch
+pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, and a default
+stream concurrency of 4.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -36,11 +38,13 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 sticky add-streams headers, per-stream record totals, the active-stream Sync toggle, and secret
 last-updated timestamps; it does not change the support matrix or release scope. The
 `feature/tunable-batch-size` branch makes the per-connector `batch_size` setting effective, removes
-the 1000-row destination clamp, and re-measures throughput without changing the support matrix or
-release scope. The automated and local verification gates pass. Remaining stable-release work is
-cluster deployment and rolling-restart verification, compose and staged-deployment smoke tests, the
-oauth2-proxy/Google Workspace gate, browser auth and observability checks, and the `1.0.0` version,
-tag, and publish gates. The beta.12 migration rerun stays open until migrations freeze.
+the 1000-row destination clamp, adds a bounded prefetch pipeline, makes raw destination writes
+optional, adds set-based destination writes, raises default stream concurrency to 4, and re-measures
+throughput without changing the support matrix or release scope. The automated and local
+verification gates pass. Remaining stable-release work is cluster deployment and rolling-restart
+verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate,
+browser auth and observability checks, and the `1.0.0` version, tag, and publish gates. The beta.12
+migration rerun stays open until migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -160,10 +164,11 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Verify worker lease recovery and exactly-one completion under process kill.
 - [ ] Verify rolling restart and pod termination behavior with the Helm chart.
 - [x] Publish the measured throughput target and capacity guidance; remove stale performance claims.
-      README “Performance and capacity” records 15,517 rows/s at batch 1,000, 25,532 rows/s at batch
-      5,000, and 27,327 rows/s at batch 10,000 on the 4 vCPU reference host, against the re-baselined
-      ~26k commitment, with batch/memory guidance. Per-connector `batch_size` now controls source
-      pages and destination statements; PLAN, IMPLEMENTATION, and the benchmark text use the
+      README “Performance and capacity” records 26,005 rows/s at batch 1,000, 48,577 rows/s at batch
+      5,000, and 48,812 rows/s at batch 10,000 on the 4 vCPU reference host, against the re-baselined
+      ~26k commitment, with batch/memory guidance. Per-connector `batch_size` controls source pages
+      and destination statements; set-based writes, prefetch, and a default stream concurrency of 4
+      contribute to the measured result. PLAN, IMPLEMENTATION, and the benchmark text use the
       re-measured target instead of the stale 100k rows/s claim.
 - [x] Render the Helm chart with stable values and parse every manifest. CI runs `helm lint` and
       renders token and proxy values, then `scripts/verify-manifests.ts` parses both renders, Compose,
