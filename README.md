@@ -435,6 +435,18 @@ roughly 135–136 MB peak process memory; see
 
 ---
 
+## Support and issues
+
+If you hit a bug, run into an error, or have a problem while using Gasbyte, please open an issue in
+the GitHub repository:
+
+**https://github.com/sgsaravana/gasbyte/issues**
+
+Include what you were doing, the connector or stream involved, and the relevant error output. Issues
+will be triaged and addressed as soon as possible.
+
+---
+
 ## Documentation
 
 - [`PRD.md`](PRD.md) — product requirements and acceptance criteria.
