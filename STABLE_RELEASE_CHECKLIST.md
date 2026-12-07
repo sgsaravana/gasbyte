@@ -3,7 +3,7 @@
 **Current version:** `1.0.0-beta.32`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-07 on `feature/secret-updated-by` (base `977d5a7`)
+**Last cross-checked:** 2026-12-07 on `feature/hash-routing` (base `b6d6871`)
 (`1.0.0-beta.32`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
@@ -15,7 +15,8 @@ pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery wri
 stream concurrency of 4, per-stream draft/Save All controls, color-matched active-navigation
 icons and labels, audit filter/table spacing, optional secret descriptions, value-only secret
 update timestamps, the S3/GCS JSONL object-storage destinations, the cron next-run preview with a
-grouped IANA timezone picker, and secret value updater details in the Last updated column.
+grouped IANA timezone picker, secret value updater details in the Last updated column, and
+hash-based SPA routes with working back/forward navigation.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -40,12 +41,13 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 **Current focus:** Beta.32 is released on `main` at `977d5a7`. It includes the tunable batch-size /
 prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
 timestamps, the navigation/audit UI refinements, the S3/GCS JSONL object-storage destinations, and
-the cron next-run preview with a grouped IANA timezone picker. The `feature/secret-updated-by`
-branch records and displays who last changed each secret value, alongside that value's timestamp.
-The automated and local verification gates pass. Remaining stable-release work is cluster deployment
-and rolling-restart verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google
-Workspace gate, browser auth and observability checks, and the `1.0.0` version, tag, and publish
-gates. The beta.12 migration rerun stays open until migrations freeze.
+the cron next-run preview with a grouped IANA timezone picker. Secret values now record and display
+who last changed them alongside the timestamp. The `feature/hash-routing` branch adds hash-based SPA
+routes for tabs, connection detail, and the new-connection page, with working back/forward
+navigation. The automated and local verification gates pass. Remaining stable-release work is
+cluster deployment and rolling-restart verification, compose and staged-deployment smoke tests, the
+oauth2-proxy/Google Workspace gate, browser auth and observability checks, and the `1.0.0` version,
+tag, and publish gates. The beta.12 migration rerun stays open until migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.

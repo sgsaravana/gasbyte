@@ -76,7 +76,8 @@ reporting.
   role checks.
 - Web UI for connections, schema-driven connector forms, secret management, stream editing and
   removal, schedules, schema review, jobs (including stopping an active job), logs, quality,
-  transforms, usage, and the admin audit log.
+  transforms, usage, and the admin audit log, with hash-based routes and working back/forward
+  navigation.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.
