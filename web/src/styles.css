@@ -178,7 +178,7 @@
     @apply transition-colors duration-150;
   }
 
-  nav button[aria-current="page"] .nav-label {
+  nav button[aria-current="page"] .nav-icon {
     color: var(--nav-color);
   }
 
