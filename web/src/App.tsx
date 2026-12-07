@@ -53,8 +53,7 @@ import {
 import { ArrowLeft, Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
-
-type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets" | "audit";
+import { hashFromRoute, routeFromHash, type Tab } from "./routing.ts";
 
 interface StreamChoice {
   enabled: boolean;
@@ -169,7 +168,8 @@ export function App() {
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [token, setTokenValue] = useState(getToken());
-  const [tab, setTab] = useState<Tab>("connections");
+  const initialRoute = useMemo(() => routeFromHash(window.location.hash), []);
+  const [tab, setTab] = useState<Tab>(initialRoute.tab);
   const [sources, setSources] = useState<SourceRow[]>([]);
   const [destinations, setDestinations] = useState<DestinationRow[]>([]);
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
@@ -177,9 +177,42 @@ export function App() {
   const [secrets, setSecrets] = useState<SecretInfo[]>([]);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [activeJob, setActiveJob] = useState<string | null>(null);
-  const [selectedConnection, setSelectedConnection] = useState<string | null>(null);
+  const [selectedConnection, setSelectedConnection] = useState<string | null>(initialRoute.connection);
   const [error, setError] = useState<string | null>(null);
-  const [showNew, setShowNew] = useState(false);
+  const [showNew, setShowNew] = useState(initialRoute.newConnection);
+  const firstRouteSync = useRef(true);
+
+  useEffect(() => {
+    const apply = () => {
+      const route = routeFromHash(window.location.hash);
+      const canonical = hashFromRoute(route);
+      if (window.location.hash !== canonical) window.history.replaceState(null, "", canonical);
+      setTab(route.tab);
+      setSelectedConnection(route.connection);
+      setShowNew(route.newConnection);
+    };
+    apply();
+    window.addEventListener("hashchange", apply);
+    window.addEventListener("popstate", apply);
+    return () => {
+      window.removeEventListener("hashchange", apply);
+      window.removeEventListener("popstate", apply);
+    };
+  }, []);
+
+  useEffect(() => {
+    const next = hashFromRoute({ tab, connection: selectedConnection, newConnection: showNew });
+    if (window.location.hash === next) {
+      firstRouteSync.current = false;
+      return;
+    }
+    if (firstRouteSync.current) {
+      window.history.replaceState(null, "", next);
+      firstRouteSync.current = false;
+      return;
+    }
+    window.history.pushState(null, "", next);
+  }, [tab, selectedConnection, showNew]);
 
   useEffect(() => {
     if (tab !== "jobs") setActiveJob(null);

@@ -1,10 +1,10 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.31`
+**Current version:** `1.0.0-beta.32`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-07 on `feature/cron-preview-timezone` (base `d2b3a8a`)
-(`1.0.0-beta.31`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-07 on `feature/hash-routing` (base `977d5a7`)
+(`1.0.0-beta.32`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
@@ -14,8 +14,8 @@ per-connector batch-size precedence for source pages and destination writes, the
 pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, a default
 stream concurrency of 4, per-stream draft/Save All controls, color-matched active-navigation
 icons and labels, audit filter/table spacing, optional secret descriptions, value-only secret
-update timestamps, the S3/GCS JSONL object-storage destinations, and the cron next-run preview with
-a grouped IANA timezone picker.
+update timestamps, the S3/GCS JSONL object-storage destinations, the cron next-run preview with a
+grouped IANA timezone picker, and hash-based SPA routes with working back/forward navigation.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -37,15 +37,16 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta.31 is released on `main` at `d2b3a8a`. It includes the tunable batch-size /
+**Current focus:** Beta.32 is released on `main` at `977d5a7`. It includes the tunable batch-size /
 prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
-timestamps, the navigation/audit UI refinements, and the S3/GCS JSONL object-storage destinations.
-The `feature/cron-preview-timezone` branch adds a five-run cron preview and a grouped IANA timezone
-picker with UTC and Asia/Singapore as primary choices. The automated and local verification gates
-pass. Remaining stable-release work is cluster deployment and rolling-restart verification, compose
-and staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate, browser auth and
-observability checks, and the `1.0.0` version, tag, and publish gates. The beta.12 migration rerun
-stays open until migrations freeze.
+timestamps, the navigation/audit UI refinements, the S3/GCS JSONL object-storage destinations, and
+the cron next-run preview with a grouped IANA timezone picker. The `feature/hash-routing` branch
+adds hash-based SPA routes for tabs, connection detail, and the new-connection page, with working
+back/forward navigation. The automated and local verification gates pass. Remaining stable-release
+work is cluster deployment and rolling-restart verification, compose and staged-deployment smoke
+tests, the oauth2-proxy/Google Workspace gate, browser auth and observability checks, and the
+`1.0.0` version, tag, and publish gates. The beta.12 migration rerun stays open until migrations
+freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
