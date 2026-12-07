@@ -107,6 +107,7 @@ export interface SecretInfo {
   name: string;
   kind: SecretKind;
   description: string;
+  updated_by: string;
   updated_at: string;
 }
 

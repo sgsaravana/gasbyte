@@ -39,7 +39,8 @@ reporting.
 - Schema policy per connection: manual approval, additive propagation, or pause on change.
 - Alert delivery for failed jobs, schema changes, paused connections, successful syncs, quality
   failures, and transform failures.
-- Encrypted secrets with optional descriptions, reference resolution, and log redaction.
+- Encrypted secrets with optional descriptions, value-updated-by/at details, reference resolution,
+  and log redaction.
 - Backup and restore of configuration, secrets, checkpoints, quality checks, and transform models.
 - Role-based access for read-only, operator, and administrative roles.
 - Request audit trail for every API action, including reads, authentication failures, denials, and

@@ -531,6 +531,7 @@ export interface SecretRow {
   name: string;
   kind: SecretKind;
   description: string;
+  updated_by: string;
   updated_at: Date;
 }
 
@@ -541,12 +542,14 @@ export async function putSecret(
   encrypted: EncryptedValue,
   kind: SecretKind = "string",
   description = "",
+  updatedBy = "",
 ): Promise<void> {
   await db.query(
-    `insert into secrets (workspace_id, name, encrypted, kind, description) values ($1, $2, $3, $4, $5)
+    `insert into secrets (workspace_id, name, encrypted, kind, description, updated_by)
+     values ($1, $2, $3, $4, $5, $6)
      on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, kind = excluded.kind,
-       description = excluded.description, updated_at = now()`,
-    [workspaceId, name, encrypted, kind, description],
+       description = excluded.description, updated_by = excluded.updated_by, updated_at = now()`,
+    [workspaceId, name, encrypted, kind, description, updatedBy],
   );
 }
 
@@ -560,7 +563,7 @@ export async function loadSecrets(db: Db, workspaceId: string): Promise<Map<stri
 
 export async function listSecrets(db: Db, workspaceId: string): Promise<SecretRow[]> {
   const rows = await db.query<SecretRow>(
-    "select name, kind, description, updated_at from secrets where workspace_id = $1 order by name",
+    "select name, kind, description, updated_by, updated_at from secrets where workspace_id = $1 order by name",
     [workspaceId],
   );
   return rows.rows;
@@ -568,7 +571,7 @@ export async function listSecrets(db: Db, workspaceId: string): Promise<SecretRo
 
 export async function getSecret(db: Db, workspaceId: string, name: string): Promise<SecretRow | null> {
   const rows = await db.query<SecretRow>(
-    "select name, kind, description, updated_at from secrets where workspace_id = $1 and name = $2",
+    "select name, kind, description, updated_by, updated_at from secrets where workspace_id = $1 and name = $2",
     [workspaceId, name],
   );
   return rows.rows[0] ?? null;
@@ -579,7 +582,7 @@ export async function updateSecret(
   db: Db,
   workspaceId: string,
   name: string,
-  changes: { encrypted?: EncryptedValue; description?: string },
+  changes: { encrypted?: EncryptedValue; description?: string; updatedBy?: string },
 ): Promise<boolean> {
   const assignments: string[] = [];
   const values: unknown[] = [workspaceId, name];
@@ -592,7 +595,13 @@ export async function updateSecret(
     assignments.push(`description = $${values.length}`);
   }
   if (assignments.length === 0) return false;
-  if (changes.encrypted !== undefined) assignments.push("updated_at = now()");
+  if (changes.encrypted !== undefined) {
+    if (changes.updatedBy !== undefined) {
+      values.push(changes.updatedBy);
+      assignments.push(`updated_by = $${values.length}`);
+    }
+    assignments.push("updated_at = now()");
+  }
   const result = await db.query(
     `update secrets set ${assignments.join(", ")} where workspace_id = $1 and name = $2`,
     values,

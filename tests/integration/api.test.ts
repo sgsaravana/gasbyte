@@ -462,17 +462,20 @@ describe("REST API", () => {
       name: string;
       kind: string;
       description: string;
+      updated_by: string;
       updated_at: string;
     }>;
     expect(secretRows.find((secret) => secret.name === "pgurl")).toMatchObject({
       name: "pgurl",
       kind: "string",
       description: "Primary Postgres URL",
+      updated_by: "env-token",
     });
     expect(secretRows.find((secret) => secret.name === "json-secret")).toMatchObject({
       name: "json-secret",
       kind: "json",
       description: "JSON config for tests",
+      updated_by: "env-token",
     });
     expect(secretRows.every((secret) => secret.updated_at)).toBe(true);
 
@@ -514,7 +517,11 @@ describe("REST API", () => {
     });
 
     const fixedValueTime = "2026-01-01T00:00:00.000Z";
-    await env.db.query("update secrets set updated_at = $2 where name = $1", ["rotate-me", fixedValueTime]);
+    await env.db.query("update secrets set updated_at = $2, updated_by = $3 where name = $1", [
+      "rotate-me",
+      fixedValueTime,
+      "original-actor",
+    ]);
 
     const descriptionOnly = await app.inject({
       method: "PATCH",
@@ -523,13 +530,17 @@ describe("REST API", () => {
       payload: { description: "Updated description" },
     });
     expect(descriptionOnly.statusCode).toBe(200);
-    expect(await json(descriptionOnly)).toMatchObject({ description: "Updated description" });
+    expect(await json(descriptionOnly)).toMatchObject({
+      description: "Updated description",
+      updated_by: "original-actor",
+    });
 
-    const afterDescription = await env.db.query<{ updated_at: Date }>(
-      "select updated_at from secrets where name = $1",
+    const afterDescription = await env.db.query<{ updated_at: Date; updated_by: string }>(
+      "select updated_at, updated_by from secrets where name = $1",
       ["rotate-me"],
     );
     expect(afterDescription.rows[0]?.updated_at.toISOString()).toBe(fixedValueTime);
+    expect(afterDescription.rows[0]?.updated_by).toBe("original-actor");
 
     const noChanges = await app.inject({
       method: "PATCH",
@@ -558,20 +569,23 @@ describe("REST API", () => {
       name: string;
       kind: string;
       description: string;
+      updated_by: string;
       updated_at: string;
     }>;
     expect(secretRows.find((secret) => secret.name === "rotate-me")).toMatchObject({
       name: "rotate-me",
       kind: "json",
       description: "Updated description",
+      updated_by: "env-token",
     });
     expect(list.body).not.toContain("renamed");
 
-    const afterValue = await env.db.query<{ updated_at: Date }>(
-      "select updated_at from secrets where name = $1",
+    const afterValue = await env.db.query<{ updated_at: Date; updated_by: string }>(
+      "select updated_at, updated_by from secrets where name = $1",
       ["rotate-me"],
     );
     expect(afterValue.rows[0]!.updated_at.getTime()).toBeGreaterThan(new Date(fixedValueTime).getTime());
+    expect(afterValue.rows[0]!.updated_by).toBe("env-token");
 
     const invalid = await app.inject({
       method: "PATCH",
