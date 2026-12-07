@@ -11,8 +11,9 @@ its `connection.stream.add` audit action, BigQuery merge and insert size splitti
 connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellation, stream removal,
 sticky stream-picker headers, per-stream record totals, secret last-updated timestamps,
 per-connector batch-size precedence for source pages and destination writes, the bounded prefetch
-pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, and a default
-stream concurrency of 4.
+pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, a default
+stream concurrency of 4, per-stream draft/Save All controls, and filled active-navigation icon
+chips.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -39,7 +40,8 @@ sticky add-streams headers, per-stream record totals, the active-stream Sync tog
 last-updated timestamps; it does not change the support matrix or release scope. The
 `feature/tunable-batch-size` branch makes the per-connector `batch_size` setting effective, removes
 the 1000-row destination clamp, adds a bounded prefetch pipeline, makes raw destination writes
-optional, adds set-based destination writes, raises default stream concurrency to 4, and re-measures
+optional, adds set-based destination writes, raises default stream concurrency to 4, adds
+per-stream draft tracking with Save All, strengthens active-navigation icons, and re-measures
 throughput without changing the support matrix or release scope. The automated and local
 verification gates pass. Remaining stable-release work is cluster deployment and rolling-restart
 verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate,
