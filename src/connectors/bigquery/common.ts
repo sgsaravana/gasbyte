@@ -341,7 +341,8 @@ function jsonPath(name: string): string {
 
 function jsonFieldExpression(field: BigQueryField): string {
   const value = `JSON_VALUE(row, '${escapeString(jsonPath(field.name))}')`;
-  if (field.type === "STRING" || field.type === "JSON") return value;
+  if (field.type === "JSON") return `PARSE_JSON(${value})`;
+  if (field.type === "STRING") return value;
   return `SAFE_CAST(${value} AS ${field.type})`;
 }
 
