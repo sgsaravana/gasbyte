@@ -1,10 +1,11 @@
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { cn } from "../lib/utils.ts";
 
 export interface SelectOption {
   value: string;
   label: string;
   disabled?: boolean;
+  group?: string;
 }
 
 const EMPTY = "__empty__";
@@ -18,6 +19,14 @@ export function SelectField(props: {
   disabled?: boolean;
 }) {
   const { value, onValueChange, options, placeholder, className, disabled } = props;
+  const groups = new Map<string, SelectOption[]>();
+  for (const option of options) {
+    if (!option.group) continue;
+    const list = groups.get(option.group) ?? [];
+    list.push(option);
+    groups.set(option.group, list);
+  }
+  const ungrouped = options.filter((option) => !option.group);
   return (
     <Select
       value={value === "" ? EMPTY : value}
@@ -29,10 +38,20 @@ export function SelectField(props: {
       </SelectTrigger>
       <SelectContent>
         {placeholder ? <SelectItem value={EMPTY}>{placeholder}</SelectItem> : null}
-        {options.map((option) => (
+        {ungrouped.map((option) => (
           <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
             {option.label}
           </SelectItem>
+        ))}
+        {[...groups].map(([group, grouped]) => (
+          <SelectGroup key={group}>
+            <SelectLabel>{group}</SelectLabel>
+            {grouped.map((option) => (
+              <SelectItem key={option.value} value={option.value} disabled={option.disabled}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectGroup>
         ))}
       </SelectContent>
     </Select>
