@@ -1344,10 +1344,13 @@ function SecretSelect(props: {
   const options = props.secrets.map((secret) => ({
     value: `${SECRET_PREFIX}${secret.name}`,
     label: `${secret.name} (${secret.kind})`,
+    description: secret.description,
   }));
-  if (current && !known.has(current)) options.unshift({ value: current, label: current });
+  if (current && !known.has(current)) options.unshift({ value: current, label: current, description: "" });
   const inlineValue = "__inline__";
   const secretName = current.startsWith(SECRET_PREFIX) ? current.slice(SECRET_PREFIX.length) : "";
+  const selectedSecret = props.secrets.find((secret) => `${SECRET_PREFIX}${secret.name}` === current);
+  const selectedDescription = selectedSecret?.description ? ` — ${selectedSecret.description}` : "";
   return (
     <Select
       value={current || inlineValue}
@@ -1356,18 +1359,29 @@ function SecretSelect(props: {
       <SelectTrigger
         hideIndicator
         aria-label={secretName ? `Using secret ${secretName}` : "Use a saved secret"}
-        title={secretName ? `Using secret: ${secretName}` : "Use a saved secret or inline value"}
+        title={
+          secretName
+            ? `Using secret: ${secretName}${selectedDescription}`
+            : "Use a saved secret or inline value"
+        }
         className={`h-9 w-9 shrink-0 justify-center p-0 ${
           current ? "border-primary/40 bg-primary/10 text-primary" : "text-muted-foreground"
         }`}
       >
         <KeyRound className="h-4 w-4" />
       </SelectTrigger>
-      <SelectContent align="end" className="min-w-[220px]">
+      <SelectContent align="end" className="min-w-[320px] max-w-[420px]">
         <SelectItem value={inlineValue}>Use inline value</SelectItem>
         {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
+          <SelectItem key={option.value} value={option.value} className="items-start py-2">
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate">{option.label}</span>
+              {option.description ? (
+                <span className="line-clamp-2 whitespace-normal break-words text-xs font-normal text-muted-foreground">
+                  {option.description}
+                </span>
+              ) : null}
+            </span>
           </SelectItem>
         ))}
       </SelectContent>
