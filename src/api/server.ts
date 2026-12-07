@@ -1284,6 +1284,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       options.secretBox.encrypt(body.value),
       body.kind,
       body.description ?? "",
+      request.auth?.actor ?? "",
     );
     await recordAction(request, {
       workspaceId: options.workspaceId,
@@ -1324,6 +1325,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const updated = await updateSecret(options.db, options.workspaceId, name, {
       ...(body.value !== undefined ? { encrypted: options.secretBox.encrypt(body.value) } : {}),
       ...(body.description !== undefined ? { description: body.description } : {}),
+      ...(body.value !== undefined ? { updatedBy: request.auth?.actor ?? "" } : {}),
     });
     if (!updated) {
       await reply.code(404).send({ error: "secret not found" });
@@ -1336,7 +1338,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       objectId: name,
       detail: { fields: Object.keys(body) },
     });
-    return { name, kind: secret.kind, description: body.description ?? secret.description };
+    return {
+      name,
+      kind: secret.kind,
+      description: body.description ?? secret.description,
+      updated_by: body.value !== undefined ? request.auth?.actor ?? "" : secret.updated_by,
+    };
   });
   app.delete("/api/secrets/:name", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);
