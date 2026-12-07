@@ -34,7 +34,8 @@ reporting.
 ### Operations
 
 - Durable queue with leases, retries with backoff, cancellation, timeouts, and log retention.
-- Manual, interval, and calendar schedules with leader election and stale-run policy.
+- Manual, interval, and calendar schedules with leader election and stale-run policy; the cron
+  editor previews the next five runs and uses a grouped IANA timezone picker.
 - Schema policy per connection: manual approval, additive propagation, or pause on change.
 - Alert delivery for failed jobs, schema changes, paused connections, successful syncs, quality
   failures, and transform failures.
