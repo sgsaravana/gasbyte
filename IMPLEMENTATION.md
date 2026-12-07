@@ -5,8 +5,9 @@ What exists, how it is verified, and where it diverges from the product plan.
 **Status:** `1.0.0-beta.30`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, and per-connection usage
-reporting. **213 automated tests across 25 files (195 pass locally; 18 live-service tests need
-credentials) plus a three-process end-to-end smoke pass.**
+reporting. The `feature/s3-gcs-destination` branch adds S3/GCS JSONL object-storage destinations.
+**246 automated tests across 29 files (20 environment-backed tests need live services) plus a
+three-process end-to-end smoke pass.**
 
 ---
 
@@ -23,6 +24,7 @@ credentials) plus a three-process end-to-end smoke pass.**
 | Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
 | Schema policy | Pre-sync discovery, manual approval, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
 | Relational connectors | Postgres, MySQL, and BigQuery sources with discovery, paged full refresh, and keyset incremental reads; Postgres/MySQL JSON recordset and BigQuery JSON UNNEST set-based writes, with legacy parameterized/streaming fallbacks; typed/raw/history destinations with additive DDL and row error capture; BigQuery key-based upserts | `src/connectors/` |
+| Object-storage destinations | S3 and GCS JSONL writers with append/overwrite modes, run-scoped object keys, optional gzip, prefix cleanup, and bucket checks | `src/connectors/object-storage.ts`, `destination-s3.ts`, `destination-gcs.ts` |
 | Change data capture | Native logical replication, consistent snapshot handoff, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
 | PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
 | Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |
@@ -152,7 +154,7 @@ provider integration.
 | Post-run job degradation | Separate run status | Data is committed before transforms and quality; failures are recorded and alerted while the data-load job remains successful |
 | Identity federation, declarative reconciliation, agent integration, reverse load, streaming destinations, data contracts, edge packaging | Deferred | These require external providers, services, or packaging not available in this environment |
 | Warehouse credit costing | Usage plus flat rate | Records, bytes, and runtime are attributed per connection; provider credit pricing is not implemented |
-| Object-storage and additional warehouse destinations | Postgres, MySQL, and BigQuery destinations | Object storage and other warehouses remain future additions |
+| Additional warehouse destinations | Postgres, MySQL, BigQuery, S3, and GCS destinations | S3/GCS JSONL object storage shipped; additional warehouses remain future additions |
 | Binary columnar transport | Deferred | Requires process/container connector transport; in-process runtime has no wire to optimize |
 | Cluster-native runner | Deferred | No cluster or container daemon to verify lifecycle |
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
@@ -166,12 +168,12 @@ provider integration.
 ## 4. Next
 
 1. Add process/container connector transport with bounded binary transport.
-2. Add set-based or binary destination writes to close the throughput gap.
+2. Add binary or columnar destination writes to close the remaining throughput gap.
 3. Add multi-workspace scoping and billing-grade usage reconciliation.
 4. Complete cluster rolling restart, Service routing, and pod-termination verification for HA
    drain/failover; add distributed tracing alongside metrics.
 5. Add CDC engines for additional data stores and replay from a chosen position.
-6. Add additional warehouse and object-storage destinations.
+6. Add additional warehouse destinations beyond Postgres, MySQL, BigQuery, S3, and GCS.
 7. Add independent transform schedules, an isolated external transform runtime, declarative
    reconciliation, agent integration, identity federation, and browser-driven UI tests.
 

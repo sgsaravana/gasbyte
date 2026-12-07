@@ -1,10 +1,10 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.26`
+**Current version:** `1.0.0-beta.30`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-07 on `feature/tunable-batch-size` (base `dcdd7ce`)
-(`1.0.0-beta.26`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-07 on `feature/s3-gcs-destination` (base `f226e11`)
+(`1.0.0-beta.30`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
@@ -13,8 +13,8 @@ sticky stream-picker headers, per-stream record totals, secret last-updated time
 per-connector batch-size precedence for source pages and destination writes, the bounded prefetch
 pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, a default
 stream concurrency of 4, per-stream draft/Save All controls, color-matched active-navigation
-icons and labels, audit filter/table spacing, optional secret descriptions, and value-only secret
-update timestamps.
+icons and labels, audit filter/table spacing, optional secret descriptions, value-only secret
+update timestamps, and the S3/GCS JSONL object-storage destinations.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -36,19 +36,15 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta.26 is released on `main` at `dcdd7ce`. It includes explicit stream removal,
-sticky add-streams headers, per-stream record totals, the active-stream Sync toggle, and secret
-last-updated timestamps; it does not change the support matrix or release scope. The
-`feature/tunable-batch-size` branch makes the per-connector `batch_size` setting effective, removes
-the 1000-row destination clamp, adds a bounded prefetch pipeline, makes raw destination writes
-optional, adds set-based destination writes, raises default stream concurrency to 4, adds
-per-stream draft tracking with Save All, color-matches active-navigation icons and labels, adds
-audit filter/table spacing, adds optional secret descriptions with value-update audit timestamps,
-and re-measures throughput without changing the support matrix or release scope. The automated and
-local verification gates pass. Remaining stable-release work is cluster deployment and rolling-restart
-verification, compose and staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate,
-browser auth and observability checks, and the `1.0.0` version, tag, and publish gates. The beta.12
-migration rerun stays open until migrations freeze.
+**Current focus:** Beta.30 is released on `main` at `f226e11`. It includes the tunable batch-size /
+prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
+timestamps, and the navigation/audit UI refinements. The `feature/s3-gcs-destination` branch adds
+S3 and GCS JSONL object-storage destinations with append/overwrite writes, gzip, prefix cleanup, and
+bucket checks; this expands the supported destination matrix. The automated and local verification
+gates pass. Remaining stable-release work is cluster deployment and rolling-restart verification,
+compose and staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate, browser auth and
+observability checks, and the `1.0.0` version, tag, and publish gates. The beta.12 migration rerun
+stays open until migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -64,8 +60,8 @@ presenting unfinished behavior as complete is.
 Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 
 - [x] Freeze the v1 support matrix: Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative
-      sources; Postgres, MySQL, and BigQuery destinations; Postgres-only CDC; Postgres-only quality
-      and transforms.
+      sources; Postgres, MySQL, BigQuery, S3, and GCS destinations; Postgres-only CDC; Postgres-only
+      quality and transforms.
 - [x] Decide whether v1 is single-workspace or multi-workspace. v1 is single-workspace per
       deployment; multi-tenant isolation is post-1.0.
 - [x] Decide whether v1 claims high availability. v1 claims HA; API, scheduler, and worker
@@ -73,7 +69,8 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Decide the v1 throughput target. Re-baseline to the measured ~26k rows/s for 100k rows in the
       reference environment and publish capacity guidance.
 - [x] Decide whether any additional warehouse or object-storage destination is required for v1.
-      Current Postgres, MySQL, and BigQuery destinations are the v1 matrix.
+      S3 and GCS JSONL destinations are included; Postgres, MySQL, BigQuery, S3, and GCS are the v1
+      matrix.
 - [x] Decide audit-log retention, export, and source-IP/privacy policy. Operator-managed retention and
       export, no source IP, no automatic pruning, and audit stays out of configuration backups.
 - [x] Record every deferred PLAN item in the deferral register in section 4, with an owner and date.
@@ -129,8 +126,8 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 | Declarative reconciliation | Medium | Defer | Post-1.0. |
 | Federated identity and provisioning | Medium | Defer with limits | Ingress identity authentication is supported; direct IdP provisioning/deprovisioning is not. Document the supported SSO path. |
 | Edge/single-binary mode | Low | Defer | Post-1.0. |
-| Additional warehouse destinations | High | Scope decision | v1 currently has Postgres, MySQL, and BigQuery destinations; declare the supported matrix. |
-| Object-storage destinations | Medium | Defer | Post-1.0. |
+| Additional warehouse destinations | High | Scope decision | v1 has Postgres, MySQL, BigQuery, S3, and GCS destinations; additional warehouses remain scope decisions. |
+| Object-storage destinations | Medium | Delivered | S3 and GCS JSONL append/overwrite destinations added on `feature/s3-gcs-destination`. |
 | Warehouse-credit costing | Low | Defer | Flat-rate estimation is the v1 behavior. |
 
 ## 2. Required engineering checklist
@@ -339,7 +336,7 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | External transform runner | Native SQL transforms cover v1 | No external project runtime | Maintainer | Post-1.0 |
 | Independent transform scheduling | Post-sync/manual only | Transforms cannot run on their own schedule | Maintainer | Post-1.0 |
 | Data contracts, agent protocol, reverse load, streaming destinations, declarative reconciliation, edge mode | Not in v1 scope | Not available | Maintainer | Post-1.0 |
-| Additional object-storage and warehouse destinations | v1 matrix is Postgres, MySQL, BigQuery | Unsupported destinations are unavailable | Maintainer | Post-1.0 |
+| Additional warehouse destinations | v1 matrix is Postgres, MySQL, BigQuery, S3, and GCS | Additional warehouses remain unavailable | Maintainer | Post-1.0 |
 | Warehouse-credit costing | Flat-rate estimation only | No provider-credit reconciliation | Maintainer | Post-1.0 |
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 

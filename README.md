@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
 reporting.
 
-**Status:** `1.0.0-beta.30`. The automated suite has 213 tests across 25 files; 18 require live MySQL or BigQuery services and run in CI. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.0.0-beta.30`. The automated suite has 246 tests across 29 files; 20 environment-backed tests are skipped locally and run in CI when live MySQL or BigQuery services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -21,6 +21,9 @@ reporting.
 - Relational and warehouse destinations: Postgres, MySQL, and BigQuery typed tables, raw records,
   history, additive schema evolution, append/overwrite modes, and key-based upserts for deduplicated
   modes.
+- Object-storage destinations: S3 and GCS JSONL writes with append/overwrite modes, optional gzip,
+  and prefix cleanup. Writes are at-least-once; overwrite clears the stream prefix before the run.
+  Deduplicated write modes are not supported.
 - Destination-committed checkpoints; interrupted full refreshes resume when safe, while overwrite
   runs restart from the beginning.
 - Change data capture: consistent snapshot handoff, bounded streaming runs, commit-ordered cursor
@@ -429,6 +432,18 @@ roughly 135–136 MB peak process memory; see
   are operator-managed at the database level. See
   [Audit retention and export](#audit-retention-and-export).
 - The remaining platform scope is described in [`PLAN.md`](PLAN.md).
+
+---
+
+## Support and issues
+
+If you hit a bug, run into an error, or have a problem while using Gasbyte, please open an issue in
+the GitHub repository:
+
+**https://github.com/sgsaravana/gasbyte/issues**
+
+Include what you were doing, the connector or stream involved, and the relevant error output. Issues
+will be triaged and addressed as soon as possible.
 
 ---
 

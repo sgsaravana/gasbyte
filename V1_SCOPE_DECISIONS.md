@@ -1,6 +1,6 @@
 # Gasbyte v1 scope decisions
 
-**Status:** accepted 2026-12-03  
+**Status:** accepted 2026-12-03; amended 2026-12-07 for S3/GCS destinations
 **Owner:** Maintainer  
 **Checklist:** [`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md)
 
@@ -8,11 +8,11 @@
 
 | Area | Decision |
 |---|---|
-| Support matrix | Sources: Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative connectors. Destinations: Postgres, MySQL, BigQuery. CDC: Postgres only. Quality checks and SQL transforms: Postgres destination only. |
+| Support matrix | Sources: Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative connectors. Destinations: Postgres, MySQL, BigQuery, S3, and GCS. CDC: Postgres only. Quality checks and SQL transforms: Postgres destination only. |
 | Workspace model | Single workspace per deployment. Multi-tenant isolation is post-1.0; run separate deployments for separate workspaces. |
 | High availability | v1 claims HA. API, scheduler, and worker drain/failover must be implemented and verified before `1.0.0`. |
 | Throughput | Re-baseline the v1 target to the measured ~26k rows/s for 100k rows in the reference environment. Publish batch-size and memory guidance; remove the stale 100k claim. |
-| Destinations | Ship the current Postgres, MySQL, and BigQuery destinations. Object storage and additional warehouses are post-1.0. |
+| Destinations | Ship Postgres, MySQL, BigQuery, S3, and GCS destinations. Additional warehouses are post-1.0. S3/GCS writers are JSONL with append/overwrite modes, not deduplicated upserts. |
 | Audit retention | Operator-managed database retention and export. No automatic pruning, no source IP stored, audit excluded from configuration backups, append-only through application and database permissions. |
 | Deferral owner | Maintainer, with accepted risks recorded in the checklist deferral register. |
 
