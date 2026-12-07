@@ -326,7 +326,8 @@ full-refresh connection:
 - Memory tracks batch size times concurrent streams plus prefetch depth, not total rows. The
   remaining bottleneck is JSON row construction and destination insertion.
 - `GASBYTE_PREFETCH_BATCHES` reads source pages ahead of the destination write. The default `1`
-  overlaps one page; `0` disables it. Each prefetched page adds one batch of memory.
+  overlaps one page; `0` disables it. Each prefetched page adds one batch of memory. CDC sources
+  are excluded because their commit batches already stream directly.
 - Postgres, MySQL, and BigQuery destinations expose `write_raw`. It defaults to `true`; disable it
   to skip the extra `_raw` insert when raw JSON replay is not needed.
 - The same destinations expose `set_based_writes` (default `true`). Postgres uses

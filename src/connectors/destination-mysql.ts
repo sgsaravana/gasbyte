@@ -136,19 +136,26 @@ export function mysqlDateTimeString(value: string): string {
   return value.replace("T", " ").replace(/Z$/, "");
 }
 
-export function mysqlUpsertClause(columns: string[], primaryKey: string[], deleted: boolean): string {
-  const guard = `values(${quoteIdent("_extracted_at")}) >= ${quoteIdent("_extracted_at")}`;
+export function mysqlUpsertClause(
+  columns: string[],
+  primaryKey: string[],
+  deleted: boolean,
+  source?: (column: string) => string,
+): string {
+  const incoming = (column: string): string =>
+    source ? source(column) : `values(${quoteIdent(column)})`;
+  const guard = `${incoming("_extracted_at")} >= ${quoteIdent("_extracted_at")}`;
   const assignments = columns
     .filter((column) => !primaryKey.includes(column))
-    .map((column) => `${quoteIdent(column)} = if(${guard}, values(${quoteIdent(column)}), ${quoteIdent(column)})`);
-  assignments.push(`${quoteIdent("_meta")} = if(${guard}, values(${quoteIdent("_meta")}), ${quoteIdent("_meta")})`);
+    .map((column) => `${quoteIdent(column)} = if(${guard}, ${incoming(column)}, ${quoteIdent(column)})`);
+  assignments.push(`${quoteIdent("_meta")} = if(${guard}, ${incoming("_meta")}, ${quoteIdent("_meta")})`);
   assignments.push(`${quoteIdent("_deleted")} = if(${guard}, ${deleted ? "true" : "false"}, ${quoteIdent("_deleted")})`);
   assignments.push(
-    `${quoteIdent("_deleted_at")} = if(${guard}, ${deleted ? `values(${quoteIdent("_deleted_at")})` : "null"}, ${quoteIdent("_deleted_at")})`,
+    `${quoteIdent("_deleted_at")} = if(${guard}, ${deleted ? incoming("_deleted_at") : "null"}, ${quoteIdent("_deleted_at")})`,
   );
   // Assigned last so the guard compares against the previously stored timestamp.
   assignments.push(
-    `${quoteIdent("_extracted_at")} = greatest(${quoteIdent("_extracted_at")}, values(${quoteIdent("_extracted_at")}))`,
+    `${quoteIdent("_extracted_at")} = greatest(${quoteIdent("_extracted_at")}, ${incoming("_extracted_at")})`,
   );
   return `on duplicate key update ${assignments.join(", ")}`;
 }
@@ -484,6 +491,7 @@ async function writeBatchSetBased(
   const batchSize = Math.min(ctx.batchSize ?? config.batch_size, SET_BASED_MAX_ROWS);
   const chunks = chunk(records, batchSize);
 
+  const incomingColumn = (column: string): string => quoteIdent(`incoming_${column}`);
   const typedColumns = `${columns.map(quoteIdent).join(", ")}, ${quoteIdent("_extracted_at")}, ${quoteIdent("_meta")}`;
   const typedDefinitions = [
     ...columns.map((column, index) => ({ name: column, type: types[index]! })),
@@ -491,8 +499,21 @@ async function writeBatchSetBased(
     { name: "_meta", type: "json" },
   ];
   const typedSelects = columns.map((column) => `jt.${quoteIdent(column)}`).join(", ");
+  const typedInputSelects = [
+    ...columns.map((column) => `jt.${quoteIdent(column)} as ${incomingColumn(column)}`),
+    `jt.${quoteIdent("_extracted_at")} as ${incomingColumn("_extracted_at")}`,
+    `jt.${quoteIdent("_meta")} as ${incomingColumn("_meta")}`,
+  ].join(", ");
+  const typedOutputSelects = [
+    ...columns.map((column) => incomingColumn(column)),
+    incomingColumn("_extracted_at"),
+    incomingColumn("_meta"),
+  ].join(", ");
   const typedSource = jsonTableSource(typedDefinitions);
-  const conflict = dedupe && primaryKey.length > 0 ? mysqlUpsertClause(columns, primaryKey, false) : "";
+  const conflict =
+    dedupe && primaryKey.length > 0
+      ? mysqlUpsertClause(columns, primaryKey, false, incomingColumn)
+      : "";
 
   await client.beginTransaction();
   try {
@@ -539,8 +560,11 @@ async function writeBatchSetBased(
 
         await client.query(
           `insert into ${qualified(names.schema, names.table)} (${typedColumns})
-           select ${typedSelects}, jt.${quoteIdent("_extracted_at")}, jt.${quoteIdent("_meta")}
-           from ${typedSource} ${conflict}`,
+           select ${typedOutputSelects} from (
+             select ${typedInputSelects}
+             from ${typedSource}
+           ) as incoming
+           ${conflict}`,
           [typedJson],
         );
 
@@ -592,12 +616,14 @@ async function writeBatchSetBased(
           await client.query(
             `insert into ${qualified(names.schema, names.table)}
                (${typedColumns}, ${quoteIdent("_deleted")}, ${quoteIdent("_deleted_at")})
-             select ${typedSelects}, jt.${quoteIdent("_extracted_at")}, jt.${quoteIdent("_meta")}, true, now(6)
-             from ${typedSource}
+             select ${typedOutputSelects}, true, now(6) from (
+               select ${typedInputSelects}
+               from ${typedSource}
+             ) as incoming
              on duplicate key update
                ${quoteIdent("_deleted")} = true,
                ${quoteIdent("_deleted_at")} = now(6),
-               ${quoteIdent("_extracted_at")} = greatest(${quoteIdent("_extracted_at")}, values(${quoteIdent("_extracted_at")}))`,
+               ${quoteIdent("_extracted_at")} = greatest(${quoteIdent("_extracted_at")}, ${incomingColumn("_extracted_at")})`,
             [JSON.stringify(tombstones)],
           );
         }

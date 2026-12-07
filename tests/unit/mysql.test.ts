@@ -160,6 +160,10 @@ describe("MySQL destination connector", () => {
     expect(clause).toContain("`_deleted` = if(");
     expect(clause).toContain("`_extracted_at` = greatest(");
     expect(mysqlUpsertClause(["id", "name"], ["id"], true)).toContain("true");
+
+    const aliased = mysqlUpsertClause(["id", "name"], ["id"], false, (column) => quoteIdent(`incoming_${column}`));
+    expect(aliased).toContain("`name` = if(`incoming__extracted_at` >= `_extracted_at`, `incoming_name`, `name`)");
+    expect(aliased).not.toContain("values(");
   });
 
   it("rejects an empty config before connecting", async () => {

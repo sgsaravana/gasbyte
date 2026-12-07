@@ -157,6 +157,9 @@ export async function runSync(
     const prefetchBatches = Number.isFinite(requestedPrefetch)
       ? Math.max(0, Math.min(Math.floor(requestedPrefetch), 8))
       : 1;
+    // CDC already streams commit-sized batches; reading ahead would keep the
+    // replication connection open longer without improving destination writes.
+    const prefetchDepth = source.spec.capabilities.cdc ? 0 : prefetchBatches;
     const streamAbort = new AbortController();
     const streamSignal = AbortSignal.any([signal, streamAbort.signal]);
     let failedError: unknown;
@@ -257,7 +260,7 @@ export async function runSync(
           streamStates,
           ctx,
         );
-        for await (const batch of prefetch(sourceBatches, prefetchBatches)) {
+        for await (const batch of prefetch(sourceBatches, prefetchDepth)) {
           if (streamSignal.aborted) throw new CancelledError();
           const target = resolveTarget(batch);
           const { stream, label, hashedFields } = target;
