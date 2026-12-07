@@ -334,6 +334,79 @@ ${updates.length > 0 ? `WHEN MATCHED THEN UPDATE SET ${updates.join(", ")}` : ""
 WHEN NOT MATCHED THEN INSERT (${inserts}) VALUES (${insertValues})`;
 }
 
+function jsonPath(name: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `$.${name}`;
+  return `$."${name.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+function jsonFieldExpression(field: BigQueryField): string {
+  const value = `JSON_VALUE(row, '${escapeString(jsonPath(field.name))}')`;
+  if (field.type === "JSON") return `PARSE_JSON(${value})`;
+  if (field.type === "STRING") return value;
+  return `SAFE_CAST(${value} AS ${field.type})`;
+}
+
+/** Read one JSON row per element of an `ARRAY<STRING>` named `@rows`. */
+export function jsonRowSourceSql(fields: BigQueryField[]): string {
+  const selects = fields
+    .map((field) => `${jsonFieldExpression(field)} AS ${quoteIdent(field.name)}`)
+    .join(", ");
+  return `SELECT ${selects} FROM UNNEST(@rows) AS row`;
+}
+
+export function insertJsonSql(config: BigQueryConfig, table: string, fields: BigQueryField[]): string {
+  return `INSERT INTO ${qualifiedBigQueryTable(config, table)}
+(${fields.map((field) => quoteIdent(field.name)).join(", ")})
+${jsonRowSourceSql(fields)}`;
+}
+
+export function mergeJsonSql(
+  config: BigQueryConfig,
+  stream: ConfiguredStream,
+  table: string,
+  primaryKey: string[],
+): string {
+  const fields = fieldsForTable(stream, "typed");
+  const pk = primaryKey.map(quoteIdent);
+  const on = pk.map((column) => `T.${column} = S.${column}`).join(" AND ");
+  const updates = fields
+    .filter((field) => !primaryKey.includes(field.name))
+    .map((field) => `${quoteIdent(field.name)} = S.${quoteIdent(field.name)}`);
+  const inserts = fields.map((field) => quoteIdent(field.name)).join(", ");
+  const insertValues = fields.map((field) => `S.${quoteIdent(field.name)}`).join(", ");
+
+  return `MERGE ${qualifiedBigQueryTable(config, table)} T
+USING (
+${jsonRowSourceSql(fields)}
+) S
+ON ${on}
+${updates.length > 0 ? `WHEN MATCHED THEN UPDATE SET ${updates.join(", ")}` : ""}
+WHEN NOT MATCHED THEN INSERT (${inserts}) VALUES (${insertValues})`;
+}
+
+/** Split rows into JSON-string requests below BigQuery's 10 MiB parameter limit. */
+export function jsonRowBatches(
+  rows: Array<Record<string, JsonValue>>,
+  maxBytes = BIGQUERY_MAX_INSERT_BYTES,
+): string[][] {
+  const batches: string[][] = [];
+  let current: string[] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const text = JSON.stringify(row);
+    const size = Buffer.byteLength(text);
+    if (current.length > 0 && bytes + size > maxBytes) {
+      batches.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(text);
+    bytes += size;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
 /** BigQuery rejects standard SQL statements over 1,048,576 characters. */
 export const BIGQUERY_MAX_QUERY_CHARS = 900_000;
 

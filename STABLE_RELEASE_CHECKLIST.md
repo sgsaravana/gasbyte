@@ -1,16 +1,20 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.25`
+**Current version:** `1.0.0-beta.30`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-07 on `feature/s3-gcs-destination` (base `dcdd7ce`)
-(`1.0.0-beta.26`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-07 on `feature/s3-gcs-destination` (base `f226e11`)
+(`1.0.0-beta.30`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
 connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellation, stream removal,
-sticky stream-picker headers, per-stream record totals, secret last-updated timestamps, and the
-S3/GCS JSONL object-storage destinations.
+sticky stream-picker headers, per-stream record totals, secret last-updated timestamps,
+per-connector batch-size precedence for source pages and destination writes, the bounded prefetch
+pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, a default
+stream concurrency of 4, per-stream draft/Save All controls, color-matched active-navigation
+icons and labels, audit filter/table spacing, optional secret descriptions, value-only secret
+update timestamps, and the S3/GCS JSONL object-storage destinations.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -32,13 +36,15 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta.26 is released on `main` at `dcdd7ce`. The
-`feature/s3-gcs-destination` branch adds S3 and GCS JSONL object-storage destinations with
-append/overwrite writes, gzip, prefix cleanup, and bucket checks; this expands the supported
-destination matrix. The automated and local verification gates pass. Remaining stable-release work
-is cluster deployment and rolling-restart verification, compose and staged-deployment smoke tests,
-the oauth2-proxy/Google Workspace gate, browser auth and observability checks, and the `1.0.0`
-version, tag, and publish gates. The beta.12 migration rerun stays open until migrations freeze.
+**Current focus:** Beta.30 is released on `main` at `f226e11`. It includes the tunable batch-size /
+prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
+timestamps, and the navigation/audit UI refinements. The `feature/s3-gcs-destination` branch adds
+S3 and GCS JSONL object-storage destinations with append/overwrite writes, gzip, prefix cleanup, and
+bucket checks; this expands the supported destination matrix. The automated and local verification
+gates pass. Remaining stable-release work is cluster deployment and rolling-restart verification,
+compose and staged-deployment smoke tests, the oauth2-proxy/Google Workspace gate, browser auth and
+observability checks, and the `1.0.0` version, tag, and publish gates. The beta.12 migration rerun
+stays open until migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -159,10 +165,12 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Verify worker lease recovery and exactly-one completion under process kill.
 - [ ] Verify rolling restart and pod termination behavior with the Helm chart.
 - [x] Publish the measured throughput target and capacity guidance; remove stale performance claims.
-      README “Performance and capacity” records 26,975 rows/s at batch 5,000 and 29,343 rows/s at
-      batch 10,000 on a 4 vCPU / 3.8 GiB host, against the re-baselined ~26k commitment, with
-      batch/memory guidance. PLAN, IMPLEMENTATION, and the benchmark text now use the re-baselined
-      target instead of the stale 100k rows/s claim.
+      README “Performance and capacity” records 26,005 rows/s at batch 1,000, 48,577 rows/s at batch
+      5,000, and 48,812 rows/s at batch 10,000 on the 4 vCPU reference host, against the re-baselined
+      ~26k commitment, with batch/memory guidance. Per-connector `batch_size` controls source pages
+      and destination statements; set-based writes, prefetch, and a default stream concurrency of 4
+      contribute to the measured result. PLAN, IMPLEMENTATION, and the benchmark text use the
+      re-measured target instead of the stale 100k rows/s claim.
 - [x] Render the Helm chart with stable values and parse every manifest. CI runs `helm lint` and
       renders token and proxy values, then `scripts/verify-manifests.ts` parses both renders, Compose,
       and the example NetworkPolicy. Verified locally with Helm 3.16.4 (13 manifest documents).
@@ -333,6 +341,17 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Beta 26 verification evidence (2026-12-04)
+
+| Check | Evidence | Result |
+|---|---|---|
+| `main` | `dcdd7ce` (PR #58) | Version `1.0.0-beta.26`; includes secret last-updated timestamps. |
+| Tag | `v1.0.0-beta.26` at `f6cc760` | Published; tag points at the pre-version-bump merge commit. |
+| CI | [CI run 47343136732](https://github.com/sgsaravana/gasbyte/actions/runs/47343136732) | Pass on `f6cc760`. |
+| Release | [Release run 47344612389](https://github.com/sgsaravana/gasbyte/actions/runs/47344612389) | Pass: `verify` and `publish` jobs succeeded. |
+| Local checks | `bun run typecheck`; `bun test`; `bun run scripts/e2e.ts`; `bun run build`; `bun run verify` | Pass: 227 tests (207 pass, 20 live-service skipped, 0 fail); e2e PASS; build and version/doc verification pass. |
+| Image | GHCR `1.0.0-beta.26` | Release publish job succeeded; registry manifest check timed out from this network. |
 
 ### Beta 22 verification evidence (2026-12-04)
 

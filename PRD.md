@@ -1,6 +1,6 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.0.0-beta.26
+**Version:** 1.0.0-beta.30
 **Status:** implemented through the current add-on slice  
 **License:** Apache-2.0
 
@@ -176,6 +176,6 @@ Versions are phase-scoped (`0.x.0-mvp`). A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.0.0-beta.26` build passes the above gates with 201 automated tests. It implements batch and
+The current `1.0.0-beta.30` build passes the above gates with 201 automated tests. It implements batch and
 CDC ingestion for the relational path, quality checks, SQL transforms, lineage, and usage reporting.
 The remaining scope is tracked in [`PLAN.md`](PLAN.md).

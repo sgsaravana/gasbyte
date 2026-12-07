@@ -10,8 +10,12 @@ import {
   deleteKeysSql,
   destinationTableName,
   fieldsForTable,
+  insertJsonSql,
   insertRowBatches,
+  jsonRowBatches,
+  jsonRowSourceSql,
   keyJson,
+  mergeJsonSql,
   mergeSql,
   mergeSqlBatches,
   parseBigQueryConfig,
@@ -114,6 +118,38 @@ describe("BigQuery destination helpers", () => {
       "TO_JSON_STRING(STRUCT(CAST(`id` AS STRING) AS `id`)) IN UNNEST(@keys)",
     );
     expect(keyJson(["a", "b"], { a: 1, b: "x" })).toBe('{"a":"1","b":"x"}');
+  });
+
+  it("builds set-based insert and merge SQL from JSON rows", () => {
+    const typed = fieldsForTable(stream(), "typed");
+    const insert = insertJsonSql(config, "src_orders", typed);
+    expect(insert).toContain("INSERT INTO `demo-project`.`analytics`.`src_orders`");
+    expect(insert).toContain("FROM UNNEST(@rows) AS row");
+    expect(insert).toContain("SAFE_CAST(JSON_VALUE(row, '$.id') AS INT64)");
+    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$.payload'))");
+    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$._meta'))");
+    expect(insert).toContain("SAFE_CAST(JSON_VALUE(row, '$._extracted_at') AS TIMESTAMP)");
+
+    const raw = insertJsonSql(config, "_raw_orders", fieldsForTable(stream(), "raw"));
+    expect(raw).toContain("PARSE_JSON(JSON_VALUE(row, '$._data'))");
+
+    const source = jsonRowSourceSql(typed);
+    expect(source).toContain("SELECT");
+    expect(source).not.toContain("WHERE");
+
+    const merge = mergeJsonSql(config, stream(), "src_orders", ["id"]);
+    expect(merge).toContain("MERGE `demo-project`.`analytics`.`src_orders` T");
+    expect(merge).toContain("USING (");
+    expect(merge).toContain("FROM UNNEST(@rows) AS row");
+    expect(merge).toContain("ON T.`id` = S.`id`");
+    expect(merge).toContain("WHEN MATCHED THEN UPDATE SET");
+  });
+
+  it("splits JSON row batches by payload size", () => {
+    const rows = Array.from({ length: 5 }, (_, id) => ({ id, payload: "x".repeat(100) }));
+    const batches = jsonRowBatches(rows, 250);
+    expect(batches.flat()).toHaveLength(5);
+    expect(batches.map((batch) => batch.length)).toEqual([2, 2, 1]);
   });
 
   it("splits streaming inserts so every request stays under the payload limit", () => {

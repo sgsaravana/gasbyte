@@ -236,6 +236,7 @@ async function* read(
   ctx: ConnectorContext,
 ): AsyncIterable<ReadBatch> {
   const parsed = parseConfig(config);
+  const batchSize = ctx.batchSize ?? 100;
   for (const stream of streams) {
     if (ctx.signal.aborted) throw new CancelledError();
     const stored = states.get(streamKey(stream.namespace, stream.name));
@@ -254,7 +255,7 @@ async function* read(
             data: pickFields(toJsonObject(message.record), stream.selectedFields),
             emittedAt: new Date(Number((message as { emitted_at?: number }).emitted_at ?? Date.now())).toISOString(),
           });
-          if (pending.length >= ctx.batchSize) {
+          if (pending.length >= batchSize) {
             yield { records: pending, state: null };
             pending = [];
           }

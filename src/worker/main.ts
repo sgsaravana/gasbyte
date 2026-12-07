@@ -4,7 +4,17 @@ import { blobStoreFromEnv } from "../runtime/blob-store.ts";
 
 const runtime = await bootstrap();
 const pollMs = Number(process.env.GASBYTE_WORKER_POLL_MS ?? 1000);
-const batchSize = Number(process.env.GASBYTE_BATCH_SIZE ?? 1000);
+
+function optionalBatchSize(): number | undefined {
+  const raw = process.env.GASBYTE_BATCH_SIZE;
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error("GASBYTE_BATCH_SIZE must be a positive integer");
+  }
+  return value;
+}
+const batchSize = optionalBatchSize();
 
 let stopping = false;
 const stop = (signal: string): void => {

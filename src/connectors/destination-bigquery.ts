@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BigQuery, type Dataset, type Table, type TableField } from "@google-cloud/bigquery";
+import { z } from "zod";
 import type {
   CheckResult,
   ConfiguredStream,
@@ -14,18 +15,30 @@ import type {
 import { ConnectorError, publicError } from "../core/errors.ts";
 import {
   bigQueryClientOptions,
+  bigQueryConfigSchema,
   bigQueryTableId,
   deleteKeysSql,
   destinationTableName,
   fieldsForTable,
+  insertJsonSql,
   insertRowBatches,
+  jsonRowBatches,
   keyJson,
+  mergeJsonSql,
   mergeSqlBatches,
-  parseBigQueryConfig,
   qualifiedBigQueryTable,
   type BigQueryConfig,
   type BigQueryField,
 } from "./bigquery/common.ts";
+
+const destinationConfigSchema = bigQueryConfigSchema.and(
+  z.object({
+    write_raw: z.boolean().default(true),
+    set_based_writes: z.boolean().default(true),
+  }),
+);
+
+type DestinationConfig = z.infer<typeof destinationConfigSchema>;
 
 const spec: ConnectorSpec = {
   name: "destination-bigquery",
@@ -46,6 +59,18 @@ const spec: ConnectorSpec = {
       key_file: { type: "string", title: "Service account key file", description: "Path to a service account key file" },
       prefix: { type: "string", title: "Table prefix", default: "" },
       batch_size: { type: "integer", title: "Batch size", default: 1000 },
+      write_raw: {
+        type: "boolean",
+        title: "Write raw rows",
+        default: true,
+        description: "Insert each source record into the _raw table; disable to skip an extra insert per row",
+      },
+      set_based_writes: {
+        type: "boolean",
+        title: "Set-based writes",
+        default: true,
+        description: "Use JSON UNNEST statements instead of streaming row inserts",
+      },
     },
     required: ["project_id", "dataset"],
   },
@@ -55,8 +80,8 @@ const spec: ConnectorSpec = {
   },
 };
 
-function parseConfig(config: JsonObject): BigQueryConfig {
-  return parseBigQueryConfig(config);
+function parseConfig(config: JsonObject): DestinationConfig {
+  return destinationConfigSchema.parse(config);
 }
 
 const clientCache = new WeakMap<ConnectorContext, BigQuery>();
@@ -290,17 +315,19 @@ async function beginStream(config: JsonObject, stream: ConfiguredStream, ctx: Co
   await ensureDataset(client, parsed);
   const tableId = bigQueryTableId(parsed, stream.name);
   await ensureTable(client, parsed, tableId, fieldsForTable(stream, "typed"));
-  await ensureTable(client, parsed, `_raw_${tableId}`, fieldsForTable(stream, "raw"));
+  if (parsed.write_raw) {
+    await ensureTable(client, parsed, `_raw_${tableId}`, fieldsForTable(stream, "raw"));
+  }
   await ensureTable(client, parsed, `${tableId}__history`, fieldsForTable(stream, "history"));
 
   if (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") {
     await truncate(client, parsed, tableId);
-    await truncate(client, parsed, `_raw_${tableId}`);
+    if (parsed.write_raw) await truncate(client, parsed, `_raw_${tableId}`);
     await truncate(client, parsed, `${tableId}__history`);
   }
 }
 
-async function writeBatch(
+async function writeBatchLegacy(
   config: JsonObject,
   stream: ConfiguredStream,
   records: RecordMessage[],
@@ -310,13 +337,15 @@ async function writeBatch(
   const parsed = parseConfig(config);
   const client = clientFor(parsed, ctx);
   const tableId = bigQueryTableId(parsed, stream.name);
-  const batchSize = Math.min(ctx.batchSize || parsed.batch_size, 1000);
+  const batchSize = ctx.batchSize ?? parsed.batch_size;
   const dedupe = stream.syncMode.write === "append_deduped" || stream.syncMode.write === "overwrite_deduped";
   const deleteMode = stream.deleteMode ?? "soft";
   const primaryKey = stream.primaryKey[0] ?? [];
 
   for (const batch of chunk(records, batchSize)) {
-    await insertRows(tableFor(client, parsed, `_raw_${tableId}`), batch.map(rawRow));
+    if (parsed.write_raw) {
+      await insertRows(tableFor(client, parsed, `_raw_${tableId}`), batch.map(rawRow));
+    }
 
     const normal = batch.filter((record) => record.meta?.deleted !== true);
     const deleted = batch.filter((record) => record.meta?.deleted === true);
@@ -348,6 +377,124 @@ async function writeBatch(
   }
 }
 
+async function insertJsonRows(
+  client: BigQuery,
+  config: DestinationConfig,
+  tableId: string,
+  fields: BigQueryField[],
+  rows: Array<Record<string, JsonValue>>,
+): Promise<void> {
+  for (const batch of jsonRowBatches(rows)) {
+    try {
+      await client.query({
+        query: insertJsonSql(config, tableId, fields),
+        params: { rows: batch },
+        location: config.location,
+      });
+    } catch (error) {
+      throw new ConnectorError("destination", `BigQuery set-based insert failed: ${publicError(error)}`, { cause: error });
+    }
+  }
+}
+
+async function mergeJsonRows(
+  client: BigQuery,
+  config: DestinationConfig,
+  stream: ConfiguredStream,
+  tableId: string,
+  rows: Array<Record<string, JsonValue>>,
+): Promise<void> {
+  const primaryKey = stream.primaryKey[0] ?? [];
+  if (primaryKey.length === 0) {
+    throw new ConnectorError("config", `stream ${stream.name}: deduplicated writes require a primary key`);
+  }
+  for (const batch of jsonRowBatches(rows)) {
+    try {
+      await client.query({
+        query: mergeJsonSql(config, stream, tableId, primaryKey),
+        params: { rows: batch },
+        location: config.location,
+      });
+    } catch (error) {
+      throw new ConnectorError("destination", `BigQuery set-based merge failed: ${publicError(error)}`, { cause: error });
+    }
+  }
+}
+
+async function writeBatchSetBased(
+  config: DestinationConfig,
+  stream: ConfiguredStream,
+  records: RecordMessage[],
+  ctx: ConnectorContext,
+): Promise<void> {
+  const client = clientFor(config, ctx);
+  const tableId = bigQueryTableId(config, stream.name);
+  const batchSize = Math.min(ctx.batchSize ?? config.batch_size, 10_000);
+  const dedupe = stream.syncMode.write === "append_deduped" || stream.syncMode.write === "overwrite_deduped";
+  const deleteMode = stream.deleteMode ?? "soft";
+  const primaryKey = stream.primaryKey[0] ?? [];
+  const typedFields = fieldsForTable(stream, "typed");
+  const historyFields = fieldsForTable(stream, "history");
+  const rawFields = fieldsForTable(stream, "raw");
+
+  for (const batch of chunk(records, batchSize)) {
+    if (config.write_raw) {
+      await insertJsonRows(client, config, `_raw_${tableId}`, rawFields, batch.map(rawRow));
+    }
+
+    const normal = batch.filter((record) => record.meta?.deleted !== true);
+    const deleted = batch.filter((record) => record.meta?.deleted === true);
+    const typed = normal.map((record) => typedRow(stream, record).row);
+
+    if (dedupe) {
+      await mergeJsonRows(client, config, stream, tableId, typed);
+      await insertJsonRows(
+        client,
+        config,
+        `${tableId}__history`,
+        historyFields,
+        normal.map((record) => historyRow(stream, record)),
+      );
+    } else {
+      await insertJsonRows(client, config, tableId, typedFields, typed);
+    }
+
+    if (deleted.length > 0 && primaryKey.length > 0 && deleteMode !== "ignore") {
+      if (deleteMode === "hard") {
+        await deleteKeys(
+          client,
+          config,
+          stream,
+          tableId,
+          deleted.map((record) => typedRow(stream, record).row),
+        );
+      } else {
+        const tombstones = deleted.map((record) => tombstoneRow(stream, record));
+        if (dedupe) {
+          await mergeJsonRows(client, config, stream, tableId, tombstones);
+        } else {
+          await insertJsonRows(client, config, tableId, typedFields, tombstones);
+        }
+      }
+    }
+  }
+}
+
+async function writeBatch(
+  config: JsonObject,
+  stream: ConfiguredStream,
+  records: RecordMessage[],
+  ctx: ConnectorContext,
+): Promise<void> {
+  if (records.length === 0) return;
+  const parsed = parseConfig(config);
+  if (parsed.set_based_writes) {
+    await writeBatchSetBased(parsed, stream, records, ctx);
+    return;
+  }
+  await writeBatchLegacy(config, stream, records, ctx);
+}
+
 async function finishStream(_config: JsonObject, _stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> {
   clientCache.delete(ctx);
 }
@@ -358,7 +505,7 @@ async function clearStream(config: JsonObject, stream: ConfiguredStream, ctx: Co
   const tableId = bigQueryTableId(parsed, stream.name);
   try {
     await truncate(client, parsed, tableId);
-    await truncate(client, parsed, `_raw_${tableId}`);
+    if (parsed.write_raw) await truncate(client, parsed, `_raw_${tableId}`);
     await truncate(client, parsed, `${tableId}__history`);
   } finally {
     clientCache.delete(ctx);

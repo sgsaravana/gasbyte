@@ -174,6 +174,72 @@
     @apply inline-flex items-center gap-2 transition-transform duration-150 ease-out;
   }
 
+  .nav-icon {
+    @apply transition-colors duration-150;
+  }
+
+  nav button[aria-current="page"] .nav-label {
+    color: var(--nav-color);
+  }
+
+  .nav-tone-connections {
+    --nav-color: #38bdf8;
+  }
+
+  .nav-tone-sources {
+    --nav-color: #4ade80;
+  }
+
+  .nav-tone-destinations {
+    --nav-color: #fbbf24;
+  }
+
+  .nav-tone-connectors {
+    --nav-color: #a78bfa;
+  }
+
+  .nav-tone-secrets {
+    --nav-color: #f87171;
+  }
+
+  .nav-tone-jobs {
+    --nav-color: #22d3ee;
+  }
+
+  .nav-tone-audit {
+    --nav-color: #c084fc;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .nav-tone-connections {
+      --nav-color: #0369a1;
+    }
+
+    .nav-tone-sources {
+      --nav-color: #15803d;
+    }
+
+    .nav-tone-destinations {
+      --nav-color: #b45309;
+    }
+
+    .nav-tone-connectors {
+      --nav-color: #6d28d9;
+    }
+
+    .nav-tone-secrets {
+      --nav-color: #b91c1c;
+    }
+
+    .nav-tone-jobs {
+      --nav-color: #0e7490;
+    }
+
+    .nav-tone-audit {
+      --nav-color: #7e22ce;
+    }
+  }
+
   nav button:hover .nav-label,
   nav button[aria-current="page"] .nav-label {
     transform: translateX(3px);

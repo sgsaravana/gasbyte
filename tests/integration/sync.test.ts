@@ -19,12 +19,13 @@ async function connection(
   name: string,
   read: "full_refresh" | "incremental",
   write: "append" | "overwrite" | "append_deduped" | "overwrite_deduped",
+  destinationConfig: Record<string, unknown> = {},
 ): Promise<Target> {
   const schema = `dest_${name.replaceAll("-", "_")}`;
   const destination = await createDestination(env.db, env.workspace.id, {
     connector: "destination-postgres",
     name: `dw-${name}`,
-    config: { url: env.url, schema },
+    config: { url: env.url, schema, ...destinationConfig },
   });
   const bundle = await createConnectionFromSelection({ db: env.db, secretBox: env.secretBox }, env.workspace.id, {
     name,
@@ -126,6 +127,36 @@ describe("sync engine against real Postgres", () => {
     const second = await sync(target);
     expect(second.status).toBe("succeeded");
     expect(await destCount(env, "items", target.schema)).toBe(250);
+  }, 120_000);
+
+  it("uses the connector batch_size when no global override is supplied", async () => {
+    const target = await connection("connector-batch", "full_refresh", "overwrite");
+    const sizes: number[] = [];
+    const result = await runSync(
+      {
+        db: env.db,
+        secretBox: env.secretBox,
+        hooks: {
+          afterBatch: async (info) => {
+            if (info.records > 0) sizes.push(info.records);
+          },
+        },
+      },
+      fakeJob(target.bundle.connection.id, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(250);
+    expect(sizes).toEqual([100, 100, 50]);
+  }, 120_000);
+
+  it("skips the raw table when write_raw is disabled", async () => {
+    const target = await connection("no-raw", "full_refresh", "overwrite", { write_raw: false });
+    const result = await sync(target);
+    expect(result.status).toBe("succeeded");
+    expect(await destCount(env, "items", target.schema)).toBe(250);
+    expect(await destCount(env, "items__history", target.schema)).toBe(0);
+    expect(await tableExists(env, target.schema, "_raw_items")).toBe(false);
   }, 120_000);
 
   it("crash during overwrite full refresh restarts without holes", async () => {

@@ -12,8 +12,10 @@ import {
   destinationMysql,
   destinationTableName,
   mysqlDateTimeString,
+  mysqlJsonTableSource,
   mysqlSqlType,
   mysqlUpsertClause,
+  supportsJsonTable,
 } from "../../src/connectors/destination-mysql.ts";
 import { getDestinationConnector, getSourceConnector } from "../../src/connectors/registry.ts";
 import { ConnectorError } from "../../src/core/errors.ts";
@@ -130,6 +132,27 @@ describe("MySQL destination connector", () => {
     expect(mysqlDateTimeString("2026-01-02T03:04:05+02:00")).toBe("2026-01-02 01:04:05.000");
   });
 
+  it("detects JSON_TABLE support by server version", () => {
+    expect(supportsJsonTable("8.0.4")).toBe(true);
+    expect(supportsJsonTable("8.4.0")).toBe(true);
+    expect(supportsJsonTable("9.0.0")).toBe(true);
+    expect(supportsJsonTable("8.0.3")).toBe(false);
+    expect(supportsJsonTable("5.7.44")).toBe(false);
+    expect(supportsJsonTable("10.11.0-MariaDB")).toBe(false);
+  });
+
+  it("builds a JSON_TABLE source for typed records", () => {
+    const source = mysqlJsonTableSource([
+      { name: "id", type: "bigint" },
+      { name: "payload", type: "json" },
+      { name: "_meta", type: "json" },
+    ]);
+    expect(source).toContain("json_table(?, '$[*]' columns");
+    expect(source).toContain("`id` bigint path '$.id'");
+    expect(source).toContain("`payload` json path '$.payload'");
+    expect(source).toContain("`_meta` json path '$._meta'");
+  });
+
   it("builds a guarded upsert that leaves the primary key alone", () => {
     const clause = mysqlUpsertClause(["id", "name"], ["id"], false);
     expect(clause).toContain("`name` = if(values(`_extracted_at`) >= `_extracted_at`");
@@ -137,6 +160,10 @@ describe("MySQL destination connector", () => {
     expect(clause).toContain("`_deleted` = if(");
     expect(clause).toContain("`_extracted_at` = greatest(");
     expect(mysqlUpsertClause(["id", "name"], ["id"], true)).toContain("true");
+
+    const aliased = mysqlUpsertClause(["id", "name"], ["id"], false, (column) => quoteIdent(`incoming_${column}`));
+    expect(aliased).toContain("`name` = if(`incoming__extracted_at` >= `_extracted_at`, `incoming_name`, `name`)");
+    expect(aliased).not.toContain("values(");
   });
 
   it("rejects an empty config before connecting", async () => {

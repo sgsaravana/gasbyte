@@ -24,6 +24,7 @@ import { FileBlobStore } from "../src/runtime/blob-store.ts";
 
 const rows = Number(process.env.BENCH_ROWS ?? 100_000);
 const batchSize = Number(process.env.BENCH_BATCH ?? 5_000);
+const setBased = process.env.BENCH_SET_BASED !== "false";
 const dir = mkdtempSync(join(tmpdir(), "gasbyte-bench-"));
 const server = new EmbeddedPostgres({
   databaseDir: join(dir, "pg"),
@@ -69,7 +70,7 @@ try {
   const destination = await createDestination(db, workspace.id, {
     connector: "destination-postgres",
     name: "bench-dw",
-    config: { url, schema: "bench_dest" },
+    config: { url, schema: "bench_dest", set_based_writes: setBased },
   });
   const bundle = await createConnectionFromSelection({ db, secretBox }, workspace.id, {
     name: "bench",
@@ -121,6 +122,7 @@ try {
         synced: Number(count.rows[0]?.n ?? 0),
         status: result.status,
         batch_size: batchSize,
+        set_based_writes: setBased,
         seed_seconds: Number(seedSeconds.toFixed(2)),
         sync_seconds: Number(seconds.toFixed(2)),
         rows_per_second: Math.round(rows / seconds),

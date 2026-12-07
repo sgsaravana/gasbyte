@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AuditPage,
   AuditRow,
@@ -381,12 +381,12 @@ export function App() {
             <Button
               key={name}
               variant={tab === name ? "default" : "ghost"}
-              className="justify-start"
+              className={`justify-start nav-tone-${name}`}
               aria-current={tab === name ? "page" : undefined}
               onClick={() => setTab(name)}
             >
               <span className="nav-label">
-                <Icon className="h-4 w-4" />
+                <Icon className="nav-icon h-4 w-4" />
                 {label}
               </span>
             </Button>
@@ -964,7 +964,7 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
         </div>
       </form>
 
-      <Table>
+      <Table wrapperClassName="mt-6">
         <TableHeader>
           <TableRow>
             <TableHead>Time</TableHead>
@@ -1342,10 +1342,13 @@ function SecretSelect(props: {
   const options = props.secrets.map((secret) => ({
     value: `${SECRET_PREFIX}${secret.name}`,
     label: `${secret.name} (${secret.kind})`,
+    description: secret.description,
   }));
-  if (current && !known.has(current)) options.unshift({ value: current, label: current });
+  if (current && !known.has(current)) options.unshift({ value: current, label: current, description: "" });
   const inlineValue = "__inline__";
   const secretName = current.startsWith(SECRET_PREFIX) ? current.slice(SECRET_PREFIX.length) : "";
+  const selectedSecret = props.secrets.find((secret) => `${SECRET_PREFIX}${secret.name}` === current);
+  const selectedDescription = selectedSecret?.description ? ` — ${selectedSecret.description}` : "";
   return (
     <Select
       value={current || inlineValue}
@@ -1354,18 +1357,29 @@ function SecretSelect(props: {
       <SelectTrigger
         hideIndicator
         aria-label={secretName ? `Using secret ${secretName}` : "Use a saved secret"}
-        title={secretName ? `Using secret: ${secretName}` : "Use a saved secret or inline value"}
+        title={
+          secretName
+            ? `Using secret: ${secretName}${selectedDescription}`
+            : "Use a saved secret or inline value"
+        }
         className={`h-9 w-9 shrink-0 justify-center p-0 ${
           current ? "border-primary/40 bg-primary/10 text-primary" : "text-muted-foreground"
         }`}
       >
         <KeyRound className="h-4 w-4" />
       </SelectTrigger>
-      <SelectContent align="end" className="min-w-[220px]">
+      <SelectContent align="end" className="min-w-[320px] max-w-[420px]">
         <SelectItem value={inlineValue}>Use inline value</SelectItem>
         {options.map((option) => (
-          <SelectItem key={option.value} value={option.value}>
-            {option.label}
+          <SelectItem key={option.value} value={option.value} className="items-start py-2">
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate">{option.label}</span>
+              {option.description ? (
+                <span className="line-clamp-2 whitespace-normal break-words text-xs font-normal text-muted-foreground">
+                  {option.description}
+                </span>
+              ) : null}
+            </span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -1552,6 +1566,7 @@ function Secrets(props: {
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [kind, setKind] = useState<SecretKind>("string");
+  const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<SecretInfo | null>(null);
   const [formRequested, setFormRequested] = useState(false);
@@ -1568,30 +1583,36 @@ function Secrets(props: {
       if (!editing && !/^[A-Za-z0-9_.-]+$/.test(name)) {
         throw new Error("secret names may contain letters, numbers, dot, dash and underscore");
       }
-      if (!value) throw new Error("secret value is empty");
-      const kindToCheck = editing?.kind ?? kind;
-      if (kindToCheck === "number" && !Number.isFinite(Number(value))) {
-        throw new Error("number secrets require a numeric value");
+      if (!editing && !value) throw new Error("secret value is empty");
+      if (editing && !value && description === editing.description) {
+        throw new Error("enter a new value or change the description");
       }
-      if (kindToCheck === "json") {
-        try {
-          JSON.parse(value);
-        } catch {
-          throw new Error("json secrets require valid JSON");
+      if (value) {
+        const kindToCheck = editing?.kind ?? kind;
+        if (kindToCheck === "number" && !Number.isFinite(Number(value))) {
+          throw new Error("number secrets require a numeric value");
+        }
+        if (kindToCheck === "json") {
+          try {
+            JSON.parse(value);
+          } catch {
+            throw new Error("json secrets require valid JSON");
+          }
         }
       }
       if (editing) {
         await api(`/secrets/${encodeURIComponent(editing.name)}`, {
           method: "PATCH",
-          body: JSON.stringify({ value }),
+          body: JSON.stringify({ ...(value ? { value } : {}), description }),
         });
       } else {
-        await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind }) });
+        await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind, description }) });
       }
       setEditing(null);
       setName("");
       setValue("");
       setKind("string");
+      setDescription("");
       setFormRequested(false);
       await props.onChanged();
     } catch (caught) {
@@ -1616,6 +1637,7 @@ function Secrets(props: {
     setName("");
     setValue("");
     setKind("string");
+    setDescription("");
     setFormRequested(true);
     setEmptyDismissed(false);
   };
@@ -1625,6 +1647,7 @@ function Secrets(props: {
     setName(secret.name);
     setKind(secret.kind);
     setValue("");
+    setDescription(secret.description);
     setFormRequested(true);
     setEmptyDismissed(false);
   };
@@ -1634,6 +1657,7 @@ function Secrets(props: {
     setName("");
     setValue("");
     setKind("string");
+    setDescription("");
     setFormRequested(false);
     setEmptyDismissed(true);
   };
@@ -1659,8 +1683,9 @@ function Secrets(props: {
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead>Type</TableHead>
+                <TableHead>Description</TableHead>
                 <TableHead>Reference</TableHead>
-                <TableHead>Last updated</TableHead>
+                <TableHead>Value updated</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
@@ -1670,6 +1695,9 @@ function Secrets(props: {
                   <TableCell className="font-medium">{secret.name}</TableCell>
                   <TableCell>
                     <UiBadge variant="secondary">{secret.kind}</UiBadge>
+                  </TableCell>
+                  <TableCell className="max-w-[320px] truncate text-muted-foreground" title={secret.description || undefined}>
+                    {secret.description || "—"}
                   </TableCell>
                   <TableCell className="font-mono text-xs">{`secret://${secret.name}`}</TableCell>
                   <TableCell className="text-muted-foreground">
@@ -1701,7 +1729,7 @@ function Secrets(props: {
               ))}
               {props.secrets.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={5} className="py-10 text-center text-muted-foreground">
+                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
                     No secrets yet.
                   </TableCell>
                 </TableRow>
@@ -1718,7 +1746,7 @@ function Secrets(props: {
               <h2>{editing ? "Edit secret" : "Add secret"}</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 {editing
-                  ? "Overwrite the encrypted value. The name and type cannot be changed."
+                  ? "Update the value or description. The name and type cannot be changed."
                   : "Store a reusable encrypted value for connector configuration."}
               </p>
             </div>
@@ -1753,7 +1781,17 @@ function Secrets(props: {
               </label>
             </div>
             <label>
-              {editing ? "New value" : "Value"}
+              Description (optional)
+              <Textarea
+                rows={2}
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="What this secret is for or about"
+                maxLength={2000}
+              />
+            </label>
+            <label>
+              {editing ? "New value (optional)" : "Value"}
               <Textarea
                 rows={5}
                 value={value}
@@ -1774,7 +1812,8 @@ function Secrets(props: {
             <p className="text-sm text-muted-foreground">
               {editing ? (
                 <>
-                  Only the value changes. Existing <code>secret://name</code> references keep working.
+                  Value and description updates keep existing <code>secret://name</code> references
+                  working.
                 </>
               ) : (
                 <>
@@ -1784,7 +1823,13 @@ function Secrets(props: {
               )}
             </p>
             <div className="row">
-              <Button disabled={busy || !value || (!editing && !name)} onClick={() => void save()}>
+              <Button
+                disabled={
+                  busy ||
+                  (editing ? !value && description === editing.description : !value || !name)
+                }
+                onClick={() => void save()}
+              >
                 {busy ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : editing ? (
@@ -1792,7 +1837,7 @@ function Secrets(props: {
                 ) : (
                   <KeyRound className="h-4 w-4" />
                 )}
-                {editing ? "Overwrite value" : "Save secret"}
+                {editing ? "Save changes" : "Save secret"}
               </Button>
             </div>
           </div>
@@ -2394,6 +2439,16 @@ function AddStreamsPanel(props: {
   );
 }
 
+interface StreamDraft {
+  namespace: string;
+  stream: string;
+  body: Record<string, unknown>;
+}
+
+function streamDraftKey(namespace: string, stream: string): string {
+  return `${namespace}\u0000${stream}`;
+}
+
 function ConnectionDetail(props: {
   id: string;
   onClose: () => void;
@@ -2410,6 +2465,8 @@ function ConnectionDetail(props: {
   const [autoBackfill, setAutoBackfill] = useState(false);
   const [adding, setAdding] = useState(false);
   const [addCatalog, setAddCatalog] = useState<Catalog | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, StreamDraft>>({});
+  const [savingAll, setSavingAll] = useState(false);
 
   const load = useCallback(async () => {
     const next = await api<ConnectionBundle>(`/connections/${id}`);
@@ -2418,6 +2475,11 @@ function ConnectionDetail(props: {
     setPolicy(next.connection.schema_policy);
     setSchedule(next.connection.schedule);
     setAutoBackfill(next.connection.auto_backfill);
+    const keys = new Set(next.streams.map((stream) => streamDraftKey(stream.namespace, stream.stream)));
+    setDrafts((previous) => {
+      const remaining = Object.entries(previous).filter(([key]) => keys.has(key));
+      return remaining.length === Object.keys(previous).length ? previous : Object.fromEntries(remaining);
+    });
   }, [id]);
 
   useEffect(() => {
@@ -2425,7 +2487,52 @@ function ConnectionDetail(props: {
     void load().catch((caught) => onError(caught instanceof Error ? caught.message : String(caught)));
   }, [load, onError]);
 
+  useEffect(() => {
+    setDrafts({});
+    setSavingAll(false);
+  }, [id]);
+
   const fail = (caught: unknown) => onError(caught instanceof Error ? caught.message : String(caught));
+
+  const reportDraft = useCallback((key: string, draft: StreamDraft | null) => {
+    setDrafts((previous) => {
+      if (!draft) {
+        if (!(key in previous)) return previous;
+        const next = { ...previous };
+        delete next[key];
+        return next;
+      }
+      const existing = previous[key];
+      if (existing && JSON.stringify(existing.body) === JSON.stringify(draft.body)) return previous;
+      return { ...previous, [key]: draft };
+    });
+  }, []);
+
+  const saveAllStreams = async () => {
+    const pending = Object.values(drafts);
+    if (pending.length === 0) return;
+    setSavingAll(true);
+    try {
+      for (const draft of pending) {
+        await api(
+          `/connections/${id}/streams/${encodeURIComponent(draft.namespace)}/${encodeURIComponent(draft.stream)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(draft.body),
+          },
+        );
+      }
+      setDrafts({});
+      await load();
+      await onChanged();
+    } catch (caught) {
+      fail(caught);
+    } finally {
+      setSavingAll(false);
+    }
+  };
+
+  const dirtyCount = Object.keys(drafts).length;
 
   const saveSettings = async () => {
     setBusy(true);
@@ -2645,10 +2752,19 @@ function ConnectionDetail(props: {
         </div>
       ) : null}
 
-      <p className="muted small">
-        Turning a stream off skips it but keeps its settings. Use the remove button to delete the
-        stream configuration and checkpoint.
-      </p>
+      <div className="row flex-wrap items-center justify-between gap-3">
+        <p className="muted small">
+          Turning a stream off skips it but keeps its settings. Use the remove button to delete the
+          stream configuration and checkpoint.
+        </p>
+        <Button
+          size="sm"
+          disabled={savingAll || dirtyCount === 0}
+          onClick={() => void saveAllStreams()}
+        >
+          {savingAll ? "Saving…" : dirtyCount > 0 ? `Save all (${dirtyCount})` : "Save all"}
+        </Button>
+      </div>
 
       <Table>
         <TableHeader>
@@ -2672,6 +2788,8 @@ function ConnectionDetail(props: {
               connectionId={id}
               row={row}
               canRemove={bundle.streams.length > 1}
+              savingAll={savingAll}
+              onDraftChange={reportDraft}
               onSaved={async () => {
                 await load();
                 await onChanged();
@@ -2690,6 +2808,8 @@ function StreamEditorRow(props: {
   connectionId: string;
   row: StreamConfigRow;
   canRemove: boolean;
+  savingAll: boolean;
+  onDraftChange: (key: string, draft: StreamDraft | null) => void;
   onSaved: () => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -2706,27 +2826,53 @@ function StreamEditorRow(props: {
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
+  const draftKey = streamDraftKey(row.namespace, row.stream);
+  const body = useMemo(
+    () => ({
+      selected,
+      read,
+      write,
+      cursor: cursor || null,
+      primaryKeys: pk.split(",").map((field) => field.trim()).filter(Boolean),
+      selectedFields: fieldsSelected.trim()
+        ? fieldsSelected.split(",").map((field) => field.trim()).filter(Boolean)
+        : null,
+      hashedFields: hashedFields
+        .split(",")
+        .map((field) => field.trim())
+        .filter(Boolean),
+      deleteMode,
+    }),
+    [selected, read, write, cursor, pk, fieldsSelected, hashedFields, deleteMode],
+  );
+  const dirty =
+    JSON.stringify(body) !==
+    JSON.stringify({
+      selected: row.selected,
+      read: row.read_mode,
+      write: row.write_mode,
+      cursor: row.cursor_field ?? null,
+      primaryKeys: row.primary_keys,
+      selectedFields: row.selected_fields ?? null,
+      hashedFields: row.hashed_fields,
+      deleteMode: row.delete_mode,
+    });
+
+  useEffect(() => {
+    props.onDraftChange(draftKey, dirty ? { namespace: row.namespace, stream: row.stream, body } : null);
+  }, [draftKey, dirty, body, row.namespace, row.stream, props.onDraftChange]);
+
   const save = async () => {
     setBusy(true);
     try {
-      await api(`/connections/${props.connectionId}/streams/${row.namespace}/${row.stream}`, {
-        method: "PATCH",
-        body: JSON.stringify({
-          selected,
-          read,
-          write,
-          cursor: cursor || null,
-          primaryKeys: pk.split(",").map((field) => field.trim()).filter(Boolean),
-          selectedFields: fieldsSelected.trim()
-            ? fieldsSelected.split(",").map((field) => field.trim()).filter(Boolean)
-            : null,
-          hashedFields: hashedFields
-            .split(",")
-            .map((field) => field.trim())
-            .filter(Boolean),
-          deleteMode,
-        }),
-      });
+      await api(
+        `/connections/${props.connectionId}/streams/${encodeURIComponent(row.namespace)}/${encodeURIComponent(row.stream)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(body),
+        },
+      );
+      props.onDraftChange(draftKey, null);
       await props.onSaved();
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
@@ -2816,7 +2962,7 @@ function StreamEditorRow(props: {
       </TableCell>
       <TableCell className="whitespace-nowrap">
         <div className="flex flex-nowrap items-center gap-1">
-          <Button size="sm" disabled={busy} onClick={() => void save()}>
+          <Button size="sm" disabled={busy || props.savingAll || !dirty} onClick={() => void save()}>
             Save
           </Button>
           <Button
@@ -2824,7 +2970,7 @@ function StreamEditorRow(props: {
             size="icon"
             aria-label={`Remove ${row.namespace}.${row.stream}`}
             title={props.canRemove ? "Remove stream" : "A connection needs at least one stream"}
-            disabled={busy || !props.canRemove}
+            disabled={busy || props.savingAll || !props.canRemove}
             onClick={() => setConfirmRemove(true)}
           >
             <Trash2 className="h-4 w-4" />
