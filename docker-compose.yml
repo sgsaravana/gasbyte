@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
 
   api:
-    image: ghcr.io/sgsaravana/gasbyte:1.0.0-beta.28
+    image: ghcr.io/sgsaravana/gasbyte:1.0.0-beta.29
     command: ["bun", "run", "src/api/main.ts"]
     environment:
       DATABASE_URL: postgres://gasbyte:gasbyte@db:5432/gasbyte
@@ -48,7 +48,7 @@ services:
     restart: unless-stopped
 
   worker:
-    image: ghcr.io/sgsaravana/gasbyte:1.0.0-beta.28
+    image: ghcr.io/sgsaravana/gasbyte:1.0.0-beta.29
     command: ["bun", "run", "src/worker/main.ts"]
     environment:
       DATABASE_URL: postgres://gasbyte:gasbyte@db:5432/gasbyte
@@ -71,7 +71,7 @@ services:
     restart: unless-stopped
 
   scheduler:
-    image: ghcr.io/sgsaravana/gasbyte:1.0.0-beta.28
+    image: ghcr.io/sgsaravana/gasbyte:1.0.0-beta.29
     command: ["bun", "run", "src/scheduler/main.ts"]
     environment:
       DATABASE_URL: postgres://gasbyte:gasbyte@db:5432/gasbyte
