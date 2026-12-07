@@ -1718,7 +1718,7 @@ function Secrets(props: {
                 <TableHead>Type</TableHead>
                 <TableHead>Description</TableHead>
                 <TableHead>Reference</TableHead>
-                <TableHead>Value updated</TableHead>
+                <TableHead>Last updated</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
@@ -1733,8 +1733,11 @@ function Secrets(props: {
                     {secret.description || "—"}
                   </TableCell>
                   <TableCell className="font-mono text-xs">{`secret://${secret.name}`}</TableCell>
-                  <TableCell className="text-muted-foreground">
-                    {new Date(secret.updated_at).toLocaleString()}
+                  <TableCell>
+                    <div>{secret.updated_by || "—"}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {new Date(secret.updated_at).toLocaleString()}
+                    </div>
                   </TableCell>
                   <TableCell>
                     <div className="row-actions">
