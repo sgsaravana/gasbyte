@@ -126,8 +126,12 @@ describe("BigQuery destination helpers", () => {
     expect(insert).toContain("INSERT INTO `demo-project`.`analytics`.`src_orders`");
     expect(insert).toContain("FROM UNNEST(@rows) AS row");
     expect(insert).toContain("SAFE_CAST(JSON_VALUE(row, '$.id') AS INT64)");
-    expect(insert).toContain("JSON_VALUE(row, '$.payload')");
+    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$.payload'))");
+    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$._meta'))");
     expect(insert).toContain("SAFE_CAST(JSON_VALUE(row, '$._extracted_at') AS TIMESTAMP)");
+
+    const raw = insertJsonSql(config, "_raw_orders", fieldsForTable(stream(), "raw"));
+    expect(raw).toContain("PARSE_JSON(JSON_VALUE(row, '$._data'))");
 
     const source = jsonRowSourceSql(typed);
     expect(source).toContain("SELECT");
