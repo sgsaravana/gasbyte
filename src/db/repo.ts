@@ -530,6 +530,7 @@ export type SecretKind = "string" | "number" | "json";
 export interface SecretRow {
   name: string;
   kind: SecretKind;
+  description: string;
   updated_at: Date;
 }
 
@@ -539,11 +540,13 @@ export async function putSecret(
   name: string,
   encrypted: EncryptedValue,
   kind: SecretKind = "string",
+  description = "",
 ): Promise<void> {
   await db.query(
-    `insert into secrets (workspace_id, name, encrypted, kind) values ($1, $2, $3, $4)
-     on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, kind = excluded.kind, updated_at = now()`,
-    [workspaceId, name, encrypted, kind],
+    `insert into secrets (workspace_id, name, encrypted, kind, description) values ($1, $2, $3, $4, $5)
+     on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, kind = excluded.kind,
+       description = excluded.description, updated_at = now()`,
+    [workspaceId, name, encrypted, kind, description],
   );
 }
 
@@ -557,34 +560,42 @@ export async function loadSecrets(db: Db, workspaceId: string): Promise<Map<stri
 
 export async function listSecrets(db: Db, workspaceId: string): Promise<SecretRow[]> {
   const rows = await db.query<SecretRow>(
-    "select name, kind, updated_at from secrets where workspace_id = $1 order by name",
+    "select name, kind, description, updated_at from secrets where workspace_id = $1 order by name",
     [workspaceId],
   );
   return rows.rows;
 }
 
-export async function getSecretKind(
-  db: Db,
-  workspaceId: string,
-  name: string,
-): Promise<SecretKind | null> {
-  const rows = await db.query<{ kind: SecretKind }>(
-    "select kind from secrets where workspace_id = $1 and name = $2",
+export async function getSecret(db: Db, workspaceId: string, name: string): Promise<SecretRow | null> {
+  const rows = await db.query<SecretRow>(
+    "select name, kind, description, updated_at from secrets where workspace_id = $1 and name = $2",
     [workspaceId, name],
   );
-  return rows.rows[0]?.kind ?? null;
+  return rows.rows[0] ?? null;
 }
 
-/** Overwrite only the encrypted value; the name and kind are fixed by the caller. */
-export async function updateSecretValue(
+/** The name and kind are fixed; update the encrypted value and/or description. */
+export async function updateSecret(
   db: Db,
   workspaceId: string,
   name: string,
-  encrypted: EncryptedValue,
+  changes: { encrypted?: EncryptedValue; description?: string },
 ): Promise<boolean> {
+  const assignments: string[] = [];
+  const values: unknown[] = [workspaceId, name];
+  if (changes.encrypted !== undefined) {
+    values.push(changes.encrypted);
+    assignments.push(`encrypted = $${values.length}`);
+  }
+  if (changes.description !== undefined) {
+    values.push(changes.description);
+    assignments.push(`description = $${values.length}`);
+  }
+  if (assignments.length === 0) return false;
+  if (changes.encrypted !== undefined) assignments.push("updated_at = now()");
   const result = await db.query(
-    "update secrets set encrypted = $3, updated_at = now() where workspace_id = $1 and name = $2",
-    [workspaceId, name, encrypted],
+    `update secrets set ${assignments.join(", ")} where workspace_id = $1 and name = $2`,
+    values,
   );
   return (result.rowCount ?? 0) > 0;
 }

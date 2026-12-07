@@ -209,12 +209,24 @@ describe("audit logging", () => {
       headers: auth,
       payload: { name: "audit-secret", value: "body-secret-value", kind: "string" },
     });
+    const rotated = await app.inject({
+      method: "PATCH",
+      url: "/api/secrets/audit-secret",
+      headers: auth,
+      payload: { value: "rotated-secret-value" },
+    });
+    expect(rotated.statusCode).toBe(200);
 
     const rows = await auditRows();
+    const secretUpdate = rows.find(
+      (row) => row.action === "secret.update" && row.object_id === "audit-secret",
+    );
+    expect(secretUpdate?.detail).toEqual({ fields: ["value"] });
     const read = rows.find((row) => row.path === "/api/connections")!;
     expect(JSON.stringify(read.detail)).toContain("[redacted]");
     expect(JSON.stringify(read.detail)).not.toContain("query-secret");
     expect(JSON.stringify(rows)).not.toContain("body-secret-value");
+    expect(JSON.stringify(rows)).not.toContain("rotated-secret-value");
   });
 
   it("supports filtered and paginated audit queries", async () => {
