@@ -29,6 +29,8 @@ const destinationConfigSchema = mysqlConnectionSchema.and(
     schema: z.string().min(1).optional(),
     prefix: z.string().default(""),
     batch_size: z.number().int().min(1).max(10000).default(1000),
+    write_raw: z.boolean().default(true),
+    set_based_writes: z.boolean().default(true),
   }),
 );
 
@@ -56,6 +58,18 @@ const spec: ConnectorSpec = {
       schema: { type: "string", description: "Destination database; defaults to the connection database" },
       prefix: { type: "string", default: "" },
       batch_size: { type: "integer", default: 1000 },
+      write_raw: {
+        type: "boolean",
+        title: "Write raw rows",
+        default: true,
+        description: "Insert each source record into the _raw table; disable to skip an extra write per row",
+      },
+      set_based_writes: {
+        type: "boolean",
+        title: "Set-based writes",
+        default: true,
+        description: "Use JSON_TABLE record sets instead of parameterized multi-row inserts",
+      },
     },
     required: [],
   },
@@ -206,13 +220,15 @@ async function ensureTables(client: Connection, config: DestinationConfig, strea
   );
   await addMissingColumns(client, names.schema, names.table, [...definitions, ...metadataDefinitions]);
 
-  await client.query(
-    `create table if not exists ${qualified(names.schema, names.raw)} (
-       ${quoteIdent("_raw_id")} char(36) not null primary key,
-       ${quoteIdent("_extracted_at")} datetime(6) not null,
-       ${quoteIdent("_data")} json not null
-     ) engine=InnoDB default charset=utf8mb4`,
-  );
+  if (config.write_raw) {
+    await client.query(
+      `create table if not exists ${qualified(names.schema, names.raw)} (
+         ${quoteIdent("_raw_id")} char(36) not null primary key,
+         ${quoteIdent("_extracted_at")} datetime(6) not null,
+         ${quoteIdent("_data")} json not null
+       ) engine=InnoDB default charset=utf8mb4`,
+    );
+  }
 
   await client.query(
     `create table if not exists ${qualified(names.schema, names.history)} (
@@ -302,7 +318,7 @@ function chunk<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
-async function writeBatch(
+async function writeBatchLegacy(
   client: Connection,
   config: DestinationConfig,
   stream: ConfiguredStream,
@@ -325,18 +341,20 @@ async function writeBatch(
   await client.beginTransaction();
   try {
     for (const batch of batches) {
-      const rawParams: unknown[] = [];
-      const rawTuples: string[] = [];
-      for (const record of batch) {
-        rawTuples.push("(?, ?, ?)");
-        rawParams.push(randomUUID(), mysqlDateTimeString(record.emittedAt), JSON.stringify(record.data));
+      if (config.write_raw) {
+        const rawParams: unknown[] = [];
+        const rawTuples: string[] = [];
+        for (const record of batch) {
+          rawTuples.push("(?, ?, ?)");
+          rawParams.push(randomUUID(), mysqlDateTimeString(record.emittedAt), JSON.stringify(record.data));
+        }
+        await client.query(
+          `insert into ${qualified(names.schema, names.raw)}
+             (${quoteIdent("_raw_id")}, ${quoteIdent("_extracted_at")}, ${quoteIdent("_data")})
+           values ${rawTuples.join(", ")}`,
+          rawParams,
+        );
       }
-      await client.query(
-        `insert into ${qualified(names.schema, names.raw)}
-           (${quoteIdent("_raw_id")}, ${quoteIdent("_extracted_at")}, ${quoteIdent("_data")})
-         values ${rawTuples.join(", ")}`,
-        rawParams,
-      );
 
       const normal = batch.filter((record) => record.meta?.deleted !== true);
       const deleted = batch.filter((record) => record.meta?.deleted === true);
@@ -411,6 +429,202 @@ async function writeBatch(
   }
 }
 
+const SET_BASED_MAX_ROWS = 10_000;
+const jsonTableSupport = new WeakMap<ConnectorContext, boolean>();
+
+function supportsJsonTable(version: string): boolean {
+  if (/mariadb/i.test(version)) return false;
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!match) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  return major > 8 || (major === 8 && (minor > 0 || patch >= 4));
+}
+
+function jsonPath(name: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `$.${name}`;
+  return `$."${name.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+function jsonTableSource(columns: Array<{ name: string; type: string }>): string {
+  const definitions = columns
+    .map((column) => `${quoteIdent(column.name)} ${column.type} path '${jsonPath(column.name)}'`)
+    .join(", ");
+  return `json_table(?, '$[*]' columns (${definitions})) as jt`;
+}
+
+function jsonColumnValue(type: string, value: unknown): unknown {
+  if (type === "json" && typeof value === "string") {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
+  return value;
+}
+
+async function writeBatchSetBased(
+  client: Connection,
+  config: DestinationConfig,
+  stream: ConfiguredStream,
+  records: RecordMessage[],
+  ctx: ConnectorContext,
+): Promise<void> {
+  const names = tableNames(config, stream);
+  const allColumns = Object.keys(stream.jsonSchema.properties ?? {});
+  const columns = stream.selectedFields
+    ? allColumns.filter((column) => stream.selectedFields!.includes(column))
+    : allColumns;
+  const types = columns.map((column) => mysqlSqlType(stream.jsonSchema.properties?.[column] ?? {}));
+  const primaryKey = stream.primaryKey[0] ?? [];
+  const dedupe = stream.syncMode.write === "append_deduped" || stream.syncMode.write === "overwrite_deduped";
+  const writeHistory = dedupe;
+  const batchSize = Math.min(ctx.batchSize ?? config.batch_size, SET_BASED_MAX_ROWS);
+  const chunks = chunk(records, batchSize);
+
+  const typedColumns = `${columns.map(quoteIdent).join(", ")}, ${quoteIdent("_extracted_at")}, ${quoteIdent("_meta")}`;
+  const typedDefinitions = [
+    ...columns.map((column, index) => ({ name: column, type: types[index]! })),
+    { name: "_extracted_at", type: "datetime(6)" },
+    { name: "_meta", type: "json" },
+  ];
+  const typedSelects = columns.map((column) => `jt.${quoteIdent(column)}`).join(", ");
+  const typedSource = jsonTableSource(typedDefinitions);
+  const conflict = dedupe && primaryKey.length > 0 ? mysqlUpsertClause(columns, primaryKey, false) : "";
+
+  await client.beginTransaction();
+  try {
+    for (const batch of chunks) {
+      const normal = batch.filter((record) => record.meta?.deleted !== true);
+      const deleted = batch.filter((record) => record.meta?.deleted === true);
+
+      if (config.write_raw) {
+        const rawRows = batch.map((record) => ({
+          _raw_id: randomUUID(),
+          _extracted_at: mysqlDateTimeString(record.emittedAt),
+          _data: record.data,
+        }));
+        const rawDefinitions = [
+          { name: "_raw_id", type: "char(36)" },
+          { name: "_extracted_at", type: "datetime(6)" },
+          { name: "_data", type: "json" },
+        ];
+        await client.query(
+          `insert into ${qualified(names.schema, names.raw)}
+             (${quoteIdent("_raw_id")}, ${quoteIdent("_extracted_at")}, ${quoteIdent("_data")})
+           select jt.${quoteIdent("_raw_id")}, jt.${quoteIdent("_extracted_at")}, jt.${quoteIdent("_data")}
+           from ${jsonTableSource(rawDefinitions)}`,
+          [JSON.stringify(rawRows)],
+        );
+      }
+
+      if (normal.length > 0) {
+        const typedRows = normal.map((record) => {
+          const data = stream.selectedFields ? pickFields(record.data, stream.selectedFields) : record.data;
+          const errors: Array<{ field: string; message: string }> = [];
+          const row: Record<string, unknown> = {};
+          for (let index = 0; index < columns.length; index++) {
+            const column = columns[index]!;
+            const coerced = coerceValue(stream.jsonSchema.properties?.[column] ?? {}, data[column]);
+            if (coerced.error) errors.push({ field: column, message: coerced.error });
+            row[column] = jsonColumnValue(types[index]!, coerced.value);
+          }
+          row._extracted_at = mysqlDateTimeString(record.emittedAt);
+          row._meta = errors.length > 0 ? { errors } : {};
+          return row;
+        });
+        const typedJson = JSON.stringify(typedRows);
+
+        await client.query(
+          `insert into ${qualified(names.schema, names.table)} (${typedColumns})
+           select ${typedSelects}, jt.${quoteIdent("_extracted_at")}, jt.${quoteIdent("_meta")}
+           from ${typedSource} ${conflict}`,
+          [typedJson],
+        );
+
+        if (writeHistory) {
+          await client.query(
+            `insert into ${qualified(names.schema, names.history)}
+               (${columns.map(quoteIdent).join(", ")}, ${quoteIdent("_extracted_at")})
+             select ${typedSelects}, jt.${quoteIdent("_extracted_at")}
+             from ${typedSource}`,
+            [typedJson],
+          );
+        }
+      }
+
+      if (deleted.length > 0 && primaryKey.length > 0 && (stream.deleteMode ?? "soft") !== "ignore") {
+        if ((stream.deleteMode ?? "soft") === "hard") {
+          const pkRows = deleted.map((record) => {
+            const row: Record<string, unknown> = {};
+            for (const column of primaryKey) {
+              row[column] = jsonColumnValue(mysqlSqlType(stream.jsonSchema.properties?.[column] ?? {}), record.data[column] ?? null);
+            }
+            return row;
+          });
+          const pkDefinitions = primaryKey.map((column) => ({
+            name: column,
+            type: mysqlSqlType(stream.jsonSchema.properties?.[column] ?? {}),
+          }));
+          const pkSelects = primaryKey.map((column) => `jt.${quoteIdent(column)}`).join(", ");
+          await client.query(
+            `delete from ${qualified(names.schema, names.table)}
+             where (${primaryKey.map(quoteIdent).join(", ")}) in (
+               select ${pkSelects} from ${jsonTableSource(pkDefinitions)}
+             )`,
+            [JSON.stringify(pkRows)],
+          );
+        } else {
+          const tombstones = deleted.map((record) => {
+            const row: Record<string, unknown> = {};
+            for (let index = 0; index < columns.length; index++) {
+              const column = columns[index]!;
+              row[column] = primaryKey.includes(column)
+                ? jsonColumnValue(types[index]!, record.data[column] ?? null)
+                : null;
+            }
+            row._extracted_at = mysqlDateTimeString(record.emittedAt);
+            row._meta = { deleted: true };
+            return row;
+          });
+          await client.query(
+            `insert into ${qualified(names.schema, names.table)}
+               (${typedColumns}, ${quoteIdent("_deleted")}, ${quoteIdent("_deleted_at")})
+             select ${typedSelects}, jt.${quoteIdent("_extracted_at")}, jt.${quoteIdent("_meta")}, true, now(6)
+             from ${typedSource}
+             on duplicate key update
+               ${quoteIdent("_deleted")} = true,
+               ${quoteIdent("_deleted_at")} = now(6),
+               ${quoteIdent("_extracted_at")} = greatest(${quoteIdent("_extracted_at")}, values(${quoteIdent("_extracted_at")}))`,
+            [JSON.stringify(tombstones)],
+          );
+        }
+      }
+    }
+    await client.commit();
+  } catch (error) {
+    await client.rollback().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function writeBatch(
+  client: Connection,
+  config: DestinationConfig,
+  stream: ConfiguredStream,
+  records: RecordMessage[],
+  ctx: ConnectorContext,
+): Promise<void> {
+  if (records.length === 0) return;
+  if (config.set_based_writes && jsonTableSupport.get(ctx) === true) {
+    await writeBatchSetBased(client, config, stream, records, ctx);
+    return;
+  }
+  await writeBatchLegacy(client, config, stream, records, ctx);
+}
+
 async function check(config: JsonObject): Promise<CheckResult> {
   const parsed = parseMysqlDestinationConfig(config);
   const client = await connectMysql(parsed as MysqlConnectionConfig);
@@ -435,16 +649,31 @@ async function withDdlLock<T>(client: Connection, config: DestinationConfig, wor
   }
 }
 
-async function beginStream(config: JsonObject, stream: ConfiguredStream): Promise<void> {
+async function beginStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> {
   const parsed = parseMysqlDestinationConfig(config);
   const client = await connectMysql(parsed as MysqlConnectionConfig);
   try {
+    const [versionRows] = await client.query<RowDataPacket[]>("select version() as version");
+    let jsonTable = supportsJsonTable(String(versionRows[0]?.version ?? ""));
+    if (jsonTable) {
+      try {
+        await client.query(
+          `select * from json_table('[{"a":1,"j":{"x":1}}]', '$[*]' columns (
+             a int path '$.a',
+             j json path '$.j'
+           )) as jt limit 1`,
+        );
+      } catch {
+        jsonTable = false;
+      }
+    }
+    jsonTableSupport.set(ctx, jsonTable);
     await withDdlLock(client, parsed, async () => {
       await ensureTables(client, parsed, stream);
       if (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") {
         const names = tableNames(parsed, stream);
         await client.query(`truncate table ${qualified(names.schema, names.table)}`);
-        await client.query(`truncate table ${qualified(names.schema, names.raw)}`);
+        if (parsed.write_raw) await client.query(`truncate table ${qualified(names.schema, names.raw)}`);
         await client.query(`truncate table ${qualified(names.schema, names.history)}`);
       }
     });
@@ -498,13 +727,15 @@ const clearStream = async (config: JsonObject, stream: ConfiguredStream): Promis
       await ensureTables(client, parsed, stream);
       const names = tableNames(parsed, stream);
       await client.query(`truncate table ${qualified(names.schema, names.table)}`);
-      await client.query(`truncate table ${qualified(names.schema, names.raw)}`);
+      if (parsed.write_raw) await client.query(`truncate table ${qualified(names.schema, names.raw)}`);
       await client.query(`truncate table ${qualified(names.schema, names.history)}`);
     });
   } finally {
     await client.end();
   }
 };
+
+export { jsonTableSource as mysqlJsonTableSource, supportsJsonTable };
 
 export const destinationMysql: DestinationConnector = {
   spec,

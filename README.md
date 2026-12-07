@@ -207,7 +207,8 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_BATCH_SIZE` | connector `batch_size` (1000; Singer 100) | Global override for source pages and destination writes; unset uses each connector's `batch_size` where supported (connector config max 10000) |
 | `GASBYTE_WORKER_POLL_MS` | `1000` | Worker idle poll |
 | `GASBYTE_WORKER_CONCURRENCY` | `1` | Concurrent jobs per worker process |
-| `GASBYTE_STREAM_CONCURRENCY` | `1` | Streams per job, capped |
+| `GASBYTE_STREAM_CONCURRENCY` | `4` | Streams per job, capped at 32; each adds a source/destination connection and batch memory |
+| `GASBYTE_PREFETCH_BATCHES` | `1` | Source batches read ahead while the current batch writes; `0` disables, capped at 8 |
 | `GASBYTE_BLOB_DIR` | `data/blobs` | Large-state blob root |
 | `GASBYTE_STATE_BLOB_THRESHOLD` | `65536` | State size before offload |
 | `GASBYTE_PII_SALT` | workspace id | HMAC key for configured hashed fields |
@@ -309,18 +310,28 @@ full-refresh connection:
 
 | Batch size | Sync time | Throughput | Peak RSS |
 |---|---|---|---|
-| 1,000 | 6.44 s | 15,517 rows/s | 121 MB |
-| 5,000 | 3.92 s | 25,532 rows/s | 136 MB |
-| 10,000 | 3.66 s | 27,327 rows/s | 159 MB |
+| 1,000 | 3.85 s | 26,005 rows/s | 112 MB |
+| 5,000 | 2.06 s | 48,577 rows/s | 135 MB |
+| 10,000 | 2.05 s | 48,812 rows/s | 150 MB |
 
 - The re-baselined v1 commitment is roughly 26k rows/s for this workload. These are
   single-connection reference numbers, not a cluster benchmark.
-- Raising the batch size from 1,000 to 10,000 roughly halves sync time. Going from 5,000 to 10,000
-  adds about 7% throughput for roughly 17% more peak memory in this run.
-- The bottleneck is per-batch row insertion. Destination statements are also capped by a
-  60,000-parameter guard, so wide tables automatically use smaller chunks. Memory tracks batch
-  size times concurrent streams, not total rows; 5,000 is the safer default for wide rows or high
-  stream concurrency, and 10,000 suits narrow-row throughput.
+- Set-based Postgres writes measured 2.06 s at batch 5,000 versus 3.26 s with the legacy
+  parameterized inserts.
+- Raising the batch size from 1,000 to 10,000 cuts sync time by roughly half. Going from 5,000 to
+  10,000 is nearly flat for more peak memory, so 5,000 is the balanced choice.
+- The prefetch pipeline overlaps the next source page with the destination write. With set-based
+  writes at batch 5,000, the default prefetch depth of 1 measured about 2.1 s versus 2.85 s with
+  prefetch disabled.
+- Memory tracks batch size times concurrent streams plus prefetch depth, not total rows. The
+  remaining bottleneck is JSON row construction and destination insertion.
+- `GASBYTE_PREFETCH_BATCHES` reads source pages ahead of the destination write. The default `1`
+  overlaps one page; `0` disables it. Each prefetched page adds one batch of memory.
+- Postgres, MySQL, and BigQuery destinations expose `write_raw`. It defaults to `true`; disable it
+  to skip the extra `_raw` insert when raw JSON replay is not needed.
+- The same destinations expose `set_based_writes` (default `true`). Postgres uses
+  `jsonb_to_recordset`, MySQL uses `JSON_TABLE` on 8.0.4+, and BigQuery uses JSON `UNNEST`
+  statements; disable it to fall back to parameterized or streaming inserts.
 - Scale aggregate throughput with stream concurrency or more worker replicas. Each concurrent
   stream holds its own batch in memory. There is no columnar or binary transport yet, so wide rows
   move more bytes per row and reduce rows/s.

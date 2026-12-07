@@ -58,6 +58,7 @@ services:
       GASBYTE_WEB_ROOT: /app/web/dist
       GASBYTE_WORKER_POLL_MS: "1000"
       GASBYTE_WORKER_CONCURRENCY: "2"
+      GASBYTE_STREAM_CONCURRENCY: "4"
       GASBYTE_LOG_RETENTION_DAYS: "14"
     volumes:
       - gasbyte-data:/app/data

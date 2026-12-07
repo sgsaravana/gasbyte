@@ -18,11 +18,11 @@ credentials) plus a three-process end-to-end smoke pass.**
 | Domain | Catalogs, stream configuration, mode validation, primary keys, cursors | `src/core/` |
 | Schedules | Manual, interval, and calendar schedules; timezones; missed-run policy | `src/core/schedule.ts` |
 | Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms | `src/db/migrations/` |
-| Sync engine | Batch commit, checkpointing, overwrite restart, parallel streams, fail-fast abort, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
+| Sync engine | Batch commit, prefetch pipeline, checkpointing, overwrite restart, parallel streams, fail-fast abort, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
 | Queue | Leased jobs, retries, cancellation, priority ordering, depth limit, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
 | Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
 | Schema policy | Pre-sync discovery, manual approval, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
-| Relational connectors | Postgres, MySQL, and BigQuery sources with discovery, paged full refresh, and keyset incremental reads; Postgres and MySQL typed/raw/history destinations with additive DDL and row error capture; BigQuery destination with additive schema updates and key-based upserts | `src/connectors/` |
+| Relational connectors | Postgres, MySQL, and BigQuery sources with discovery, paged full refresh, and keyset incremental reads; Postgres/MySQL JSON recordset and BigQuery JSON UNNEST set-based writes, with legacy parameterized/streaming fallbacks; typed/raw/history destinations with additive DDL and row error capture; BigQuery key-based upserts | `src/connectors/` |
 | Change data capture | Native logical replication, consistent snapshot handoff, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
 | PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
 | Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |
@@ -40,9 +40,9 @@ credentials) plus a three-process end-to-end smoke pass.**
 
 ### Semantics
 
-- **Parallel streams.** Stream concurrency is bounded by configuration. A stream failure records the
-  first error, aborts the shared signal, and stops other streams; the job then fails with that error.
-  Per-stream state keys keep checkpoints independent.
+- **Parallel streams.** Stream concurrency defaults to 4 and is bounded by configuration. A stream
+  failure records the first error, aborts the shared signal, and stops other streams; the job then
+  fails with that error. Per-stream state keys keep checkpoints independent.
 - **Resumable full refresh.** Declarative page/offset/cursor/link streams persist their position after
   each batch. Append runs resume; overwrite runs restart because the destination truncates first.
 - **Large state.** State above the configured threshold is written to file-backed storage and
@@ -123,14 +123,14 @@ Benchmark results on a 4 vCPU / 3.8 GiB host with an embedded Postgres:
 
 | Rows | Batch | Sync time | Throughput | Peak memory |
 |---|---|---|---|---|
-| 100,000 | 1,000 | 6.44 s | 15,517 rows/s | 121 MB |
-| 100,000 | 5,000 | 3.92 s | 25,532 rows/s | 136 MB |
-| 100,000 | 10,000 | 3.66 s | 27,327 rows/s | 159 MB |
+| 100,000 | 1,000 | 3.85 s | 26,005 rows/s | 112 MB |
+| 100,000 | 5,000 | 2.06 s | 48,577 rows/s | 135 MB |
+| 100,000 | 10,000 | 2.05 s | 48,812 rows/s | 150 MB |
 
-The v1 throughput commitment was re-baselined to roughly 26k rows/s for this workload; batch 10,000
-measures about 27k. The bottleneck is per-batch row insertion, not memory. Destination statements
-are parameter-capped, and batched or binary transport is the next optimization path. Capacity
-guidance is published in [`README.md`](README.md).
+The v1 throughput commitment was re-baselined to roughly 26k rows/s for this workload; set-based
+writes and prefetch lift batch 5,000–10,000 to about 49k. The remaining bottleneck is JSON row
+construction and destination insertion, not memory. Binary/columnar transport is the next
+optimization path. Capacity guidance is published in [`README.md`](README.md).
 
 Not executed here: browser interaction, container orchestration, cluster rendering, and identity
 provider integration.
@@ -158,7 +158,7 @@ provider integration.
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
 | Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
 | High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover shipped in beta.13, covered by integration tests and the process-level kill harness; cluster Service routing, rolling restart, and pod-termination verification remain |
-| Throughput commitment | Re-baselined to ~26k rows/s for 100k rows; measured 15k–27k across batch 1k–10k | Measured honestly; set-based or binary transport is the optimization path |
+| Throughput commitment | Re-baselined to ~26k rows/s for 100k rows; measured 26k–49k across batch 1k–10k with set-based writes and prefetch | Measured honestly; binary/columnar transport is the remaining optimization path |
 | Container-isolated connectors | Deferred | No sandbox runtime in this environment |
 
 ---

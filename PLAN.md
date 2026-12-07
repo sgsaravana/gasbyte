@@ -91,7 +91,7 @@ or integration tests where possible; they are not claimed as visually or operati
 | Multi-workspace isolation | High | Workspace-scoped API and quotas | Cross-workspace access fails closed |
 | Billing-grade metering | Low | Usage reconciliation | Meter reconciles with destination counts |
 | High-availability drain/failover | Medium | Multi-replica test environment | Kill any control-plane replica mid-run; one completion |
-| Throughput target | Medium | Batch/COPY optimization | Re-baselined to ~26k rows/s for 100k rows; measured 15k–27k across batch 1k–10k with published capacity guidance |
+| Throughput target | Medium | Batch/COPY optimization | Re-baselined to ~26k rows/s for 100k rows; measured 26k–49k across batch 1k–10k with set-based writes and prefetch, with published capacity guidance |
 | Container-isolated connectors | Medium | Sandbox runtime | Rootless isolation and egress policy verified |
 
 ### 4.3 Add-on modules

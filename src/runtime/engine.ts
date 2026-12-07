@@ -29,7 +29,7 @@ import {
 import type { SecretBox } from "../core/crypto.ts";
 import { getDestinationConnector, resolveSourceConnector } from "../connectors/registry.ts";
 import { maybeCheckSchema } from "./schema.ts";
-import { mapLimit } from "./concurrency.ts";
+import { mapLimit, prefetch } from "./concurrency.ts";
 import type { BlobStore } from "./blob-store.ts";
 import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
 import { runTransforms, type TransformRunSummary } from "./transforms.ts";
@@ -40,6 +40,7 @@ export interface EngineDeps {
   logger?: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string) => void;
   batchSize?: number;
   streamConcurrency?: number;
+  prefetchBatches?: number;
   blobs?: BlobStore;
   stateBlobThreshold?: number;
   piiSalt?: string;
@@ -150,8 +151,12 @@ export async function runSync(
 
     const streamConcurrency = Math.max(
       1,
-      Math.min(deps.streamConcurrency ?? Number(process.env.GASBYTE_STREAM_CONCURRENCY ?? 1), 32),
+      Math.min(deps.streamConcurrency ?? Number(process.env.GASBYTE_STREAM_CONCURRENCY ?? 4), 32),
     );
+    const requestedPrefetch = deps.prefetchBatches ?? Number(process.env.GASBYTE_PREFETCH_BATCHES ?? 1);
+    const prefetchBatches = Number.isFinite(requestedPrefetch)
+      ? Math.max(0, Math.min(Math.floor(requestedPrefetch), 8))
+      : 1;
     const streamAbort = new AbortController();
     const streamSignal = AbortSignal.any([signal, streamAbort.signal]);
     let failedError: unknown;
@@ -246,12 +251,13 @@ export async function runSync(
           throw new ConnectorError("platform", "source returned a batch without a stream for a multi-stream read");
         };
 
-        for await (const batch of source.read(
+        const sourceBatches = source.read(
           resolved.sourceConfig,
           targets.map((target) => target.stream),
           streamStates,
           ctx,
-        )) {
+        );
+        for await (const batch of prefetch(sourceBatches, prefetchBatches)) {
           if (streamSignal.aborted) throw new CancelledError();
           const target = resolveTarget(batch);
           const { stream, label, hashedFields } = target;
