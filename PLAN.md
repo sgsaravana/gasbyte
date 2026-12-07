@@ -91,7 +91,7 @@ or integration tests where possible; they are not claimed as visually or operati
 | Multi-workspace isolation | High | Workspace-scoped API and quotas | Cross-workspace access fails closed |
 | Billing-grade metering | Low | Usage reconciliation | Meter reconciles with destination counts |
 | High-availability drain/failover | Medium | Multi-replica test environment | Kill any control-plane replica mid-run; one completion |
-| Throughput target | Medium | Batch/COPY optimization | Re-baselined to ~26k rows/s for 100k rows; measured 27k–29k with published capacity guidance |
+| Throughput target | Medium | Batch/COPY optimization | Re-baselined to ~26k rows/s for 100k rows; measured 15k–27k across batch 1k–10k with published capacity guidance |
 | Container-isolated connectors | Medium | Sandbox runtime | Rootless isolation and egress policy verified |
 
 ### 4.3 Add-on modules
@@ -115,7 +115,7 @@ or integration tests where possible; they are not claimed as visually or operati
 
 1. **Close correctness gaps first:** log-retention preflight, type-mapping matrix, and CDC breadth.
 2. **Remove operational limits:** multi-workspace isolation, HA failover, and cluster runner.
-3. **Improve throughput:** binary transport and batched destination writes against a controlled
+3. **Improve throughput:** binary transport and set-based destination writes against a controlled
    benchmark.
 4. **Ship add-ons by user pull:** transform runtime, contracts, agent integration, reverse load,
    streaming destinations, declarative reconciliation, identity federation, edge packaging,

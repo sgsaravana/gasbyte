@@ -123,12 +123,14 @@ Benchmark results on a 4 vCPU / 3.8 GiB host with an embedded Postgres:
 
 | Rows | Batch | Sync time | Throughput | Peak memory |
 |---|---|---|---|---|
-| 100,000 | 5,000 | 3.71 s | 26,975 rows/s | 135 MB |
-| 100,000 | 10,000 | 3.41 s | 29,343 rows/s | 136 MB |
+| 100,000 | 1,000 | 6.44 s | 15,517 rows/s | 121 MB |
+| 100,000 | 5,000 | 3.92 s | 25,532 rows/s | 136 MB |
+| 100,000 | 10,000 | 3.66 s | 27,327 rows/s | 159 MB |
 
 The v1 throughput commitment was re-baselined to roughly 26k rows/s for this workload; batch 10,000
-measures about 29k. The bottleneck is per-batch row insertion, not memory. Batched or binary
-transport is the next optimization path. Capacity guidance is published in [`README.md`](README.md).
+measures about 27k. The bottleneck is per-batch row insertion, not memory. Destination statements
+are parameter-capped, and batched or binary transport is the next optimization path. Capacity
+guidance is published in [`README.md`](README.md).
 
 Not executed here: browser interaction, container orchestration, cluster rendering, and identity
 provider integration.
@@ -156,7 +158,7 @@ provider integration.
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
 | Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
 | High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover shipped in beta.13, covered by integration tests and the process-level kill harness; cluster Service routing, rolling restart, and pod-termination verification remain |
-| Throughput commitment | Re-baselined to ~26k rows/s for 100k rows; measured 27k–29k | Measured honestly; batched or binary transport is the optimization path |
+| Throughput commitment | Re-baselined to ~26k rows/s for 100k rows; measured 15k–27k across batch 1k–10k | Measured honestly; set-based or binary transport is the optimization path |
 | Container-isolated connectors | Deferred | No sandbox runtime in this environment |
 
 ---
@@ -164,7 +166,7 @@ provider integration.
 ## 4. Next
 
 1. Add process/container connector transport with bounded binary transport.
-2. Batch destination writes to close the throughput gap.
+2. Add set-based or binary destination writes to close the throughput gap.
 3. Add multi-workspace scoping and billing-grade usage reconciliation.
 4. Complete cluster rolling restart, Service routing, and pod-termination verification for HA
    drain/failover; add distributed tracing alongside metrics.

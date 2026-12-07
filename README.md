@@ -204,7 +204,7 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_PORT` / `GASBYTE_HOST` | `3000` / `0.0.0.0` | API listen address |
 | `GASBYTE_DRAIN_MS` | `10000` | Readiness drain window before the API closes its listener on SIGTERM |
 | `GASBYTE_WEB_ROOT` | `web/dist` | Static web UI root |
-| `GASBYTE_BATCH_SIZE` | `1000` | Records per commit |
+| `GASBYTE_BATCH_SIZE` | connector `batch_size` (1000; Singer 100) | Global override for source pages and destination writes; unset uses each connector's `batch_size` where supported (connector config max 10000) |
 | `GASBYTE_WORKER_POLL_MS` | `1000` | Worker idle poll |
 | `GASBYTE_WORKER_CONCURRENCY` | `1` | Concurrent jobs per worker process |
 | `GASBYTE_STREAM_CONCURRENCY` | `1` | Streams per job, capped |
@@ -309,14 +309,18 @@ full-refresh connection:
 
 | Batch size | Sync time | Throughput | Peak RSS |
 |---|---|---|---|
-| 5,000 | 3.71 s | 26,975 rows/s | 135 MB |
-| 10,000 | 3.41 s | 29,343 rows/s | 136 MB |
+| 1,000 | 6.44 s | 15,517 rows/s | 121 MB |
+| 5,000 | 3.92 s | 25,532 rows/s | 136 MB |
+| 10,000 | 3.66 s | 27,327 rows/s | 159 MB |
 
-- The re-baselined v1 commitment is roughly 26k rows/s for this workload; batch 10,000 measured
-  about 29k. These are single-connection reference numbers, not a cluster benchmark.
-- The bottleneck is per-batch row insertion. Memory tracks batch size and the number of concurrent
-  streams, not total rows, so 10,000 is the recommended default; 5,000 trades about 9% throughput
-  for smaller transactions.
+- The re-baselined v1 commitment is roughly 26k rows/s for this workload. These are
+  single-connection reference numbers, not a cluster benchmark.
+- Raising the batch size from 1,000 to 10,000 roughly halves sync time. Going from 5,000 to 10,000
+  adds about 7% throughput for roughly 17% more peak memory in this run.
+- The bottleneck is per-batch row insertion. Destination statements are also capped by a
+  60,000-parameter guard, so wide tables automatically use smaller chunks. Memory tracks batch
+  size times concurrent streams, not total rows; 5,000 is the safer default for wide rows or high
+  stream concurrency, and 10,000 suits narrow-row throughput.
 - Scale aggregate throughput with stream concurrency or more worker replicas. Each concurrent
   stream holds its own batch in memory. There is no columnar or binary transport yet, so wide rows
   move more bytes per row and reduce rows/s.

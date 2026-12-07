@@ -320,7 +320,7 @@ async function writeBatch(
   const writeHistory = dedupe;
 
   const rowsPerStatement = Math.max(1, Math.floor(MAX_PARAMS / (columns.length + 3)));
-  const batches = chunk(records, Math.min(rowsPerStatement, ctx.batchSize || config.batch_size, 1000));
+  const batches = chunk(records, Math.min(rowsPerStatement, ctx.batchSize ?? config.batch_size));
 
   await client.beginTransaction();
   try {

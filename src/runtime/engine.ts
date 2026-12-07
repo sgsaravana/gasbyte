@@ -163,7 +163,7 @@ export async function runSync(
         signal: streamSignal,
         logger: (level, message, extra) =>
           send(level, extra ? `${message} ${JSON.stringify(extra)}` : message),
-        batchSize: deps.batchSize ?? 1000,
+        batchSize: deps.batchSize,
       };
       try {
         if (streamSignal.aborted) throw new CancelledError();
