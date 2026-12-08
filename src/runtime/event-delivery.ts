@@ -1,12 +1,16 @@
 import { createHmac } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { gzipSync } from "node:zlib";
 import type { Db } from "../db/client.ts";
 import type { DeliveryContext } from "../db/event-repo.ts";
 import { buildCloudEvent, legacyEventName, type PendingEvent } from "../core/events.ts";
 import type { JsonObject, JsonValue } from "../core/types.ts";
 import type { EncryptedValue, SecretBox } from "../core/crypto.ts";
 import { VERSION } from "../core/version.ts";
+import { normalizePrefix, type ObjectStore } from "../connectors/object-storage.ts";
+import { createS3Store, parseS3Config } from "../connectors/destination-s3.ts";
+import { createGcsStore, parseGcsConfig } from "../connectors/destination-gcs.ts";
 
 export interface DeliveryDeps {
   db: Db;
@@ -70,6 +74,25 @@ async function resolveSecretString(
 ): Promise<string> {
   if (!value.startsWith("secret://")) return value;
   return resolveSecret(deps, workspaceId, value.slice("secret://".length));
+}
+
+async function resolveConfigTree(
+  deps: DeliveryDeps,
+  workspaceId: string,
+  value: JsonValue,
+): Promise<JsonValue> {
+  if (typeof value === "string") return resolveSecretString(deps, workspaceId, value);
+  if (Array.isArray(value)) {
+    return Promise.all(value.map((item) => resolveConfigTree(deps, workspaceId, item)));
+  }
+  if (value !== null && typeof value === "object") {
+    const resolved: JsonObject = {};
+    for (const [key, item] of Object.entries(value)) {
+      resolved[key] = await resolveConfigTree(deps, workspaceId, item);
+    }
+    return resolved;
+  }
+  return value;
 }
 
 function objectValue(value: JsonValue | undefined): JsonObject {
@@ -154,6 +177,42 @@ export function buildDeliveryBody(ctx: DeliveryContext): string {
     const template = payload.template ?? {};
     return JSON.stringify(renderTemplate(template, templateContext(ctx)));
   }
+
+  const connection = objectValue((ctx.event_data ?? {}).connection);
+  const error = objectValue((ctx.event_data ?? {}).error);
+  const connectionName = stringValue(connection.name) || stringValue(connection.id) || "connection";
+  const errorText = stringValue(error.message);
+
+  if (ctx.trigger_kind === "chat") {
+    return JSON.stringify({
+      text: `${connectionName} ${ctx.event_type}${errorText ? `: ${errorText}` : ""}`,
+    });
+  }
+
+  if (ctx.trigger_kind === "incident") {
+    const actionMap = objectValue(config.action_map);
+    const severityMap = objectValue(config.severity_map);
+    const action =
+      stringValue(actionMap[ctx.event_type]) ||
+      (ctx.event_type === "sync.succeeded" ? "resolve" : "trigger");
+    const severity =
+      stringValue(severityMap[ctx.event_type]) ||
+      (ctx.event_type === "sync.failed" ? "error" : "info");
+    return JSON.stringify({
+      event_action: action,
+      dedup_key: `${stringValue(connection.id) || "connection"}/sync`,
+      payload: {
+        summary: `${connectionName} ${ctx.event_type}`,
+        severity,
+        source: "gasbyte",
+        custom_details: {
+          ...(ctx.event_job_id ? { job: ctx.event_job_id } : {}),
+          ...(errorText ? { error: errorText } : {}),
+        },
+      },
+    });
+  }
+
   return JSON.stringify(envelope);
 }
 
@@ -281,7 +340,141 @@ function retryAfterSeconds(response: Response): number | undefined {
   return undefined;
 }
 
+export interface ObjectStorageTarget {
+  provider: "s3" | "gcs";
+  bucket: string;
+  prefix: string;
+}
+
+export function parseObjectStorageTarget(rawUrl: string, config: JsonObject): ObjectStorageTarget {
+  const url = new URL(rawUrl);
+  const provider = url.protocol === "s3:" ? "s3" : url.protocol === "gcs:" ? "gcs" : undefined;
+  if (!provider) throw new Error("object storage url must start with s3:// or gcs://");
+  if (!url.hostname) throw new Error("object storage url must include a bucket");
+  const urlPrefix = url.pathname.replace(/^\/+|\/+$/g, "");
+  const configPrefix = typeof config.prefix === "string" ? config.prefix : "";
+  return {
+    provider,
+    bucket: url.hostname,
+    prefix: [urlPrefix, configPrefix].filter(Boolean).map(normalizePrefix).filter(Boolean).join("/"),
+  };
+}
+
+export function objectStorageKey(input: {
+  prefix: string;
+  eventType: string;
+  occurredAt: Date;
+  triggerId: string;
+  eventId: string;
+  compression: "none" | "gzip";
+}): string {
+  const date = input.occurredAt.toISOString().slice(0, 10).replaceAll("-", "/");
+  const extension = input.compression === "gzip" ? ".jsonl.gz" : ".jsonl";
+  return [input.prefix, input.eventType, date, input.triggerId, `${input.eventId}${extension}`]
+    .filter(Boolean)
+    .join("/");
+}
+
+function isObjectStorageRetryable(error: unknown): boolean {
+  const name = error !== null && typeof error === "object" && "name" in error ? String(error.name) : "";
+  const message = error instanceof Error ? error.message : String(error);
+  return !/credential|access denied|signature|no such bucket|invalid bucket|permission|not authorized/i.test(
+    `${name} ${message}`,
+  );
+}
+
+async function deliverObjectStorage(
+  deps: DeliveryDeps,
+  ctx: DeliveryContext,
+): Promise<DeliveryResult> {
+  const started = Date.now();
+  let config: JsonObject;
+  try {
+    config = (await resolveConfigTree(
+      deps,
+      ctx.event_workspace_id,
+      ctx.trigger_config ?? {},
+    )) as JsonObject;
+  } catch (error) {
+    return {
+      ok: false,
+      statusCode: null,
+      error: error instanceof Error ? error.message : String(error),
+      durationMs: Date.now() - started,
+      retryable: false,
+    };
+  }
+
+  let target: ObjectStorageTarget;
+  try {
+    target = parseObjectStorageTarget(ctx.trigger_url, config);
+  } catch (error) {
+    return {
+      ok: false,
+      statusCode: null,
+      error: error instanceof Error ? error.message : String(error),
+      durationMs: Date.now() - started,
+      retryable: false,
+    };
+  }
+
+  const compression = config.compression === "gzip" ? "gzip" : "none";
+  const text = `${buildDeliveryBody(ctx)}\n`;
+  const body = compression === "gzip" ? gzipSync(Buffer.from(text)) : Buffer.from(text);
+  const key = objectStorageKey({
+    prefix: target.prefix,
+    eventType: ctx.event_type,
+    occurredAt: new Date(ctx.event_occurred_at),
+    triggerId: ctx.trigger_id,
+    eventId: ctx.event_id,
+    compression,
+  });
+
+  let store: ObjectStore;
+  try {
+    store =
+      target.provider === "s3"
+        ? createS3Store(parseS3Config({ ...config, bucket: target.bucket }))
+        : createGcsStore(parseGcsConfig({ ...config, bucket: target.bucket }));
+  } catch (error) {
+    return {
+      ok: false,
+      statusCode: null,
+      error: error instanceof Error ? error.message : String(error),
+      durationMs: Date.now() - started,
+      retryable: false,
+    };
+  }
+
+  try {
+    await store.put(
+      key,
+      body,
+      compression === "gzip" ? "application/gzip" : "application/x-ndjson",
+      compression === "gzip" ? "gzip" : undefined,
+    );
+    return {
+      ok: true,
+      statusCode: 200,
+      error: null,
+      durationMs: Date.now() - started,
+      retryable: false,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      statusCode: null,
+      error: error instanceof Error ? error.message : String(error),
+      durationMs: Date.now() - started,
+      retryable: isObjectStorageRetryable(error),
+    };
+  } finally {
+    store.close?.();
+  }
+}
+
 export async function deliverEvent(deps: DeliveryDeps, ctx: DeliveryContext): Promise<DeliveryResult> {
+  if (ctx.trigger_kind === "object_storage") return deliverObjectStorage(deps, ctx);
   const started = Date.now();
   let request: WebhookRequest;
   try {

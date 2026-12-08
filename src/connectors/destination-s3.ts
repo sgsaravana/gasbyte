@@ -69,7 +69,7 @@ const spec: ConnectorSpec = {
   },
 };
 
-function createStore(config: S3DestinationConfig): ObjectStore {
+export function createS3Store(config: S3DestinationConfig): ObjectStore {
   const client = new S3Client({
     region: config.region,
     ...(config.endpoint ? { endpoint: config.endpoint } : {}),
@@ -144,5 +144,5 @@ function createStore(config: S3DestinationConfig): ObjectStore {
 export const destinationS3 = createObjectStorageDestination({
   spec,
   parseConfig: parseS3Config,
-  createStore: (config) => createStore(config),
+  createStore: (config) => createS3Store(config),
 });

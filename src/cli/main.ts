@@ -100,6 +100,7 @@ interface TriggerCliOptions {
   tokenPrefix?: string;
   query?: string;
   headers?: string;
+  config?: string;
   payload?: string;
   payloadTemplate?: string;
 }
@@ -129,6 +130,8 @@ function triggerFields(options: TriggerCliOptions): Record<string, unknown> {
   if (query) config.query = query;
   const headers = parseJsonOption(options.headers, "headers");
   if (headers) config.headers = headers;
+  const extraConfig = parseJsonOption(options.config, "config");
+  if (extraConfig) Object.assign(config, extraConfig);
   if (options.payload !== undefined) {
     if (options.payload !== "event" && options.payload !== "template") {
       throw new Error("payload must be event or template");
@@ -366,7 +369,7 @@ trigger
   .requiredOption("--name <name>")
   .requiredOption("--url <url>")
   .option("--description <text>")
-  .option("--kind <kind>", "http | chat | incident", "http")
+  .option("--kind <kind>", "http | chat | incident | object_storage", "http")
   .option("--secret <name>", "HMAC signing secret name")
   .option("--format <format>", "cloudevents | legacy_alert", "cloudevents")
   .option("--token-secret <name>", "optional auth secret name")
@@ -374,6 +377,7 @@ trigger
   .option("--token-prefix <text>", "auth value prefix (default 'Bearer ')")
   .option("--query <json|@file>", "static query parameters")
   .option("--headers <json|@file>", "static request headers")
+  .option("--config <json|@file>", "provider-specific config, including object storage")
   .option("--payload <mode>", "event | template", "event")
   .option("--payload-template <json|@file>", "JSON payload template")
   .option("--max-attempts <n>", "1-10", "8")
@@ -416,7 +420,7 @@ trigger
   .command("edit <id>")
   .option("--name <name>")
   .option("--description <text>")
-  .option("--kind <kind>", "http | chat | incident")
+  .option("--kind <kind>", "http | chat | incident | object_storage")
   .option("--url <url>")
   .option("--secret <name>")
   .option("--format <format>", "cloudevents | legacy_alert")
@@ -425,6 +429,7 @@ trigger
   .option("--token-prefix <text>")
   .option("--query <json|@file>")
   .option("--headers <json|@file>")
+  .option("--config <json|@file>")
   .option("--payload <mode>", "event | template")
   .option("--payload-template <json|@file>")
   .option("--max-attempts <n>")

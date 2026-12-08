@@ -2760,6 +2760,7 @@ function TriggerEditor(props: {
   );
   const [query, setQuery] = useState(configText(config.query));
   const [headers, setHeaders] = useState(configText(config.headers));
+  const [storageConfig, setStorageConfig] = useState(configText(trigger?.config));
   const [payloadMode, setPayloadMode] = useState<"event" | "template">(
     payload.mode === "template" ? "template" : "event",
   );
@@ -2769,6 +2770,7 @@ function TriggerEditor(props: {
   const [allowPrivate, setAllowPrivate] = useState(trigger?.allow_private_network ?? false);
   const [enabled, setEnabled] = useState(trigger?.enabled ?? true);
   const [busy, setBusy] = useState(false);
+  const isStorage = kind === "object_storage";
 
   const secretOptions = [
     { value: "", label: "None" },
@@ -2780,24 +2782,29 @@ function TriggerEditor(props: {
     try {
       if (!name.trim()) throw new Error("name is required");
       if (!url.trim()) throw new Error("url is required");
-      const requestConfig: Record<string, unknown> = {};
-      if (tokenSecret) {
-        requestConfig.token = {
-          secret: tokenSecret,
-          ...(tokenHeader.trim() ? { header: tokenHeader.trim() } : {}),
-          prefix: tokenPrefix,
-        };
-      }
-      const queryValue = parseObjectField(query, "query");
-      if (queryValue) requestConfig.query = queryValue;
-      const headerValue = parseObjectField(headers, "headers");
-      if (headerValue) requestConfig.headers = headerValue;
-      if (payloadMode === "template") {
-        const template = parseObjectField(payloadTemplate, "payload template");
-        if (!template) throw new Error("payload template is required in template mode");
-        requestConfig.payload = { mode: "template", template };
+      let requestConfig: Record<string, unknown>;
+      if (isStorage) {
+        requestConfig = parseObjectField(storageConfig, "storage configuration") ?? {};
       } else {
-        requestConfig.payload = { mode: "event" };
+        requestConfig = {};
+        if (tokenSecret) {
+          requestConfig.token = {
+            secret: tokenSecret,
+            ...(tokenHeader.trim() ? { header: tokenHeader.trim() } : {}),
+            prefix: tokenPrefix,
+          };
+        }
+        const queryValue = parseObjectField(query, "query");
+        if (queryValue) requestConfig.query = queryValue;
+        const headerValue = parseObjectField(headers, "headers");
+        if (headerValue) requestConfig.headers = headerValue;
+        if (payloadMode === "template") {
+          const template = parseObjectField(payloadTemplate, "payload template");
+          if (!template) throw new Error("payload template is required in template mode");
+          requestConfig.payload = { mode: "template", template };
+        } else {
+          requestConfig.payload = { mode: "event" };
+        }
       }
       const body = {
         name: name.trim(),
@@ -2862,11 +2869,18 @@ function TriggerEditor(props: {
               <span className="field-label">Kind</span>
               <SelectField
                 value={kind}
-                onValueChange={(value) => setKind(value as TriggerSummary["kind"])}
+                onValueChange={(value) => {
+                  const next = value as TriggerSummary["kind"];
+                  setKind(next);
+                  if (next === "object_storage" && trigger?.kind !== "object_storage") {
+                    setStorageConfig('{\n  "compression": "none"\n}');
+                  }
+                }}
                 options={[
                   { value: "http", label: "HTTP webhook" },
                   { value: "chat", label: "Chat incoming webhook" },
                   { value: "incident", label: "Incident event API" },
+                  { value: "object_storage", label: "Object storage archive" },
                 ]}
               />
             </label>
@@ -2882,13 +2896,39 @@ function TriggerEditor(props: {
               />
             </label>
             <label className="config-field sm:col-span-2">
-              <span className="field-label">URL or secret reference</span>
+              <span className="field-label">
+                {isStorage ? "Destination (s3://bucket/prefix or gcs://bucket/prefix)" : "URL or secret reference"}
+              </span>
               <Input
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
-                placeholder="https://… or secret://name"
+                placeholder={isStorage ? "s3://bucket/events" : "https://… or secret://name"}
               />
             </label>
+            {isStorage ? (
+              <>
+                <div className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground sm:col-span-2">
+                  Object storage triggers archive one JSONL object per event. Use the URL for the bucket and prefix,
+                  and the JSON configuration for provider credentials and options.
+                </div>
+                <label className="config-field sm:col-span-2">
+                  <span className="field-label">Storage configuration (JSON)</span>
+                  <Textarea
+                    value={storageConfig}
+                    onChange={(event) => setStorageConfig(event.target.value)}
+                    rows={8}
+                    className="font-mono text-xs"
+                    placeholder={'{"region":"us-east-1","compression":"none"}'}
+                  />
+                  <span className="field-hint">
+                    S3: region, endpoint, force_path_style, access_key_id, secret_access_key, session_token.
+                    GCS: project_id, credentials_json, key_file. Secret values may use secret://name.
+                  </span>
+                </label>
+              </>
+            ) : null}
+            {!isStorage ? (
+              <>
             <label className="config-field">
               <span className="field-label">Signing secret</span>
               <SelectField value={signingSecret} onValueChange={setSigningSecret} options={secretOptions} />
@@ -2926,6 +2966,8 @@ function TriggerEditor(props: {
                 ]}
               />
             </label>
+              </>
+            ) : null}
             <label className="config-field">
               <span className="field-label">Max attempts</span>
               <Input
@@ -2946,7 +2988,7 @@ function TriggerEditor(props: {
                 onChange={(event) => setTimeoutMs(event.target.value)}
               />
             </label>
-            {payloadMode === "template" ? (
+            {!isStorage && payloadMode === "template" ? (
               <label className="config-field sm:col-span-2">
                 <span className="field-label">Payload template (JSON)</span>
                 <Textarea

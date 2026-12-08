@@ -181,6 +181,76 @@ describe("event trigger API", () => {
     expect(missingTemplate.statusCode).toBe(400);
   });
 
+  it("creates and validates object storage triggers", async () => {
+    const created = await api.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        name: "archive-hook",
+        kind: "object_storage",
+        url: "s3://archive/events",
+        config: { region: "us-east-1", compression: "gzip", prefix: "daily" },
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const trigger = json<{ trigger: { kind: string; url: string } }>(created).trigger;
+    expect(trigger.kind).toBe("object_storage");
+    expect(trigger.url).toBe("s3://archive/events");
+
+    const badUrl = await api.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        name: "bad-storage-url",
+        kind: "object_storage",
+        url: "https://example.test/hook",
+        config: {},
+      },
+    });
+    expect(badUrl.statusCode).toBe(400);
+
+    const badCompression = await api.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        name: "bad-compression",
+        kind: "object_storage",
+        url: "s3://archive/events",
+        config: { compression: "zip" },
+      },
+    });
+    expect(badCompression.statusCode).toBe(400);
+
+    const badCredentials = await api.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        name: "bad-credentials",
+        kind: "object_storage",
+        url: "gcs://archive/events",
+        config: { credentials_json: "{" },
+      },
+    });
+    expect(badCredentials.statusCode).toBe(400);
+
+    const missingSecret = await api.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        name: "missing-storage-secret",
+        kind: "object_storage",
+        url: "s3://archive/events",
+        config: { access_key_id: "secret://missing-access-key" },
+      },
+    });
+    expect(missingSecret.statusCode).toBe(400);
+  });
+
   it("manages connection bindings and exposes usage", async () => {
     const trigger = await create();
     const put = await api.inject({
