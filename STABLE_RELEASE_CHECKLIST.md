@@ -3,9 +3,11 @@
 **Current version:** `1.0.0`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `feature/mysql-connection-budget` (base `c5b36d2`)
-(`1.0.0-beta.35`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the post-1.0 MySQL binlog CDC branch, MySQL connection budgets, the primary-key picker, multi-stream CDC, the add-streams endpoint,
+**Last cross-checked:** 2026-12-08 on `fix/helm-chart-staging-parity` (base `ec1fcf9`)
+(`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including Helm chart parity with the staging EKS deployment (persistent worker volume,
+`existingSecret`, non-root security defaults, exec API probes, per-component resources, worker
+schema-check setting), the post-1.0 MySQL binlog CDC branch, MySQL connection budgets, the primary-key picker, multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
 connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellation, stream removal,
@@ -171,6 +173,11 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Verify scheduler leader failover under process kill without duplicate enqueue.
 - [x] Verify worker lease recovery and exactly-one completion under process kill.
 - [ ] Verify rolling restart and pod termination behavior with the Helm chart.
+- [x] Persist worker blob state in the Helm chart. Offloaded state lives in `/app/data/blobs`; the
+      chart now mounts a PVC there (`worker.persistence`, kept on uninstall) and fails to render
+      `worker.replicas > 1` unless the volume is `ReadWriteMany`. Multi-worker HA therefore requires
+      RWX storage (for example EFS); release notes must state this limit. Verified with `helm lint`,
+      token/proxy/`existingSecret` renders, and the replica-count rejection; not yet on a cluster.
 - [x] Publish the measured throughput target and capacity guidance; remove stale performance claims.
       README “Performance and capacity” records 26,005 rows/s at batch 1,000, 48,577 rows/s at batch
       5,000, and 48,812 rows/s at batch 10,000 on the 4 vCPU reference host, against the re-baselined

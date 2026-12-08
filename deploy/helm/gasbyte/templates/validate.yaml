@@ -4,3 +4,6 @@
 {{- if and (contains "*" .Values.auth.trustedProxies) (not .Values.auth.allowUnsafe) }}
 {{- fail "auth.trustedProxies contains * and trusts every peer; set auth.allowUnsafe=true only on an isolated trusted network" }}
 {{- end }}
+{{- if and (gt (int .Values.worker.replicas) 1) (not (and .Values.worker.persistence.enabled (eq .Values.worker.persistence.accessMode "ReadWriteMany"))) }}
+{{- fail "worker.replicas > 1 needs worker.persistence.enabled=true with accessMode=ReadWriteMany; otherwise each worker keeps its own sync state and streams cannot resume on another worker" }}
+{{- end }}

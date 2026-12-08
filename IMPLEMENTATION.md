@@ -50,7 +50,10 @@ end-to-end smoke pass.**
 - **Resumable full refresh.** Declarative page/offset/cursor/link streams persist their position after
   each batch. Append runs resume; overwrite runs restart because the destination truncates first.
 - **Large state.** State above the configured threshold is written to file-backed storage and
-  referenced by URI; loading requires a blob store. Backups embed offloaded state.
+  referenced by URI; loading requires a blob store. Backups embed offloaded state. The blob store
+  is the worker's local `data/blobs` directory, so workers must share it: the Helm chart mounts a
+  persistent volume at `/app/data` and refuses more than one worker replica unless that volume is
+  `ReadWriteMany`.
 - **Queue fairness.** Manual and retry jobs outrank scheduled jobs. Claim order is priority,
   visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly.
 - **Destination DDL safety.** Stream setup takes a transaction-level advisory lock per destination

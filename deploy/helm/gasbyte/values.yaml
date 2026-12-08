@@ -9,6 +9,8 @@ api:
   # Readiness drains for this long after SIGTERM before the listener closes.
   drainMs: 10000
   terminationGraceSeconds: 60
+  # Overrides the top-level resources for API pods.
+  resources: {}
 
 worker:
   replicas: 1
@@ -18,6 +20,19 @@ worker:
   logRetentionDays: 14
   # Workers finish their current job; expired leases are recovered by a peer.
   terminationGraceSeconds: 300
+  # Overrides the top-level resources for worker pods.
+  resources: {}
+  # Large sync state is offloaded to files under /app/data/blobs. Without a volume it is lost on every
+  # pod restart, and the affected streams cannot resume.
+  persistence:
+    enabled: true
+    # More than one worker replica needs ReadWriteMany (for example EFS) so every worker sees the same state.
+    accessMode: ReadWriteOnce
+    size: 10Gi
+    # Empty uses the cluster default StorageClass.
+    storageClass: ""
+    # Use an existing PVC instead of creating one.
+    existingClaim: ""
 
 scheduler:
   replicas: 1
@@ -25,6 +40,8 @@ scheduler:
   graceSeconds: 300
   # The scheduler stops after the current pass.
   terminationGraceSeconds: 60
+  # Overrides the top-level resources for scheduler pods.
+  resources: {}
 
 # Required. Example: postgres://gasbyte:secret@postgres:5432/gasbyte
 databaseUrl: ""
@@ -32,6 +49,10 @@ databaseUrl: ""
 apiToken: ""
 # Required and shared by all pods. Generate with: openssl rand -base64 32
 secretKey: ""
+# Use a Secret you manage (for example one synced by External Secrets) instead of creating one from the
+# three values above. It must hold DATABASE_URL and GASBYTE_SECRET_KEY, plus GASBYTE_API_TOKEN when
+# auth.mode=token or auth.allowToken=true.
+existingSecret: ""
 
 # Authentication mode: token (default), proxy, or none.
 # proxy trusts an identity header injected by an authenticating ingress.
@@ -56,7 +77,19 @@ auth:
 
 schemaCheckSeconds: 86400
 
+# Default resources for every component; api/worker/scheduler.resources override them.
 resources: {}
+
+# The image runs as the non-root `bun` user (uid 1000); fsGroup lets it write the worker volume.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
 nodeSelector: {}
 tolerations: []
 affinity: {}

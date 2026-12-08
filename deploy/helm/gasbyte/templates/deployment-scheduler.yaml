@@ -18,14 +18,23 @@ spec:
         app.kubernetes.io/component: scheduler
     spec:
       terminationGracePeriodSeconds: {{ .Values.scheduler.terminationGraceSeconds }}
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: scheduler
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           command: ["bun", "run", "src/scheduler/main.ts"]
           envFrom:
             - secretRef:
-                name: {{ include "gasbyte.fullname" . }}
+                name: {{ include "gasbyte.secretName" . }}
           env:
             - name: GASBYTE_DATA_DIR
               value: /app/data
@@ -34,7 +43,7 @@ spec:
             - name: GASBYTE_SCHEDULE_GRACE_SECONDS
               value: {{ .Values.scheduler.graceSeconds | quote }}
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml (.Values.scheduler.resources | default .Values.resources) | nindent 12 }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

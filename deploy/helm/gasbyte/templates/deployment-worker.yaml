@@ -7,6 +7,11 @@ metadata:
     app.kubernetes.io/component: worker
 spec:
   replicas: {{ .Values.worker.replicas }}
+  {{- if and .Values.worker.persistence.enabled (ne .Values.worker.persistence.accessMode "ReadWriteMany") }}
+  # A ReadWriteOnce volume cannot attach to the new pod while the old one still holds it.
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "gasbyte.selectorLabels" . | nindent 6 }}
@@ -18,14 +23,23 @@ spec:
         app.kubernetes.io/component: worker
     spec:
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGraceSeconds }}
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: worker
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           command: ["bun", "run", "src/worker/main.ts"]
           envFrom:
             - secretRef:
-                name: {{ include "gasbyte.fullname" . }}
+                name: {{ include "gasbyte.secretName" . }}
           env:
             - name: GASBYTE_DATA_DIR
               value: /app/data
@@ -37,8 +51,22 @@ spec:
               value: {{ .Values.worker.pollMs | quote }}
             - name: GASBYTE_LOG_RETENTION_DAYS
               value: {{ .Values.worker.logRetentionDays | quote }}
+            # Read by the sync engine, which runs in the worker.
+            - name: GASBYTE_SCHEMA_CHECK_SECONDS
+              value: {{ .Values.schemaCheckSeconds | quote }}
+          {{- if .Values.worker.persistence.enabled }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+          {{- end }}
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml (.Values.worker.resources | default .Values.resources) | nindent 12 }}
+      {{- if .Values.worker.persistence.enabled }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.worker.persistence.existingClaim | default (printf "%s-worker-data" (include "gasbyte.fullname" .)) }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
