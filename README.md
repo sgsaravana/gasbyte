@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
 reporting.
 
-**Status:** `1.0.0-beta.35`. The automated suite has 274 tests across 33 files; environment-backed tests are skipped locally and run in CI when live MySQL or BigQuery services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.0.0-beta.35`. The automated suite has 287 tests across 34 files; environment-backed tests are skipped locally and run in CI when live MySQL or BigQuery services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -343,6 +343,11 @@ full-refresh connection:
 - The same destinations expose `set_based_writes` (default `true`). Postgres uses
   `jsonb_to_recordset`, MySQL uses `JSON_TABLE` on 8.0.4+, and BigQuery uses JSON `UNNEST`
   statements; disable it to fall back to parameterized or streaming inserts.
+- MySQL source and destination configs expose `max_connections`. When set, it overrides
+  `GASBYTE_STREAM_CONCURRENCY` for that sync: Gasbyte sizes streams to fit the account and reserves
+  one connection for DDL/schema work. If both endpoints use the same account, set the budget on
+  both; the limits are combined by `host:port/user`. The budget is per job, so divide the account
+  limit across worker concurrency and replicas.
 - Scale aggregate throughput with stream concurrency or more worker replicas. Each concurrent
   stream holds its own batch in memory. There is no columnar or binary transport yet, so wide rows
   move more bytes per row and reduce rows/s.

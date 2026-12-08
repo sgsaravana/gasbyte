@@ -30,6 +30,7 @@ import { streamKey } from "../core/types.ts";
 import {
   connectMysql,
   databaseName,
+  mysqlCdcConnectionBudget,
   mysqlConnectionOptions,
   mysqlConnectionSchema,
   qualified,
@@ -67,6 +68,13 @@ const spec: ConnectorSpec = {
       user: { type: "string", description: "Bare username; grant it for '%' or the client address. Do not append @host." },
       password: { type: "string", format: "password" },
       ssl: { type: "boolean", default: false },
+      max_connections: {
+        type: "integer",
+        minimum: 2,
+        title: "Max connections",
+        description:
+          "Maximum simultaneous MySQL connections for this CDC source's account. CDC holds one replication connection; when the destination uses the same account, Gasbyte combines both budgets, reserves one connection for DDL, and overrides the app's default stream concurrency. Leave it empty to use the default.",
+      },
       schemas: { type: "array", items: { type: "string" }, description: "Databases to capture; defaults to the connection database" },
       batch_size: { type: "integer", default: 1000 },
       server_id: { type: "integer", description: "Replication server id; defaults to a random value" },
@@ -815,5 +823,6 @@ export const sourceMysqlCdc: SourceConnector = {
   spec,
   check,
   discover,
+  connectionBudget: mysqlCdcConnectionBudget,
   read: readCdc,
 };

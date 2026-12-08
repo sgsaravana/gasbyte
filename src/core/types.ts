@@ -112,10 +112,30 @@ export interface ConnectorContext {
   onStateCommitted?: (state: StreamState) => void | Promise<void>;
 }
 
+/**
+ * MySQL accounts can enforce a much lower connection cap than the global
+ * server limit. A connector reports how many connections it needs so the
+ * engine can size stream concurrency before opening any of them.
+ */
+export interface ConnectionBudget {
+  /** Identity of the server account the limit applies to (host:port/user). */
+  account: string;
+  /** Maximum simultaneous connections for this account during a sync. */
+  maxConnections?: number;
+  /** Connections held for the whole sync regardless of stream count. */
+  fixedConnections?: number;
+  /** Additional connections held per active stream. */
+  perStream: number;
+  /** Extra connection used transiently for DDL or schema work. */
+  transientConnections?: number;
+}
+
 export interface SourceConnector {
   spec: ConnectorSpec;
   check(config: JsonObject): Promise<CheckResult>;
   discover(config: JsonObject): Promise<Catalog>;
+  /** Account connection budget used to cap sync stream concurrency. */
+  connectionBudget?(config: JsonObject): ConnectionBudget | undefined;
   /** Best-effort count of records the next read will emit; null when unknown. */
   countRecords?(
     config: JsonObject,
@@ -134,6 +154,8 @@ export interface SourceConnector {
 export interface DestinationConnector {
   spec: ConnectorSpec;
   check(config: JsonObject): Promise<CheckResult>;
+  /** Account connection budget used to cap sync stream concurrency. */
+  connectionBudget?(config: JsonObject): ConnectionBudget | undefined;
   /** Called once per stream before the first batch. Handles overwrite truncation and DDL. */
   beginStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void>;
   /** Must durably commit all records before resolving. */

@@ -3,6 +3,8 @@ import {
   columnJsonSchema,
   databaseName,
   isCursorCandidate,
+  mysqlCdcConnectionBudget,
+  mysqlConnectionBudget,
   mysqlConnectionOptions,
   parseMysqlConnection,
   quoteIdent,
@@ -94,6 +96,54 @@ describe("MySQL connection options", () => {
       "reporting@analytics",
     );
   });
+
+  it("reports an account budget with one connection per stream", () => {
+    expect(
+      mysqlConnectionBudget({
+        host: "db.example",
+        database: "app",
+        user: "app",
+        max_connections: 4,
+      }),
+    ).toEqual({
+      account: "db.example:3306/app",
+      maxConnections: 4,
+      perStream: 1,
+      transientConnections: 1,
+    });
+
+    expect(
+      mysqlConnectionBudget({ url: "mysql://app:secret@DB.EXAMPLE:3307/analytics" }),
+    ).toMatchObject({
+      account: "db.example:3307/app",
+      perStream: 1,
+      transientConnections: 1,
+    });
+    expect(mysqlConnectionBudget({ url: "mysql://app:secret@db.example/analytics" }).maxConnections).toBeUndefined();
+  });
+
+  it("treats CDC as one fixed connection instead of one per stream", () => {
+    expect(
+      mysqlCdcConnectionBudget({
+        host: "db.example",
+        database: "app",
+        user: "app",
+        max_connections: 4,
+      }),
+    ).toMatchObject({
+      account: "db.example:3306/app",
+      maxConnections: 4,
+      fixedConnections: 1,
+      perStream: 0,
+      transientConnections: 1,
+    });
+  });
+
+  it("rejects a max_connections below two", () => {
+    expect(() =>
+      mysqlConnectionBudget({ host: "db", database: "app", user: "app", max_connections: 1 }),
+    ).toThrow();
+  });
 });
 
 describe("MySQL source connector", () => {
@@ -102,6 +152,10 @@ describe("MySQL source connector", () => {
     expect(sourceMysql.spec.actorType).toBe("source");
     expect(sourceMysql.spec.capabilities.readModes).toEqual(["full_refresh", "incremental"]);
     expect(sourceMysql.spec.capabilities.transport).toEqual(["stdio"]);
+    expect(sourceMysql.spec.connectionSpecification.properties?.max_connections).toMatchObject({
+      type: "integer",
+      minimum: 2,
+    });
     expect(getSourceConnector("source-mysql")).toBe(sourceMysql);
   });
 
@@ -121,6 +175,10 @@ describe("MySQL destination connector", () => {
       "append_deduped",
       "overwrite_deduped",
     ]);
+    expect(destinationMysql.spec.connectionSpecification.properties?.max_connections).toMatchObject({
+      type: "integer",
+      minimum: 2,
+    });
     expect(getDestinationConnector("destination-mysql")).toBe(destinationMysql);
   });
 
