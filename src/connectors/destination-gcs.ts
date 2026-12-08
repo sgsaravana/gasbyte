@@ -73,7 +73,7 @@ const spec: ConnectorSpec = {
   },
 };
 
-function createStore(config: GcsDestinationConfig): ObjectStore {
+export function createGcsStore(config: GcsDestinationConfig): ObjectStore {
   const credentials = config.credentials_json
     ? (JSON.parse(config.credentials_json) as Record<string, unknown>)
     : undefined;
@@ -119,5 +119,5 @@ function createStore(config: GcsDestinationConfig): ObjectStore {
 export const destinationGcs = createObjectStorageDestination({
   spec,
   parseConfig: parseGcsConfig,
-  createStore: (config) => createStore(config),
+  createStore: (config) => createGcsStore(config),
 });

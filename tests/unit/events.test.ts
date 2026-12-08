@@ -5,7 +5,11 @@ import {
   legacyEventName,
   validateEventPatterns,
 } from "../../src/core/events.ts";
-import { buildDeliveryBody } from "../../src/runtime/event-delivery.ts";
+import {
+  buildDeliveryBody,
+  objectStorageKey,
+  parseObjectStorageTarget,
+} from "../../src/runtime/event-delivery.ts";
 import type { DeliveryContext } from "../../src/db/event-repo.ts";
 
 function context(overrides: Partial<DeliveryContext> = {}): DeliveryContext {
@@ -106,5 +110,69 @@ describe("event payloads", () => {
       ),
     ) as { text: string };
     expect(body.text).toBe("connection-1 sync.failed error");
+  });
+
+  it("uses a default chat message", () => {
+    const body = JSON.parse(
+      buildDeliveryBody(
+        context({
+          trigger_kind: "chat",
+          event_data: {
+            connection: { id: "connection-1", name: "Orders" },
+            error: { message: "connection reset" },
+          },
+        }),
+      ),
+    ) as { text: string };
+    expect(body.text).toBe("Orders sync.failed: connection reset");
+  });
+
+  it("uses default incident trigger and resolve actions", () => {
+    const failed = JSON.parse(
+      buildDeliveryBody(context({ trigger_kind: "incident" })),
+    ) as {
+      event_action: string;
+      dedup_key: string;
+      payload: { severity: string; custom_details: { job?: string } };
+    };
+    expect(failed.event_action).toBe("trigger");
+    expect(failed.dedup_key).toBe("connection-1/sync");
+    expect(failed.payload.severity).toBe("error");
+    expect(failed.payload.custom_details.job).toBe("job-1");
+
+    const succeeded = JSON.parse(
+      buildDeliveryBody(context({ trigger_kind: "incident", event_type: "sync.succeeded" })),
+    ) as { event_action: string; payload: { severity: string } };
+    expect(succeeded.event_action).toBe("resolve");
+    expect(succeeded.payload.severity).toBe("info");
+  });
+});
+
+describe("object storage event archive", () => {
+  it("parses s3 and gcs targets and combines prefixes", () => {
+    expect(parseObjectStorageTarget("s3://bucket/exports", { prefix: "daily" })).toEqual({
+      provider: "s3",
+      bucket: "bucket",
+      prefix: "exports/daily",
+    });
+    expect(parseObjectStorageTarget("gcs://archive/events", {})).toEqual({
+      provider: "gcs",
+      bucket: "archive",
+      prefix: "events",
+    });
+    expect(() => parseObjectStorageTarget("https://example.test", {})).toThrow(/s3:\/\/ or gcs:\/\//);
+  });
+
+  it("builds a date-partitioned, idempotent object key", () => {
+    expect(
+      objectStorageKey({
+        prefix: "exports",
+        eventType: "sync.failed",
+        occurredAt: new Date("2026-02-03T12:00:00.000Z"),
+        triggerId: "trigger-1",
+        eventId: "event-1",
+        compression: "gzip",
+      }),
+    ).toBe("exports/sync.failed/2026/02/03/trigger-1/event-1.jsonl.gz");
   });
 });

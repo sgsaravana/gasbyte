@@ -290,7 +290,7 @@ function safeError(error: unknown): { status: number; body: { error: string; cla
 const triggerBody = z.object({
   name: z.string().min(1).max(120),
   description: z.string().max(1000).nullable().optional(),
-  kind: z.enum(["http", "chat", "incident"]).default("http"),
+  kind: z.enum(["http", "chat", "incident", "object_storage"]).default("http"),
   url: z.string().min(1).max(2000),
   config: z.record(z.string(), z.unknown()).default({}),
   payload_format: z.enum(["cloudevents", "legacy_alert"]).default("cloudevents"),
@@ -304,7 +304,7 @@ const triggerBody = z.object({
 const triggerPatchBody = z.object({
   name: z.string().min(1).max(120).optional(),
   description: z.string().max(1000).nullable().optional(),
-  kind: z.enum(["http", "chat", "incident"]).optional(),
+  kind: z.enum(["http", "chat", "incident", "object_storage"]).optional(),
   url: z.string().min(1).max(2000).optional(),
   config: z.record(z.string(), z.unknown()).optional(),
   payload_format: z.enum(["cloudevents", "legacy_alert"]).optional(),
@@ -346,26 +346,62 @@ async function requireTriggerSecret(db: Db, workspaceId: string, name: string): 
 async function validateTriggerInput(
   db: Db,
   workspaceId: string,
-  input: { url: string; config: Record<string, unknown> | undefined; secret_name?: string | null },
+  input: {
+    kind: string;
+    url: string;
+    config: Record<string, unknown> | undefined;
+    secret_name?: string | null;
+  },
 ): Promise<void> {
-  const secretUrl = /^secret:\/\/([A-Za-z0-9._-]+)$/.exec(input.url);
-  if (secretUrl) {
-    await requireTriggerSecret(db, workspaceId, secretUrl[1]!);
-  } else {
+  const config = objectConfig(input.config, "config");
+  if (input.kind === "object_storage") {
     let url: URL;
     try {
       url = new URL(input.url);
     } catch {
-      throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+      throw new ConnectorError("config", "object storage url must be s3://bucket/prefix or gcs://bucket/prefix");
     }
-    if (url.protocol !== "http:" && url.protocol !== "https:") {
-      throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+    if (url.protocol !== "s3:" && url.protocol !== "gcs:") {
+      throw new ConnectorError("config", "object storage url must be s3://bucket/prefix or gcs://bucket/prefix");
+    }
+    if (!url.hostname) throw new ConnectorError("config", "object storage url must include a bucket");
+    if (config.compression !== undefined && config.compression !== "none" && config.compression !== "gzip") {
+      throw new ConnectorError("config", "config.compression must be none or gzip");
+    }
+    for (const value of Object.values(config)) {
+      if (typeof value === "string" && value.startsWith("secret://")) {
+        await requireTriggerSecret(db, workspaceId, value.slice("secret://".length));
+      }
+    }
+    if (
+      typeof config.credentials_json === "string" &&
+      !config.credentials_json.startsWith("secret://")
+    ) {
+      try {
+        JSON.parse(config.credentials_json);
+      } catch {
+        throw new ConnectorError("config", "config.credentials_json must be valid JSON");
+      }
+    }
+  } else {
+    const secretUrl = /^secret:\/\/([A-Za-z0-9._-]+)$/.exec(input.url);
+    if (secretUrl) {
+      await requireTriggerSecret(db, workspaceId, secretUrl[1]!);
+    } else {
+      let url: URL;
+      try {
+        url = new URL(input.url);
+      } catch {
+        throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+      }
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+      }
     }
   }
 
   if (input.secret_name) await requireTriggerSecret(db, workspaceId, input.secret_name);
 
-  const config = objectConfig(input.config, "config");
   const token = objectConfig(config.token, "config.token");
   if (token.secret !== undefined) {
     if (typeof token.secret !== "string" || token.secret.length === 0) {
@@ -1633,6 +1669,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.post("/api/triggers", async (request, reply) => {
     const body = triggerBody.parse(request.body);
     await validateTriggerInput(options.db, options.workspaceId, {
+      kind: body.kind,
       url: body.url,
       config: body.config,
       secret_name: body.secret_name,
@@ -1676,8 +1713,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const existing = await getTrigger(options.db, options.workspaceId, id);
     if (!existing) return reply.code(404).send({ error: "trigger not found" });
 
-    if (body.url !== undefined || body.config !== undefined || body.secret_name !== undefined) {
+    if (
+      body.kind !== undefined ||
+      body.url !== undefined ||
+      body.config !== undefined ||
+      body.secret_name !== undefined
+    ) {
       await validateTriggerInput(options.db, options.workspaceId, {
+        kind: body.kind ?? existing.kind,
         url: body.url ?? existing.url,
         config: body.config ?? (existing.config as Record<string, unknown>),
         secret_name: body.secret_name === undefined ? existing.secret_name : body.secret_name,

@@ -286,7 +286,7 @@ export interface TriggerSummary {
   workspace_id: string;
   name: string;
   description: string | null;
-  kind: "http" | "chat" | "incident";
+  kind: "http" | "chat" | "incident" | "object_storage";
   url: string;
   events: string[];
   config: Record<string, unknown>;
