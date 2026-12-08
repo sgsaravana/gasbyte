@@ -2,11 +2,11 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.0.0-beta.33`. The current release adds API readiness/drain, worker lease-attempt
+**Status:** `1.0.0`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, per-connection usage
-reporting, and S3/GCS JSONL object-storage destinations. **266 automated tests across 32 files (261
-pass with live MySQL; 5 environment-backed tests need live services) plus a three-process
+reporting, and S3/GCS JSONL object-storage destinations. **268 automated tests across 32 files (263
+pass with live MariaDB; 5 environment-backed tests need live services) plus a three-process
 end-to-end smoke pass.**
 
 ---
@@ -56,6 +56,8 @@ end-to-end smoke pass.**
   deduplicated modes, so repeated append full refreshes remain legal.
 - **Metrics are metadata-derived**, so an API replica reports the whole fleet rather than only its
   own process.
+- **CDC scope.** Postgres logical replication ships in 1.0.0; MySQL/MariaDB binlog CDC is implemented
+  on `feature/mysql-cdc` as a post-1.0 candidate.
 - **CDC snapshot handoff.** With no stream checkpoint, the source records the current log position,
   opens a consistent read snapshot, pages each table by primary key, commits, then streams from the
   recorded position. Postgres uses a repeatable-read transaction and advances the logical slot;

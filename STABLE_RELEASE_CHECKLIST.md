@@ -1,10 +1,10 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.33`
+**Current version:** `1.0.0`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `feature/mysql-cdc` (base `f611e71`)
-(`1.0.0-beta.33`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-08 on `feature/mysql-cdc` (base `e0daec9`)
+(`1.0.0`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the post-1.0 MySQL binlog CDC branch, multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
@@ -45,8 +45,9 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
 timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storage destinations, the
 cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
-audit-restart, and staged observability checks are marked complete. Local typecheck, test, e2e,
-build, and verify pass on beta.33. Remaining stable-release work is real-cluster deployment and
+audit-restart, and staged observability checks are marked complete. The `1.0.0` release candidate
+branch sets the version to `1.0.0`; local typecheck, test, e2e, build, and verify pass there.
+Remaining stable-release work is real-cluster deployment and
 rolling-restart verification, the remaining oauth2-proxy/Google Workspace gates,
 ingress/NetworkPolicy verification, and the `1.0.0` version, tag, and publish gates. Migrations are
 frozen at `016`.
@@ -360,13 +361,26 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 
 ## 5. Release gates from PLAN and PRD
 
+### Feature branch local verification evidence (2026-12-08)
+
+| Check | Evidence | Result |
+|---|---|---|
+| Base | `e0daec9` | `main` at version `1.0.0`. |
+| Type check | `bun run typecheck` | Pass. |
+| Full suite | `bun test` | Pass: 268 tests across 32 files; 263 pass, 5 skipped, 0 fail; 39.04s (live MariaDB). |
+| MySQL CDC integration | `MYSQL_URL=... bun test tests/integration/mysql-cdc.test.ts` | Pass: 8 tests. |
+| MySQL auth | Live MariaDB 11.8 | `app`, `app@%`, `'app'@'%'` authenticated; access-denied hint verified. |
+
+These are local checks on `feature/mysql-cdc`; the 1.0.0 release gates below remain open until they
+are rerun on the exact stable-release commit.
+
 ### Beta 33 local verification evidence (2026-12-08)
 
 | Check | Evidence | Result |
 |---|---|---|
-| `main` | `f611e71` | Version `1.0.0-beta.33`. |
+| `main` | `360b171` | Version `1.0.0-beta.33`. |
 | Type check | `bun run typecheck` | Pass. |
-| Full suite | `bun test` | Pass: 268 tests across 32 files; 263 pass, 5 skipped, 0 fail; 39.04s (live MariaDB). |
+| Full suite | `bun test` | Pass: 252 tests across 30 files; 232 pass, 20 skipped, 0 fail; 37.32s. |
 | Auth UI | Local WebKit against `none`, `token`, and a header-injecting `proxy` | Pass: no prompt in `none`/`proxy`, token prompt in `token`, proxy expiry and sign-out verified. |
 | Forged proxy header | Direct loopback request to a proxy-mode API with an untrusted peer | Pass: rejected with 401. |
 

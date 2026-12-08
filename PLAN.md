@@ -1,6 +1,6 @@
 # Gasbyte — Project Plan and Roadmap
 
-**Current version:** 1.0.0-beta.33
+**Current version:** 1.0.0
 **Current status:** Phase 6 add-on slice implemented  
 **Requirements:** [`PRD.md`](PRD.md)
 
@@ -28,10 +28,10 @@ The core invariants across all phases:
 | P2 | Operational product | Delivered | Scheduler, retries, RBAC, schema policy, alerts, secrets, backup/restore, cluster package |
 | P3 | Connector ecosystem | Delivered | Declarative connector path, custom connector lifecycle, compatibility adapter, certification |
 | P4 | Scale and reliability | Partial | Parallel streams, resumable full refresh, state offload, queue fairness, metrics, benchmark |
-| P5 | Change data capture and schema evolution | Partial | Native relational CDC for Postgres and MySQL, snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
+| P5 | Change data capture and schema evolution | Partial | Native relational CDC for Postgres in 1.0; MySQL binlog CDC post-1.0; snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
 | P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting |
 
-## 3. Current release — 1.0.0-beta.33
+## 3. Current release — 1.0.0
 
 ### Delivered
 
@@ -44,7 +44,9 @@ The core invariants across all phases:
 - Full-refresh and incremental reads; append, overwrite, and deduplicated writes.
 - Resumable full refresh for declarative sources; large-state offload.
 - CDC with snapshot handoff, commit-ordered log position advancement, delete policies, additive
-  schema evolution, and lag reporting for Postgres logical replication and MySQL/MariaDB binlog.
+  schema evolution, and lag reporting for Postgres logical replication.
+- Post-1.0 candidate: MySQL/MariaDB binlog CDC is implemented on `feature/mysql-cdc`; it is not
+  part of the 1.0.0 release.
 - CDC log-retention, slot/binlog, and privilege preflight with remediation text.
 - Source-to-destination type-mapping matrix for the supported pairs.
 - PII field hashing.
@@ -75,7 +77,7 @@ or integration tests where possible; they are not claimed as visually or operati
 
 | Work | Priority | Dependency | Acceptance |
 |---|---|---|---|
-| MySQL CDC engine | High | Binlog reader (`source-mysql-cdc`) | Delivered: row-based snapshot plus streaming changes, deletes, GTID or file/position resume, and additive schema changes |
+| MySQL CDC engine | High | Binlog reader (`source-mysql-cdc`) | Implemented on `feature/mysql-cdc` post-1.0: row-based snapshot plus streaming changes, deletes, GTID or file/position resume, and additive schema changes |
 | Additional relational CDC engines | Medium | Engine-specific reader or runtime | Snapshot plus streaming changes, deletes, and schema changes for SQL Server/Oracle and other engines |
 | Additional document-store CDC engine | Medium | Engine-specific reader | Snapshot and change stream with resume |
 | Replay from a chosen position or timestamp | Medium | Historical diff surface | Replay reproduces deduplicated state; dry-run diff available |

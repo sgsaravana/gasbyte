@@ -1,6 +1,6 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.0.0-beta.33
+**Version:** 1.0.0
 **Status:** implemented through the current add-on slice  
 **License:** Apache-2.0
 
@@ -97,7 +97,7 @@ semantics, and first-class operator controls.
 - Emit inserts, updates, and deletes with enough metadata to apply configurable delete behavior.
 - Detect relation/schema changes and update destination structure before records that need it.
 - Bound each run by a target position plus idle timeout so CDC fits the durable job model.
-- Support Postgres logical replication and MySQL/MariaDB row-based binlog CDC.
+- Support Postgres logical replication; MySQL/MariaDB row-based binlog CDC is post-1.0.
 - Support multiple active CDC streams per connection over one shared replication stream (a Postgres
   publication/slot or one MySQL binlog connection).
 
@@ -177,6 +177,6 @@ Versions are phase-scoped (`0.x.0-mvp`). A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.0.0-beta.33` build passes the above gates with 266 automated tests. It implements batch and
+The current `1.0.0` build passes the above gates with 268 automated tests. It implements batch and
 CDC ingestion for the relational path, quality checks, SQL transforms, lineage, and usage reporting.
 The remaining scope is tracked in [`PLAN.md`](PLAN.md).

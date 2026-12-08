@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
 reporting.
 
-**Status:** `1.0.0-beta.33`. The automated suite has 266 tests across 32 files; environment-backed tests are skipped locally and run in CI when live MySQL or BigQuery services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.0.0`. The automated suite has 268 tests across 32 files; environment-backed tests are skipped locally and run in CI when live MySQL or BigQuery services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -26,11 +26,12 @@ reporting.
   Deduplicated write modes are not supported.
 - Destination-committed checkpoints; interrupted full refreshes resume when safe, while overwrite
   runs restart from the beginning.
-- Change data capture: Postgres logical replication and MySQL/MariaDB row-based binlog; consistent
-  snapshot handoff, bounded streaming runs, commit-ordered cursor advancement, delete policies,
-  additive schema changes, and lag reporting. Postgres requires `wal_level=logical` plus a
-  publication/slot; MySQL requires `log_bin`, `binlog_format=ROW`, `binlog_row_image=FULL`, and
-  replication privileges. Preflight reports missing prerequisites with remediation text.
+- Change data capture: Postgres logical replication in 1.0; MySQL/MariaDB row-based binlog on
+  `feature/mysql-cdc` (post-1.0). Consistent snapshot handoff, bounded streaming runs, commit-ordered
+  cursor advancement, delete policies, additive schema changes, and lag reporting. Postgres requires
+  `wal_level=logical` plus a publication/slot; MySQL requires `log_bin`, `binlog_format=ROW`,
+  `binlog_row_image=FULL`, and replication privileges. Preflight reports missing prerequisites with
+  remediation text.
 - Optional field hashing before raw and typed writes.
 - Per-stream refresh: clear destination data, reset state, and re-snapshot.
 
