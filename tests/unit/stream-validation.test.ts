@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   splitFields,
+  togglePrimaryKeyField,
   validateCatalogChoice,
   validateStreamSettings,
   type StreamValidationInput,
@@ -66,5 +67,11 @@ describe("stream validation", () => {
 
   it("splits comma-separated key fields", () => {
     expect(splitFields(" id, tenant ,, ")).toEqual(["id", "tenant"]);
+  });
+
+  it("toggles composite primary key fields", () => {
+    expect(togglePrimaryKeyField("", "id")).toBe("id");
+    expect(togglePrimaryKeyField("id", "tenant")).toBe("id,tenant");
+    expect(togglePrimaryKeyField("id,tenant", "id")).toBe("tenant");
   });
 });

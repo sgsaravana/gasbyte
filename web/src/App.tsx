@@ -37,6 +37,7 @@ import {
   schemaType,
   splitConnectionUrl,
 } from "./config-form.ts";
+import { PrimaryKeyPicker } from "./components/primary-key-picker.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { Input } from "./components/ui/input.tsx";
 import { Textarea } from "./components/ui/textarea.tsx";
@@ -1336,7 +1337,11 @@ function StreamPicker(props: {
                     />
                   </TableCell>
                   <TableCell>
-                    <Input value={choice.pk} onChange={(event) => update(key, { pk: event.target.value })} />
+                    <PrimaryKeyPicker
+                      value={choice.pk}
+                      fields={Object.keys(stream.jsonSchema.properties ?? {})}
+                      onChange={(value) => update(key, { pk: value })}
+                    />
                   </TableCell>
                 </TableRow>
                 {errors.length > 0 ? (
@@ -1395,7 +1400,7 @@ function ModeGuide({ includeDelete = false }: { includeDelete?: boolean }) {
           </div>
           <div>
             <dt>Primary key</dt>
-            <dd>Comma-separated columns used to identify rows for dedupe, upsert, and delete handling.</dd>
+            <dd>Select one or more columns used to identify rows for dedupe, upsert, and delete handling.</dd>
           </div>
         </dl>
       </section>
@@ -3182,7 +3187,7 @@ function StreamEditorRow(props: {
         />
       </TableCell>
       <TableCell>
-        <Input value={pk} onChange={(event) => setPk(event.target.value)} />
+        <PrimaryKeyPicker value={pk} fields={fields} onChange={setPk} />
       </TableCell>
       <TableCell>
         <Input

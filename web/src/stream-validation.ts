@@ -16,6 +16,13 @@ export function splitFields(value: string): string[] {
     .filter(Boolean);
 }
 
+export function togglePrimaryKeyField(current: string, field: string): string {
+  const selected = splitFields(current);
+  return selected.includes(field)
+    ? selected.filter((entry) => entry !== field).join(",")
+    : [...selected, field].join(",");
+}
+
 /**
  * Mirror the server-side stream validation so the form can flag errors while
  * the user edits instead of failing after Save/Create.
