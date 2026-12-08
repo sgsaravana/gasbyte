@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -39,7 +39,24 @@ import {
   finishAudit,
   type JobLogRow,
 } from "../db/repo.ts";
-import { createTrigger, deleteTrigger, emitEventSafe, listTriggers } from "../db/event-repo.ts";
+import {
+  createTrigger,
+  deleteTrigger,
+  emitEventSafe,
+  getTrigger,
+  listConnectionBindings,
+  listDeliveries,
+  listTriggerSummaries,
+  listTriggerUsage,
+  listTriggers,
+  replayDelivery,
+  replaceConnectionBindings,
+  updateTrigger,
+  type DeliveryContext,
+  type TriggerRow,
+} from "../db/event-repo.ts";
+import { eventTypes } from "../core/events.ts";
+import { deliverEvent } from "../runtime/event-delivery.ts";
 import {
   enqueueJob,
   getJob,
@@ -268,6 +285,158 @@ function safeError(error: unknown): { status: number; body: { error: string; cla
   if (code === "23505") return { status: 409, body: { error: "a resource with that name already exists" } };
   if (code === "23503") return { status: 409, body: { error: "resource is still referenced" } };
   return { status: 500, body: { error: publicError(error) } };
+}
+
+const triggerBody = z.object({
+  name: z.string().min(1).max(120),
+  description: z.string().max(1000).nullable().optional(),
+  kind: z.enum(["http", "chat", "incident"]).default("http"),
+  url: z.string().min(1).max(2000),
+  config: z.record(z.string(), z.unknown()).default({}),
+  payload_format: z.enum(["cloudevents", "legacy_alert"]).default("cloudevents"),
+  secret_name: z.string().min(1).max(120).nullable().optional(),
+  timeout_ms: z.number().int().min(1000).max(30_000).default(10_000),
+  max_attempts: z.number().int().min(1).max(10).default(8),
+  allow_private_network: z.boolean().default(false),
+  enabled: z.boolean().default(true),
+});
+
+const triggerPatchBody = z.object({
+  name: z.string().min(1).max(120).optional(),
+  description: z.string().max(1000).nullable().optional(),
+  kind: z.enum(["http", "chat", "incident"]).optional(),
+  url: z.string().min(1).max(2000).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+  payload_format: z.enum(["cloudevents", "legacy_alert"]).optional(),
+  secret_name: z.string().min(1).max(120).nullable().optional(),
+  timeout_ms: z.number().int().min(1000).max(30_000).optional(),
+  max_attempts: z.number().int().min(1).max(10).optional(),
+  allow_private_network: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+
+const triggerBindingsBody = z.object({
+  bindings: z
+    .array(
+      z.object({
+        trigger_id: z.string().uuid(),
+        events: z.array(z.string().min(1).max(120)).min(1).max(50),
+        enabled: z.boolean().optional(),
+      }),
+    )
+    .max(100),
+});
+
+const deliveryStatusSchema = z.enum(["pending", "delivering", "delivered", "failed", "dead"]);
+
+function objectConfig(value: unknown, label: string): Record<string, unknown> {
+  if (value === undefined) return {};
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new ConnectorError("config", `${label} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+async function requireTriggerSecret(db: Db, workspaceId: string, name: string): Promise<void> {
+  if (!(await getSecret(db, workspaceId, name))) {
+    throw new ConnectorError("config", `missing secret "${name}"`);
+  }
+}
+
+async function validateTriggerInput(
+  db: Db,
+  workspaceId: string,
+  input: { url: string; config: Record<string, unknown> | undefined; secret_name?: string | null },
+): Promise<void> {
+  const secretUrl = /^secret:\/\/([A-Za-z0-9._-]+)$/.exec(input.url);
+  if (secretUrl) {
+    await requireTriggerSecret(db, workspaceId, secretUrl[1]!);
+  } else {
+    let url: URL;
+    try {
+      url = new URL(input.url);
+    } catch {
+      throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+    }
+  }
+
+  if (input.secret_name) await requireTriggerSecret(db, workspaceId, input.secret_name);
+
+  const config = objectConfig(input.config, "config");
+  const token = objectConfig(config.token, "config.token");
+  if (token.secret !== undefined) {
+    if (typeof token.secret !== "string" || token.secret.length === 0) {
+      throw new ConnectorError("config", "config.token.secret must be a secret name");
+    }
+    await requireTriggerSecret(db, workspaceId, token.secret);
+  }
+  if (token.header !== undefined && typeof token.header !== "string") {
+    throw new ConnectorError("config", "config.token.header must be a string");
+  }
+  if (token.prefix !== undefined && typeof token.prefix !== "string") {
+    throw new ConnectorError("config", "config.token.prefix must be a string");
+  }
+
+  for (const key of ["query", "headers"] as const) {
+    const values = objectConfig(config[key], `config.${key}`);
+    for (const value of Object.values(values)) {
+      if (typeof value === "string" && value.startsWith("secret://")) {
+        await requireTriggerSecret(db, workspaceId, value.slice("secret://".length));
+      }
+    }
+  }
+
+  const payload = objectConfig(config.payload, "config.payload");
+  if (payload.mode !== undefined && payload.mode !== "event" && payload.mode !== "template") {
+    throw new ConnectorError("config", "config.payload.mode must be event or template");
+  }
+  if (payload.mode === "template") {
+    if (payload.template === undefined) {
+      throw new ConnectorError("config", "config.payload.template is required in template mode");
+    }
+    objectConfig(payload.template, "config.payload.template");
+  }
+}
+
+function testDeliveryContext(workspaceId: string, trigger: TriggerRow): DeliveryContext {
+  const now = new Date();
+  return {
+    id: randomUUID(),
+    workspace_id: workspaceId,
+    trigger_id: trigger.id,
+    event_id: randomUUID(),
+    status: "delivering",
+    attempts: 1,
+    next_attempt_at: now,
+    locked_until: null,
+    last_status_code: null,
+    last_error: null,
+    duration_ms: null,
+    created_at: now,
+    finished_at: null,
+    trigger_name: trigger.name,
+    trigger_kind: trigger.kind,
+    trigger_url: trigger.url,
+    trigger_config: trigger.config,
+    trigger_secret_name: trigger.secret_name,
+    trigger_payload_format: trigger.payload_format,
+    trigger_timeout_ms: trigger.timeout_ms,
+    trigger_max_attempts: trigger.max_attempts,
+    trigger_allow_private_network: trigger.allow_private_network,
+    event_type: "sync.failed",
+    event_data: {
+      connection: { id: "test-connection" },
+      job: { id: "test-job" },
+      error: { class: "test", message: "Test delivery from Gasbyte" },
+    },
+    event_occurred_at: now,
+    event_connection_id: null,
+    event_job_id: null,
+    event_workspace_id: workspaceId,
+  };
 }
 
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
@@ -1453,6 +1622,214 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const deleted = await deleteTrigger(options.db, options.workspaceId, id);
     await reply.code(deleted ? 204 : 404).send();
+  });
+
+  app.get("/api/event-types", async () => ({ events: eventTypes() }));
+
+  app.get("/api/triggers", async () => ({
+    triggers: await listTriggerSummaries(options.db, options.workspaceId),
+  }));
+
+  app.post("/api/triggers", async (request, reply) => {
+    const body = triggerBody.parse(request.body);
+    await validateTriggerInput(options.db, options.workspaceId, {
+      url: body.url,
+      config: body.config,
+      secret_name: body.secret_name,
+    });
+    const row = await createTrigger(options.db, options.workspaceId, {
+      name: body.name,
+      description: body.description ?? null,
+      kind: body.kind,
+      url: body.url,
+      config: body.config as JsonObject,
+      payload_format: body.payload_format,
+      secret_name: body.secret_name ?? null,
+      timeout_ms: body.timeout_ms,
+      max_attempts: body.max_attempts,
+      allow_private_network: body.allow_private_network,
+      enabled: body.enabled,
+      created_by: request.auth?.actor ?? null,
+    });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "trigger.create",
+      objectType: "trigger",
+      objectId: row.id,
+      detail: { name: row.name, kind: row.kind },
+    });
+    await reply.code(201).send({ trigger: row });
+  });
+
+  app.get("/api/triggers/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const trigger = await getTrigger(options.db, options.workspaceId, id);
+    if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    const summaries = await listTriggerSummaries(options.db, options.workspaceId);
+    const summary = summaries.find((row) => row.id === id) ?? trigger;
+    return { trigger: summary, usage: await listTriggerUsage(options.db, options.workspaceId, id) };
+  });
+
+  app.patch("/api/triggers/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = triggerPatchBody.parse(request.body ?? {});
+    const existing = await getTrigger(options.db, options.workspaceId, id);
+    if (!existing) return reply.code(404).send({ error: "trigger not found" });
+
+    if (body.url !== undefined || body.config !== undefined || body.secret_name !== undefined) {
+      await validateTriggerInput(options.db, options.workspaceId, {
+        url: body.url ?? existing.url,
+        config: body.config ?? (existing.config as Record<string, unknown>),
+        secret_name: body.secret_name === undefined ? existing.secret_name : body.secret_name,
+      });
+    }
+
+    const row = await updateTrigger(options.db, options.workspaceId, id, {
+      ...(body.name === undefined ? {} : { name: body.name }),
+      ...(body.description === undefined ? {} : { description: body.description }),
+      ...(body.kind === undefined ? {} : { kind: body.kind }),
+      ...(body.url === undefined ? {} : { url: body.url }),
+      ...(body.config === undefined ? {} : { config: body.config as JsonObject }),
+      ...(body.payload_format === undefined ? {} : { payload_format: body.payload_format }),
+      ...(body.secret_name === undefined ? {} : { secret_name: body.secret_name }),
+      ...(body.timeout_ms === undefined ? {} : { timeout_ms: body.timeout_ms }),
+      ...(body.max_attempts === undefined ? {} : { max_attempts: body.max_attempts }),
+      ...(body.allow_private_network === undefined
+        ? {}
+        : { allow_private_network: body.allow_private_network }),
+      ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+    });
+    if (!row) return reply.code(404).send({ error: "trigger not found" });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: body.enabled === undefined ? "trigger.update" : body.enabled ? "trigger.enable" : "trigger.disable",
+      objectType: "trigger",
+      objectId: row.id,
+      detail: { fields: Object.keys(body), name: row.name },
+    });
+    return { trigger: row };
+  });
+
+  app.delete("/api/triggers/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const trigger = await getTrigger(options.db, options.workspaceId, id);
+    if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    await deleteTrigger(options.db, options.workspaceId, id);
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "trigger.delete",
+      objectType: "trigger",
+      objectId: id,
+      detail: { name: trigger.name },
+    });
+    await reply.code(204).send();
+  });
+
+  app.get("/api/triggers/:id/connections", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const trigger = await getTrigger(options.db, options.workspaceId, id);
+    if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    return { connections: await listTriggerUsage(options.db, options.workspaceId, id) };
+  });
+
+  app.get("/api/triggers/:id/deliveries", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const query = z
+      .object({
+        status: deliveryStatusSchema.optional(),
+        event_type: z.string().min(1).max(120).optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+        offset: z.coerce.number().int().min(0).default(0),
+      })
+      .parse(request.query);
+    const trigger = await getTrigger(options.db, options.workspaceId, id);
+    if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    return listDeliveries(options.db, options.workspaceId, {
+      triggerId: id,
+      ...(query.status === undefined ? {} : { status: query.status }),
+      ...(query.event_type === undefined ? {} : { eventType: query.event_type }),
+      limit: query.limit,
+      offset: query.offset,
+    });
+  });
+
+  app.post("/api/triggers/:id/deliveries/:deliveryId/replay", async (request, reply) => {
+    const params = z
+      .object({ id: z.string().uuid(), deliveryId: z.string().uuid() })
+      .parse(request.params);
+    const trigger = await getTrigger(options.db, options.workspaceId, params.id);
+    if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    const replayed = await replayDelivery(
+      options.db,
+      options.workspaceId,
+      params.id,
+      params.deliveryId,
+    );
+    if (!replayed) return reply.code(404).send({ error: "delivery not found or not replayable" });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "trigger.replay",
+      objectType: "trigger",
+      objectId: params.id,
+      detail: { delivery_id: params.deliveryId },
+    });
+    return { replayed: true };
+  });
+
+  app.post("/api/triggers/:id/test", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const trigger = await getTrigger(options.db, options.workspaceId, id);
+    if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    const result = await deliverEvent(
+      { db: options.db, secretBox: options.secretBox },
+      testDeliveryContext(options.workspaceId, trigger),
+    );
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "trigger.test",
+      objectType: "trigger",
+      objectId: id,
+      detail: { ok: result.ok, status_code: result.statusCode },
+    });
+    return {
+      ok: result.ok,
+      status_code: result.statusCode,
+      duration_ms: result.durationMs,
+      error: result.error,
+    };
+  });
+
+  app.get("/api/connections/:id/triggers", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const connection = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!connection) return reply.code(404).send({ error: "connection not found" });
+    return {
+      bindings: await listConnectionBindings(options.db, options.workspaceId, id),
+      triggers: await listTriggerSummaries(options.db, options.workspaceId),
+    };
+  });
+
+  app.put("/api/connections/:id/triggers", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const connection = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!connection) return reply.code(404).send({ error: "connection not found" });
+    const body = triggerBindingsBody.parse(request.body);
+    const bindings = await replaceConnectionBindings(
+      options.db,
+      options.workspaceId,
+      id,
+      body.bindings,
+    ).catch((error: unknown) => {
+      throw new ConnectorError("config", error instanceof Error ? error.message : String(error));
+    });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "connection.triggers.update",
+      objectType: "connection",
+      objectId: id,
+      detail: { bindings: body.bindings },
+    });
+    return { bindings };
   });
 
   app.get("/api/audit", async (request) => {

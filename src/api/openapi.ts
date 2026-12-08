@@ -203,7 +203,35 @@ export const openApiDocument = {
       get: { summary: "List alert webhooks", responses: { "200": { description: "channels" } } },
       post: { summary: "Create an alert webhook", responses: { "201": { description: "created" } } },
     },
-    "/alerts/{id}": { delete: { summary: "Delete an alert webhook", responses: { "204": { description: "deleted" } } } },
+    "/alerts/{id}": { delete: { summary: "Delete an alert webhook (deprecated)", responses: { "204": { description: "deleted" } } } },
+    "/event-types": {
+      get: { summary: "List canonical event types and legacy aliases", responses: { "200": { description: "events" } } },
+    },
+    "/triggers": {
+      get: { summary: "List reusable event trigger definitions with usage and delivery counts", responses: { "200": { description: "triggers" } } },
+      post: { summary: "Create an event trigger definition", responses: { "201": { description: "created" } } },
+    },
+    "/triggers/{id}": {
+      get: { summary: "Get a trigger definition, usage, and delivery counts", responses: { "200": { description: "trigger" } } },
+      patch: { summary: "Update a trigger definition or toggle it", responses: { "200": { description: "updated" } } },
+      delete: { summary: "Delete a trigger and its bindings and delivery history", responses: { "204": { description: "deleted" } } },
+    },
+    "/triggers/{id}/connections": {
+      get: { summary: "List connections and event groups using a trigger", responses: { "200": { description: "connections" } } },
+    },
+    "/triggers/{id}/deliveries": {
+      get: { summary: "List a trigger's deliveries with status and event filters", responses: { "200": { description: "deliveries" } } },
+    },
+    "/triggers/{id}/deliveries/{deliveryId}/replay": {
+      post: { summary: "Replay a failed or dead delivery", responses: { "200": { description: "replayed" }, "404": { description: "not found or not replayable" } } },
+    },
+    "/triggers/{id}/test": {
+      post: { summary: "Send a synchronous test event to the trigger", responses: { "200": { description: "test result" } } },
+    },
+    "/connections/{id}/triggers": {
+      get: { summary: "List a connection's trigger bindings and available triggers", responses: { "200": { description: "bindings and triggers" } } },
+      put: { summary: "Replace a connection's trigger bindings", responses: { "200": { description: "bindings" } } },
+    },
     "/audit": {
       get: {
         summary: "Filtered, paginated audit events (admin)",
