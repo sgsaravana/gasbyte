@@ -47,7 +47,7 @@ export function databaseName(config: MysqlConnectionConfig): string | undefined 
   return config.database;
 }
 
-function connectionOptions(config: MysqlConnectionConfig): ConnectionOptions {
+export function mysqlConnectionOptions(config: MysqlConnectionConfig): ConnectionOptions {
   const url = urlParts(config);
   const host = (url?.hostname ?? config.host)?.replace(/^\[|\]$/g, "");
   return {
@@ -67,7 +67,7 @@ function connectionOptions(config: MysqlConnectionConfig): ConnectionOptions {
 
 export async function connectMysql(config: MysqlConnectionConfig): Promise<Connection> {
   try {
-    return await createConnection(connectionOptions(config));
+    return await createConnection(mysqlConnectionOptions(config));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new ConnectorError("config", `could not connect to MySQL: ${message}`, { cause: error });

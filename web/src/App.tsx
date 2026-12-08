@@ -103,7 +103,7 @@ function StatusBadge({ status, label, title }: { status: string; label?: string;
 
 function connectorIcon(name: string) {
   const base = name.replace(/^(source|destination)-/, "");
-  if (base === "postgres-cdc") return Activity;
+  if (base === "postgres-cdc" || base === "mysql-cdc") return Activity;
   if (base === "postgres" || base === "mysql") return Database;
   if (base === "bigquery") return Cloud;
   if (base === "http") return Globe;
@@ -115,9 +115,10 @@ const CONNECTOR_ORDER: Record<string, number> = {
   "source-postgres": 0,
   "source-postgres-cdc": 1,
   "source-mysql": 2,
-  "source-bigquery": 3,
-  "source-http": 4,
-  "source-singer": 5,
+  "source-mysql-cdc": 3,
+  "source-bigquery": 4,
+  "source-http": 5,
+  "source-singer": 6,
   "destination-postgres": 0,
   "destination-mysql": 1,
   "destination-bigquery": 2,

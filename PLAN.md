@@ -28,7 +28,7 @@ The core invariants across all phases:
 | P2 | Operational product | Delivered | Scheduler, retries, RBAC, schema policy, alerts, secrets, backup/restore, cluster package |
 | P3 | Connector ecosystem | Delivered | Declarative connector path, custom connector lifecycle, compatibility adapter, certification |
 | P4 | Scale and reliability | Partial | Parallel streams, resumable full refresh, state offload, queue fairness, metrics, benchmark |
-| P5 | Change data capture and schema evolution | Partial | Native relational CDC, snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
+| P5 | Change data capture and schema evolution | Partial | Native relational CDC for Postgres and MySQL, snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
 | P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting |
 
 ## 3. Current release — 1.0.0-beta.33
@@ -44,8 +44,8 @@ The core invariants across all phases:
 - Full-refresh and incremental reads; append, overwrite, and deduplicated writes.
 - Resumable full refresh for declarative sources; large-state offload.
 - CDC with snapshot handoff, commit-ordered log position advancement, delete policies, additive
-  schema evolution, and lag reporting.
-- CDC log-retention, slot, and privilege preflight with remediation text.
+  schema evolution, and lag reporting for Postgres logical replication and MySQL/MariaDB binlog.
+- CDC log-retention, slot/binlog, and privilege preflight with remediation text.
 - Source-to-destination type-mapping matrix for the supported pairs.
 - PII field hashing.
 - Data quality checks with thresholds, samples, alerts, and last-good timestamps.
@@ -75,10 +75,11 @@ or integration tests where possible; they are not claimed as visually or operati
 
 | Work | Priority | Dependency | Acceptance |
 |---|---|---|---|
-| Additional relational CDC engines | High | Engine-specific reader or runtime | Snapshot plus streaming changes, deletes, and schema changes for each engine |
+| MySQL CDC engine | High | Binlog reader (`source-mysql-cdc`) | Delivered: row-based snapshot plus streaming changes, deletes, GTID or file/position resume, and additive schema changes |
+| Additional relational CDC engines | Medium | Engine-specific reader or runtime | Snapshot plus streaming changes, deletes, and schema changes for SQL Server/Oracle and other engines |
 | Additional document-store CDC engine | Medium | Engine-specific reader | Snapshot and change stream with resume |
 | Replay from a chosen position or timestamp | Medium | Historical diff surface | Replay reproduces deduplicated state; dry-run diff available |
-| Multiple CDC streams per connection | Delivered | Shared publication and slot | One read pass splits commit batches per stream; one connection captures all selected tables |
+| Multiple CDC streams per connection | Delivered | Shared replication stream | One read pass splits commit batches per stream; one Postgres publication/slot or one MySQL binlog connection captures all selected tables |
 | Automatic drop/rename evolution | Low | Safe DDL policy | Explicit approval path; no silent destructive DDL |
 
 ### 4.2 Scale and reliability

@@ -11,6 +11,7 @@ import { destinationS3 } from "./destination-s3.ts";
 import { sourceBigQuery } from "./source-bigquery.ts";
 import { sourceHttp } from "./source-http.ts";
 import { sourceMysql } from "./source-mysql.ts";
+import { sourceMysqlCdc } from "./source-mysql-cdc.ts";
 import { sourcePostgres } from "./source-postgres.ts";
 import { sourcePostgresCdc } from "./source-postgres-cdc.ts";
 import { sourceSinger } from "./source-singer.ts";
@@ -20,6 +21,7 @@ const CONNECTORS: Record<string, Connector> = {
   [sourcePostgres.spec.name]: sourcePostgres,
   [sourcePostgresCdc.spec.name]: sourcePostgresCdc,
   [sourceMysql.spec.name]: sourceMysql,
+  [sourceMysqlCdc.spec.name]: sourceMysqlCdc,
   [sourceBigQuery.spec.name]: sourceBigQuery,
   [sourceHttp.spec.name]: sourceHttp,
   [sourceSinger.spec.name]: sourceSinger,

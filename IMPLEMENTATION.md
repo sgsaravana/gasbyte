@@ -5,9 +5,9 @@ What exists, how it is verified, and where it diverges from the product plan.
 **Status:** `1.0.0-beta.33`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, per-connection usage
-reporting, and S3/GCS JSONL object-storage destinations. **252 automated tests across 30 files (232
-pass locally; 20 environment-backed tests need live services) plus a three-process end-to-end smoke
-pass.**
+reporting, and S3/GCS JSONL object-storage destinations. **266 automated tests across 32 files (261
+pass with live MySQL; 5 environment-backed tests need live services) plus a three-process
+end-to-end smoke pass.**
 
 ---
 
@@ -56,23 +56,30 @@ pass.**
   deduplicated modes, so repeated append full refreshes remain legal.
 - **Metrics are metadata-derived**, so an API replica reports the whole fleet rather than only its
   own process.
-- **CDC snapshot handoff.** With no stream checkpoint, the source opens a repeatable-read read-only
-  transaction, records the current log position, pages the table by primary key, commits, and advances
-  the replication slot to that position before streaming. Destination dedupe makes a restarted
-  snapshot idempotent; CDC streams require a primary key and a deduplicated write mode.
+- **CDC snapshot handoff.** With no stream checkpoint, the source records the current log position,
+  opens a consistent read snapshot, pages each table by primary key, commits, then streams from the
+  recorded position. Postgres uses a repeatable-read transaction and advances the logical slot;
+  MySQL uses `START TRANSACTION WITH CONSISTENT SNAPSHOT` and resumes from the recorded file/position
+  or GTID set. Changes committed between the position and the snapshot are present in both and are
+  deduplicated by the destination. CDC streams require a primary key and a deduplicated write mode.
 - **Bounded CDC runs.** Each sync captures a target log position and streams until a commit reaches it,
   then stops after an idle interval. This keeps CDC inside the durable job model without a
-  permanently running sidecar. All selected CDC streams in a connection share one publication and
-  logical replication slot; the engine reads them in one pass and splits each commit batch per
-  stream, so a transaction touching several tables advances each stream's checkpoint.
+  permanently running sidecar. All selected CDC streams in a connection share one replication stream
+  (a Postgres publication/slot or one MySQL binlog connection); the engine reads them in one pass and
+  splits each commit batch per stream, so a transaction touching several tables advances each
+  stream's checkpoint.
 - **Commit ordering.** The engine persists commit state before invoking the connector's
-  post-commit hook; the connector acknowledges the position only then. A crash re-delivers the last
+  post-commit hook; the connector advances its checkpoint only then. A crash re-delivers the last
   transaction and the destination merge deduplicates it.
-- **Schema evolution.** A relation message whose column set differs triggers discovery and a schema
-  batch before the transaction records; the engine updates stream schema and applies additive
-  destination columns in the same run.
+- **Schema evolution.** A Postgres relation message or MySQL table map whose column set adds fields
+  triggers discovery and a schema batch before the transaction records; the engine updates stream
+  schema and applies additive destination columns in the same run.
 - **Deletes and PII.** Deletes emit metadata consumed by the destination's soft, hard, or ignore
   policy. Configured fields are HMAC-SHA256 hashed before raw and typed writes.
+- **CDC limits.** Only row events are captured. MySQL `TRUNCATE` is DDL without row events and is not
+  propagated; use `DELETE` for removals. XA-prepared groups are not reassembled, and a primary-key
+  change emits the new key without removing the old one (the Postgres path shares the key-change
+  limit).
 - **Refresh.** A per-stream refresh truncates destination stream tables, deletes state, and enqueues a
   job; the next CDC run re-snapshots.
 - **Post-load order.** A successful sync runs enabled transform models in dependency order, then
