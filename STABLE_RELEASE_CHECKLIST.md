@@ -367,7 +367,9 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 |---|---|---|
 | Base | `e0daec9` | `main` at version `1.0.0`. |
 | Type check | `bun run typecheck` | Pass. |
-| Full suite | `bun test` | Pass: 268 tests across 32 files; 263 pass, 5 skipped, 0 fail; 39.04s (live MariaDB). |
+| Full suite | `bun test` | Pass: 273 tests across 33 files; 268 pass, 5 skipped, 0 fail; 38.09s (live MariaDB). |
+| Stream validation | `bun test tests/unit/stream-validation.test.ts` | Pass: 5 tests. |
+| MySQL key discovery | `MYSQL_URL=... bun test tests/integration/mysql-source.test.ts` | Pass: 7 tests. |
 | MySQL CDC integration | `MYSQL_URL=... bun test tests/integration/mysql-cdc.test.ts` | Pass: 8 tests. |
 | MySQL auth | Live MariaDB 11.8 | `app`, `app@%`, `'app'@'%'` authenticated; access-denied hint verified. |
 
