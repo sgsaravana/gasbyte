@@ -5,7 +5,7 @@ What exists, how it is verified, and where it diverges from the product plan.
 **Status:** `1.0.0-beta.35`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, per-connection usage
-reporting, and S3/GCS JSONL object-storage destinations. **274 automated tests across 33 files (269
+reporting, and S3/GCS JSONL object-storage destinations. **287 automated tests across 34 files (282
 pass with live MariaDB; 5 environment-backed tests need live services) plus a three-process
 end-to-end smoke pass.**
 
@@ -42,9 +42,11 @@ end-to-end smoke pass.**
 
 ### Semantics
 
-- **Parallel streams.** Stream concurrency defaults to 4 and is bounded by configuration. A stream
-  failure records the first error, aborts the shared signal, and stops other streams; the job then
-  fails with that error. Per-stream state keys keep checkpoints independent.
+- **Parallel streams.** Stream concurrency defaults to 4 and is bounded by configuration. MySQL
+  source and destination `max_connections` budgets override that default and are combined per
+  `host:port/user`, reserving one connection for transient DDL. A stream failure records the first
+  error, aborts the shared signal, and stops other streams; the job then fails with that error.
+  Per-stream state keys keep checkpoints independent.
 - **Resumable full refresh.** Declarative page/offset/cursor/link streams persist their position after
   each batch. Append runs resume; overwrite runs restart because the destination truncates first.
 - **Large state.** State above the configured threshold is written to file-backed storage and
