@@ -105,7 +105,10 @@ jobs:
           bun scripts/verify-manifests.ts /tmp/chart-token.yaml /tmp/chart-proxy.yaml \
             /tmp/chart-existing-secret.yaml \
             docker-compose.yml deploy/compose/docker-compose.yml \
-            deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml
+            deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml \
+            deploy/helm/gasbyte/examples/oauth2-proxy/ingress.yaml \
+            deploy/helm/gasbyte/examples/oauth2-proxy/ingress-f5-nginx.yaml \
+            deploy/helm/gasbyte/examples/oauth2-proxy/oauth2-proxy.yaml
 
       - name: Reject unsafe auth values without acknowledgement
         run: |

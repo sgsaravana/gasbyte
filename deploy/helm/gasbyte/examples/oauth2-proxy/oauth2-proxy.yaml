@@ -1,12 +1,13 @@
-# oauth2-proxy handles the Google Workspace login and returns the authenticated
-# email in X-Auth-Request-Email. The ingress copies that header to Gasbyte.
+# A shared oauth2-proxy for every app under example.com. It runs the Google Workspace login on its own
+# host (oauth.example.com) and sets a session cookie on the parent domain, so one login covers every
+# app. Each app's ingress asks it to check a request and gets back X-Auth-Request-Email.
 #
-# Create the Secret first (see README.md), then apply this file.
+# Create the namespace and Secret first (see README.md), then apply this file.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: oauth2-proxy
-  namespace: gasbyte
+  namespace: oauth2-proxy
   labels:
     app.kubernetes.io/name: oauth2-proxy
 spec:
@@ -24,19 +25,20 @@ spec:
           image: quay.io/oauth2-proxy/oauth2-proxy:v7.6.0
           args:
             - --provider=google
-            # Replace with your Google Workspace domain (repeat for more domains).
+            # The Google Workspace domain whose accounts may sign in (repeat for more domains).
             - --email-domain=example.com
             - --http-address=0.0.0.0:4180
-            - --upstream=static://200
+            # Auth-only: the ingresses proxy to the apps, never oauth2-proxy.
+            - --upstream=file:///dev/null
             # Required: makes /oauth2/auth return X-Auth-Request-Email.
             - --set-xauthrequest=true
             - --reverse-proxy=true
             - --cookie-secure=true
-            - --cookie-expire=24h
-            - --cookie-refresh=1h
-            - --skip-provider-button=true
-            - --redirect-url=https://gasbyte.example.com/oauth2/callback
-            - --whitelist-domain=gasbyte.example.com
+            # One session for every app host under example.com.
+            - --cookie-domain=.example.com
+            # Allows the rd= redirect back to any app host under example.com after login.
+            - --whitelist-domain=.example.com
+            - --redirect-url=https://oauth.example.com/oauth2/callback
           env:
             - name: OAUTH2_PROXY_CLIENT_ID
               valueFrom:
@@ -72,7 +74,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: oauth2-proxy
-  namespace: gasbyte
+  namespace: oauth2-proxy
   labels:
     app.kubernetes.io/name: oauth2-proxy
 spec:
@@ -80,5 +82,31 @@ spec:
     app.kubernetes.io/name: oauth2-proxy
   ports:
     - name: http
-      port: 4180
+      port: 80
       targetPort: http
+---
+# The login host: Google redirects back to /oauth2/callback here. Not authenticated itself.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: oauth2-proxy
+  namespace: oauth2-proxy
+  annotations:
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - oauth.example.com
+      secretName: example-tls
+  rules:
+    - host: oauth.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: oauth2-proxy
+                port:
+                  number: 80

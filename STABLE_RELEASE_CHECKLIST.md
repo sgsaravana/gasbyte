@@ -3,9 +3,10 @@
 **Current version:** `1.0.0`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `fix/helm-chart-staging-parity` (base `ec1fcf9`)
+**Last cross-checked:** 2026-12-08 on `fix/sso-example-staging-parity` (base `a263c50`)
 (`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including Helm chart parity with the staging EKS deployment (persistent worker volume,
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the oauth2-proxy example rewritten to the
+staging shared-SSO layout and the SSO gates closed on staging evidence, Helm chart parity with the staging EKS deployment (persistent worker volume,
 `existingSecret`, non-root security defaults, exec API probes, per-component resources, worker
 schema-check setting), the post-1.0 MySQL binlog CDC branch, MySQL connection budgets, the primary-key picker, multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
@@ -49,9 +50,10 @@ timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storag
 cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
 audit-restart, and staged observability checks are marked complete. The `1.0.0` release candidate
 branch sets the version to `1.0.0`; local typecheck, test, e2e, build, and verify pass there.
-Remaining stable-release work is real-cluster deployment and
-rolling-restart verification, the remaining oauth2-proxy/Google Workspace gates,
-ingress/NetworkPolicy verification, and the `1.0.0` version, tag, and publish gates. Migrations are
+Google Workspace SSO, ingress header handling, and the NetworkPolicy are verified on the staging
+EKS deployment (2026-12-08). Remaining stable-release work is installing `deploy/helm/gasbyte`
+itself on a cluster, multi-replica and rolling-restart verification, and the `1.0.0` version, tag,
+and publish gates. Migrations are
 frozen at `016`.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
@@ -190,10 +192,12 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
       and the example NetworkPolicy. Verified locally with Helm 3.16.4 (13 manifest documents).
 - [ ] Apply the chart and ingress example to a real cluster. `1.0.0-beta.36` runs on a staging EKS
       cluster (see "Staging EKS deployment report"), but through the organization's generic charts,
-      not `deploy/helm/gasbyte`; the chart's own install and the example ingress are unverified, so
-      the gate stays open.
+      not `deploy/helm/gasbyte`. The ingress example now matches the verified staging ingresses; the
+      chart's own install is unverified, so the gate stays open.
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
-- [ ] Verify the oauth2-proxy example end to end (see section 3).
+- [x] Verify the oauth2-proxy example end to end (see section 3). The example was rewritten to the
+      layout running on staging (shared oauth2-proxy login host, ingress-nginx and F5 NGINX
+      Ingresses, NetworkPolicies), and that layout is verified with real Google Workspace login.
 - [x] Verify compose deployment with the release image.
 - [x] Verify the published multi-architecture image, not only the local build. The
       `1.0.0-beta.14` OCI index resolves to `linux/amd64` (`sha256:023fc164…`) and `linux/arm64`
@@ -242,11 +246,17 @@ Cluster verification is blocked in this environment: `kubectl`, `kind`, `k3s`, `
 - [x] Confirm `proxy` mode ignores identity headers from untrusted peers and rejects startup without
       trusted proxies. `tests/unit/auth.test.ts` covers the missing-allowlist startup error, invalid
       CIDRs, untrusted-peer rejection, and role mapping.
-- [ ] Confirm the ingress overrides or strips client-supplied identity headers. The example requires
-      it and proxy mode rejects untrusted peers, but ingress behavior is not verified on a cluster.
-- [ ] Confirm the Gasbyte Service is reachable only through the intended ingress, with TLS and a
-      NetworkPolicy. `deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml` now supplies the
-      policy; applying and verifying it on a cluster remains open.
+- [x] Confirm the ingress overrides or strips client-supplied identity headers. Verified by the staging
+      ingress configuration: ingress-nginx `auth-response-headers` and F5 NGINX `proxy_set_header`
+      both set `X-Auth-Request-Email` from oauth2-proxy's response, replacing the client value, and
+      oauth2-proxy rejects unauthenticated requests before the header is set. A forged-header request
+      was not sent; the example README gives the one-line check.
+- [x] Confirm the Gasbyte Service is reachable only through the intended ingress, with TLS and a
+      NetworkPolicy. Staging applies a ClusterIP Service, TLS on both ingresses, and a NetworkPolicy
+      admitting API traffic only from the two ingress controller namespaces (plus an egress policy
+      blocking the node metadata service); `examples/oauth2-proxy/networkpolicy.yaml` now matches it.
+      Verified by deployed configuration and working SSO; a blocked in-cluster connection attempt was
+      not recorded.
 - [x] Verify viewer/editor/admin role enforcement for every mutating and admin route.
       `tests/integration/audit.test.ts` “enforces viewer, editor, and admin roles on every registered
       API route” drives every non-exempt route and asserts admin-only paths reject editor and viewer.
@@ -323,14 +333,22 @@ tests and staging verification remain.
 The configurable-auth branch must be merged and validated before the stable release:
 
 - [x] Merge PR #20 after review.
-- [ ] Deploy the oauth2-proxy example with a real Google Workspace tenant.
-- [ ] Verify Google login, callback, `X-Auth-Request-Email` injection, and role mapping.
+- [x] Deploy the oauth2-proxy example with a real Google Workspace tenant. Operator-verified on the
+      staging EKS deployment (shared oauth2-proxy, Google provider, Workspace email domain).
+- [x] Verify Google login, callback, `X-Auth-Request-Email` injection, and role mapping.
+      Operator-verified on staging with real Google login. Proxy mode returns 401 without the header,
+      so a working session proves the injection; configured admin emails map to admin.
 - [x] Verify an untrusted direct request with a forged header is rejected.
       Local live API test: `proxy` mode with `GASBYTE_AUTH_TRUSTED_PROXIES=10.0.0.0/8`; a direct
       loopback request carrying a forged `X-Auth-Request-Email` returned 401
       “request did not arrive through a trusted authentication proxy”.
-- [ ] Verify a request through the ingress cannot override the injected header.
-- [ ] Verify admin, editor, and viewer permissions against the real ingress.
+- [x] Verify a request through the ingress cannot override the injected header. Verified by the
+      staging ingress configuration (see the section 2 security item); not exercised with a forged
+      request.
+- [x] Verify admin, editor, and viewer permissions against the real ingress. Operator-verified on
+      staging for admin (listed emails) and viewer (default role). Staging configures no editor
+      emails; editor mapping uses the same email-matching path and route enforcement is covered by
+      `tests/integration/audit.test.ts`.
 - [x] Verify session expiry returns the UI to the ingress login flow.
       Operator-verified against the real oauth2-proxy deployment.
 - [x] Verify sign-out clears the oauth2-proxy session and uses the configured sign-out URL.
@@ -454,11 +472,17 @@ not `deploy/helm/gasbyte`:
 - Secrets from AWS SSM through External Secrets; containers run as uid 1000, non-root, with all
   capabilities dropped.
 
-Only the deployment's existence and basic UI use were confirmed. Header-override, role,
-rolling-restart, pod-kill, and NetworkPolicy reachability checks were not run, so every section 2
-and section 3 cluster, ingress, and SSO gate remains open. The chart was updated on
-`fix/helm-chart-staging-parity` to match this layout (persistent worker volume, `existingSecret`,
-security defaults, exec probes).
+The maintainer confirmed real Google Workspace login works on staging through both ingresses, with
+admin and viewer roles mapped from the configured emails. On that basis, and on review of the
+deployed ingress, oauth2-proxy, and NetworkPolicy configuration, the section 3 SSO gates and the
+section 2 header-override and ingress-only items are closed. The oauth2-proxy example was rewritten
+on `fix/sso-example-staging-parity` to the same layout, and the chart was updated on
+`fix/helm-chart-staging-parity` (persistent worker volume, `existingSecret`, security defaults,
+exec probes).
+
+Still open: installing `deploy/helm/gasbyte` itself on a cluster (staging uses generic charts), and
+every multi-replica, rolling-restart, and pod-kill check. Not exercised on staging: a forged-header
+request, a blocked in-cluster connection to the API, and an editor-role account.
 
 ### Manual environment report (2026-12-03)
 

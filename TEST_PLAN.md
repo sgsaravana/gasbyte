@@ -18,9 +18,11 @@ the evidence is attached.
 
 - Kubernetes 1.29+ with `kubectl` and `helm` available.
 - A CNI that enforces `NetworkPolicy` (k3s default, Calico, or Cilium). kind's default CNI does not.
-- `ingress-nginx` installed and reachable from the test machine. The oauth example uses nginx-specific
-  annotations.
+- `ingress-nginx` (or F5 NGINX Ingress Controller) installed and reachable from the test machine. The
+  oauth example ships an Ingress for each.
 - A default `StorageClass` if you keep the bundled Postgres.
+- A `ReadWriteMany` `StorageClass` (for example EFS, Filestore, or NFS) for the worker volume: the
+  chart refuses `worker.replicas > 1` without one, because workers share offloaded sync state.
 - Ability to create namespaces, deployments, pods, ingresses, and network policies.
 - At least 8 GB RAM free for 2 API, 2 worker, 2 scheduler pods, Postgres, oauth2-proxy, and ingress.
 - Permission to delete and force-delete pods, and to read logs and endpoints.
@@ -37,10 +39,10 @@ the evidence is attached.
 ### Google Workspace
 
 - A Google Cloud project with an OAuth consent screen set to **Internal** for the Workspace domain.
-- An OAuth client of type **Web application** with redirect URI:
+- An OAuth client of type **Web application** with the redirect URI of the shared login host:
 
   ```text
-  https://<HOST>/oauth2/callback
+  https://<OAUTH_HOST>/oauth2/callback
   ```
 
 - Client ID and client secret.
@@ -64,6 +66,9 @@ Export these in every shell. Do not commit the resulting values file.
 export NS=gasbyte
 export HOST=gasbyte.staging.example.com
 export DOMAIN=example.com
+# Shared oauth2-proxy login host; its cookie covers every app under the parent domain.
+export OAUTH_HOST=oauth.staging.example.com
+export RWX_STORAGE_CLASS=efs-sc
 export ADMIN_EMAIL=alice@example.com
 export EDITOR_EMAIL=bob@example.com
 export VIEWER_EMAIL=carol@example.com
@@ -164,6 +169,9 @@ api:
   replicas: 2
 worker:
   replicas: 2
+  persistence:
+    accessMode: ReadWriteMany
+    storageClass: ${RWX_STORAGE_CLASS}
   concurrency: 2
 scheduler:
   replicas: 2
@@ -440,25 +448,29 @@ and configure Gasbyte for the header that layer injects:
 
 ### 5.1 Create the OAuth secret and deploy oauth2-proxy
 
+Skip this if the cluster already runs a shared oauth2-proxy; use its login host as `OAUTH_HOST`.
+
 ```bash
-kubectl -n "$NS" create secret generic oauth2-proxy \
+kubectl create namespace oauth2-proxy --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n oauth2-proxy create secret generic oauth2-proxy \
   --from-literal=client-id="$GOOGLE_CLIENT_ID" \
   --from-literal=client-secret="$GOOGLE_CLIENT_SECRET" \
-  --from-literal=cookie-secret="$(openssl rand -base64 32)" \
+  --from-literal=cookie-secret="$(openssl rand -base64 32 | head -c 32)" \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 Edit `deploy/helm/gasbyte/examples/oauth2-proxy/oauth2-proxy.yaml`:
 
 - `--email-domain=${DOMAIN}`
-- `--redirect-url=https://${HOST}/oauth2/callback`
-- `--whitelist-domain=${HOST}`
+- `--cookie-domain=.${DOMAIN}` and `--whitelist-domain=.${DOMAIN}`
+- `--redirect-url=https://${OAUTH_HOST}/oauth2/callback`
+- the login Ingress host and TLS secret: `${OAUTH_HOST}`
 
 Then apply it:
 
 ```bash
 kubectl apply -f deploy/helm/gasbyte/examples/oauth2-proxy/oauth2-proxy.yaml
-kubectl -n "$NS" rollout status deploy/oauth2-proxy --timeout=5m
+kubectl -n oauth2-proxy rollout status deploy/oauth2-proxy --timeout=5m
 ```
 
 ### 5.2 Upgrade Gasbyte to proxy mode
@@ -475,6 +487,9 @@ api:
   replicas: 2
 worker:
   replicas: 2
+  persistence:
+    accessMode: ReadWriteMany
+    storageClass: ${RWX_STORAGE_CLASS}
   concurrency: 2
 scheduler:
   replicas: 2
@@ -489,7 +504,7 @@ auth:
   defaultRole: viewer
   allowToken: false
   allowUnsafe: false
-  signOutUrl: "https://${HOST}/oauth2/sign_out?rd=https://${HOST}/"
+  signOutUrl: "https://${OAUTH_HOST}/oauth2/sign_out?rd=https%3A%2F%2F${HOST}%2F"
 EOF
 
 helm upgrade --install gasbyte deploy/helm/gasbyte \
@@ -503,8 +518,9 @@ Keep the NetworkPolicy in place.
 
 ### 5.3 Ingress
 
-Edit `deploy/helm/gasbyte/examples/oauth2-proxy/ingress.yaml`: host, TLS secret, and the oauth2-proxy
-Service reference. Apply both documents:
+Edit `deploy/helm/gasbyte/examples/oauth2-proxy/ingress.yaml` (ingress-nginx) or
+`ingress-f5-nginx.yaml` (F5 NGINX): host, TLS secret, `${OAUTH_HOST}` in the sign-in redirect, and the
+oauth2-proxy Service address. Apply it:
 
 ```bash
 kubectl apply -f deploy/helm/gasbyte/examples/oauth2-proxy/ingress.yaml
@@ -611,7 +627,7 @@ Maps to: *Verify session expiry returns the UI to the ingress login flow.*
 ### AUTH-6 — Sign-out
 
 1. Click the UI sign-out control.
-2. Confirm it opens `https://${HOST}/oauth2/sign_out?rd=...`.
+2. Confirm it opens `https://${OAUTH_HOST}/oauth2/sign_out?rd=...`.
 3. Confirm the oauth2-proxy cookie is cleared and the next request redirects to Google.
 
 Note: the user may remain signed in to Google itself; the test is the oauth2-proxy session.
@@ -637,6 +653,9 @@ api:
   replicas: 2
 worker:
   replicas: 2
+  persistence:
+    accessMode: ReadWriteMany
+    storageClass: ${RWX_STORAGE_CLASS}
 scheduler:
   replicas: 2
 auth:
