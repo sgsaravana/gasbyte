@@ -44,9 +44,8 @@ timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storag
 cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
 audit-restart, and staged observability checks are marked complete. The local typecheck and full
 suite pass on beta.33. Remaining stable-release work is real-cluster deployment and rolling-restart
-verification, the oauth2-proxy/Google Workspace gate, ingress/NetworkPolicy verification, browser
-auth checks, and the `1.0.0` version, tag, and publish gates. The beta.12 migration rerun stays open
-until migrations freeze.
+verification, the oauth2-proxy/Google Workspace gate, ingress/NetworkPolicy verification, and the
+`1.0.0` version, tag, and publish gates. Migrations are frozen at `016`.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -237,7 +236,12 @@ Cluster verification is blocked in this environment: `kubectl`, `kind`, `k3s`, `
 - [x] Verify viewer/editor/admin role enforcement for every mutating and admin route.
       `tests/integration/audit.test.ts` “enforces viewer, editor, and admin roles on every registered
       API route” drives every non-exempt route and asserts admin-only paths reject editor and viewer.
-- [ ] Verify token, proxy, and none modes through the browser UI, including session expiry and sign-out.
+- [x] Verify token, proxy, and none modes through the browser UI, including session expiry and sign-out.
+      Local WebKit run on beta.33: `none` loaded without a prompt; `token` prompted, accepted the
+      configured API token, and sign-out cleared it; `proxy` loaded through a local header-injecting
+      proxy with no token prompt, showed the ingress retry screen after the identity header was
+      removed, and sign-out navigated to the configured sign-out URL. The real oauth2-proxy path
+      remains covered by section 3.
 - [x] Verify secret encryption, `secret://` resolution, and log redaction. Secret values are encrypted
       before storage, `GET /api/secrets` returns only name and kind, and the API and audit tests assert
       values never appear in responses or audit rows.
@@ -307,7 +311,10 @@ The configurable-auth branch must be merged and validated before the stable rele
 - [x] Merge PR #20 after review.
 - [ ] Deploy the oauth2-proxy example with a real Google Workspace tenant.
 - [ ] Verify Google login, callback, `X-Auth-Request-Email` injection, and role mapping.
-- [ ] Verify an untrusted direct request with a forged header is rejected.
+- [x] Verify an untrusted direct request with a forged header is rejected.
+      Local live API test: `proxy` mode with `GASBYTE_AUTH_TRUSTED_PROXIES=10.0.0.0/8`; a direct
+      loopback request carrying a forged `X-Auth-Request-Email` returned 401
+      “request did not arrive through a trusted authentication proxy”.
 - [ ] Verify a request through the ingress cannot override the injected header.
 - [ ] Verify admin, editor, and viewer permissions against the real ingress.
 - [ ] Verify session expiry returns the UI to the ingress login flow.
@@ -321,7 +328,9 @@ The configurable-auth branch must be merged and validated before the stable rele
       Port-forward transport itself was not exercised.
 - [x] Verify Helm renders with `auth.mode=proxy` and no `apiToken`. The CI proxy render omits
       `apiToken`; the chart only requires it when `auth.mode=token`.
-- [ ] Confirm the browser UI has no token prompt in proxy mode and still prompts in token mode.
+- [x] Confirm the browser UI has no token prompt in proxy mode and still prompts in token mode.
+      WebKit on beta.33: the proxy dashboard had no token input; token mode showed the API token
+      prompt and accepted the configured token.
 
 ## 4. Deferral register
 
@@ -351,6 +360,8 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | `main` | `360b171` | Version `1.0.0-beta.33`. |
 | Type check | `bun run typecheck` | Pass. |
 | Full suite | `bun test` | Pass: 252 tests across 30 files; 232 pass, 20 skipped, 0 fail; 37.32s. |
+| Auth UI | Local WebKit against `none`, `token`, and a header-injecting `proxy` | Pass: no prompt in `none`/`proxy`, token prompt in `token`, proxy expiry and sign-out verified. |
+| Forged proxy header | Direct loopback request to a proxy-mode API with an untrusted peer | Pass: rejected with 401. |
 
 These are local checks on the beta.33 release commit. The section 5 `1.0.0` gates remain open and
 must be rerun on the final stable-release commit.
