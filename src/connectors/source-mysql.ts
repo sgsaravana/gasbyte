@@ -22,6 +22,7 @@ import {
   connectMysql,
   databaseName,
   isCursorCandidate,
+  mysqlConnectionBudget,
   mysqlConnectionSchema,
   qualified,
   quoteIdent,
@@ -89,6 +90,13 @@ const spec: ConnectorSpec = {
       user: { type: "string", description: "Bare username; grant it for '%' or the client address. Do not append @host." },
       password: { type: "string", format: "password" },
       ssl: { type: "boolean", default: false },
+      max_connections: {
+        type: "integer",
+        minimum: 2,
+        title: "Max connections",
+        description:
+          "Maximum simultaneous MySQL connections this source may use during a sync. When set, it overrides the app's default stream concurrency; leave it empty to use the default. Set it below the account's MAX_USER_CONNECTIONS. If the destination uses the same account, set the budget on both; Gasbyte combines them and reserves one connection for DDL. Worker concurrency multiplies this budget.",
+      },
       schemas: { type: "array", items: { type: "string" } },
       batch_size: { type: "integer", default: 1000 },
       include_views: { type: "boolean", default: true },
@@ -500,6 +508,7 @@ export const sourceMysql: SourceConnector = {
   spec,
   check,
   discover,
+  connectionBudget: mysqlConnectionBudget,
   countRecords,
   read,
 };

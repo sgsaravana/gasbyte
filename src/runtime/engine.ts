@@ -30,6 +30,7 @@ import type { SecretBox } from "../core/crypto.ts";
 import { getDestinationConnector, resolveSourceConnector } from "../connectors/registry.ts";
 import { maybeCheckSchema } from "./schema.ts";
 import { mapLimit, prefetch } from "./concurrency.ts";
+import { assertCdcStreamCount, resolveStreamConcurrency } from "./connection-budget.ts";
 import type { BlobStore } from "./blob-store.ts";
 import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
 import { runTransforms, type TransformRunSummary } from "./transforms.ts";
@@ -149,10 +150,24 @@ export async function runSync(
     const selected = bundle.streams.filter((row) => row.selected);
     if (selected.length === 0) throw new ConnectorError("config", "connection has no selected streams");
 
-    const streamConcurrency = Math.max(
+    const requestedStreamConcurrency =
+      deps.streamConcurrency ?? Number(process.env.GASBYTE_STREAM_CONCURRENCY ?? 4);
+    const connectionBudgets = [
+      source.connectionBudget?.(resolved.sourceConfig),
+      destination.connectionBudget?.(resolved.destinationConfig),
+    ];
+    const streamConcurrency = resolveStreamConcurrency(requestedStreamConcurrency, connectionBudgets);
+    if (source.spec.capabilities.cdc) assertCdcStreamCount(selected.length, connectionBudgets);
+    const defaultStreamConcurrency = Math.max(
       1,
-      Math.min(deps.streamConcurrency ?? Number(process.env.GASBYTE_STREAM_CONCURRENCY ?? 4), 32),
+      Math.min(Number.isFinite(requestedStreamConcurrency) ? requestedStreamConcurrency : 4, 32),
     );
+    if (streamConcurrency !== defaultStreamConcurrency) {
+      send(
+        "INFO",
+        `stream concurrency set to ${streamConcurrency} by the connector max_connections budget`,
+      );
+    }
     const requestedPrefetch = deps.prefetchBatches ?? Number(process.env.GASBYTE_PREFETCH_BATCHES ?? 1);
     const prefetchBatches = Number.isFinite(requestedPrefetch)
       ? Math.max(0, Math.min(Math.floor(requestedPrefetch), 8))

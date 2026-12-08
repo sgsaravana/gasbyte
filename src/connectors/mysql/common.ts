@@ -1,6 +1,6 @@
 import { createConnection, type Connection, type ConnectionOptions } from "mysql2/promise";
 import { z } from "zod";
-import type { JsonSchema } from "../../core/types.ts";
+import type { ConnectionBudget, JsonObject, JsonSchema } from "../../core/types.ts";
 import { ConnectorError } from "../../core/errors.ts";
 
 export const mysqlConnectionSchema = z
@@ -12,6 +12,7 @@ export const mysqlConnectionSchema = z
     user: z.string().min(1).optional(),
     password: z.string().optional(),
     ssl: z.boolean().optional(),
+    max_connections: z.number().int().min(2).max(10_000).optional(),
   })
   .refine((value) => Boolean(value.url) || Boolean(value.host && value.database && value.user), {
     message: "provide either url or host, database and user",
@@ -86,6 +87,41 @@ export function mysqlConnectionOptions(config: MysqlConnectionConfig): Connectio
     supportBigNumbers: true,
     bigNumberStrings: true,
     multipleStatements: false,
+  };
+}
+
+/** Identity used to combine source and destination budgets for one account. */
+export function mysqlAccountKey(config: MysqlConnectionConfig): string {
+  const options = mysqlConnectionOptions(config);
+  const host = String(options.host ?? "localhost").toLowerCase();
+  const port = options.port ?? 3306;
+  return `${host}:${port}/${options.user ?? ""}`;
+}
+
+/**
+ * A MySQL source or destination holds one connection per active stream and
+ * needs one more transiently for DDL/schema work. `max_connections` is the
+ * account-wide cap the sync must fit inside.
+ */
+export function mysqlConnectionBudget(config: JsonObject): ConnectionBudget {
+  const parsed = mysqlConnectionSchema.parse(config);
+  return {
+    account: mysqlAccountKey(parsed),
+    maxConnections: parsed.max_connections,
+    perStream: 1,
+    transientConnections: 1,
+  };
+}
+
+/** CDC reads all streams through one replication connection. */
+export function mysqlCdcConnectionBudget(config: JsonObject): ConnectionBudget {
+  const parsed = mysqlConnectionSchema.parse(config);
+  return {
+    account: mysqlAccountKey(parsed),
+    maxConnections: parsed.max_connections,
+    fixedConnections: 1,
+    perStream: 0,
+    transientConnections: 1,
   };
 }
 

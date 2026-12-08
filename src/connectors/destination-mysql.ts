@@ -18,6 +18,7 @@ import { safeTableName } from "../core/catalog.ts";
 import {
   connectMysql,
   databaseName,
+  mysqlConnectionBudget,
   mysqlConnectionSchema,
   qualified,
   quoteIdent,
@@ -55,6 +56,13 @@ const spec: ConnectorSpec = {
       user: { type: "string", description: "Bare username; grant it for '%' or the client address. Do not append @host." },
       password: { type: "string", format: "password" },
       ssl: { type: "boolean", default: false },
+      max_connections: {
+        type: "integer",
+        minimum: 2,
+        title: "Max connections",
+        description:
+          "Maximum simultaneous MySQL connections this destination may use during a sync. When set, it overrides the app's default stream concurrency; leave it empty to use the default. Set it below the account's MAX_USER_CONNECTIONS. If the source uses the same account, set the budget on both; Gasbyte combines them and reserves one connection for DDL. Worker concurrency multiplies this budget.",
+      },
       schema: { type: "string", description: "Destination database; defaults to the connection database" },
       prefix: { type: "string", default: "" },
       batch_size: { type: "integer", default: 1000 },
@@ -766,6 +774,7 @@ export { jsonTableSource as mysqlJsonTableSource, supportsJsonTable };
 export const destinationMysql: DestinationConnector = {
   spec,
   check,
+  connectionBudget: mysqlConnectionBudget,
   beginStream,
   writeBatch: write,
   finishStream,
