@@ -10,10 +10,9 @@
 
 ## Release plan sync
 
-- Before every push, cross-check the branch against `PLAN.md`, `PRD.md`, and
-  `IMPLEMENTATION.md` for changes to scope, roadmap status, supported matrices, or release gates.
-- Update `STABLE_RELEASE_CHECKLIST.md` before the push. At minimum refresh its last-reviewed
-  stamp; also change every affected blocker, scope decision, deferral, or release gate.
+- Before every push, cross-check the branch against `documentation/PLAN.md`,
+  `documentation/PRD.md`, and `documentation/IMPLEMENTATION.md` for changes to scope, roadmap status,
+  supported matrices, or release gates.
 - Never present deferred or partially implemented work as stable-release ready.
 
 ## Branches

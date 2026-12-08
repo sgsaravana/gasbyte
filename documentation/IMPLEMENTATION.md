@@ -147,7 +147,7 @@ Benchmark results on a 4 vCPU / 3.8 GiB host with an embedded Postgres:
 The v1 throughput commitment was re-baselined to roughly 26k rows/s for this workload; set-based
 writes and prefetch lift batch 5,000–10,000 to about 49k. The remaining bottleneck is JSON row
 construction and destination insertion, not memory. Binary/columnar transport is the next
-optimization path. Capacity guidance is published in [`README.md`](README.md).
+optimization path. Capacity guidance is published in [`README.md`](../README.md).
 
 Not executed here: browser interaction, container orchestration, cluster rendering, and identity
 provider integration.

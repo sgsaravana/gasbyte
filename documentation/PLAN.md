@@ -104,6 +104,7 @@ or integration tests where possible; they are not claimed as visually or operati
 |---|---|---|---|
 | External transform runner | Medium | Isolated runtime | Project build runs after sync; failures reported separately |
 | Independent transform scheduling | Medium | Transform scheduler | Models run without a preceding sync |
+| Event triggers | High | Durable event outbox and delivery dispatcher | Sync lifecycle and post-load events delivered at least once to scoped webhook, chat, and incident sinks with signatures, retries, delivery visibility, and replay; see [`EVENT_TRIGGERS.md`](EVENT_TRIGGERS.md) |
 | Data contracts | Low | Schema registry or local contract store | Violation blocks promotion |
 | Agent integration protocol | Medium | API capability surface | List failed runs, inspect schema, and trigger retry |
 | Reverse extract/load | Low | Destination-side reader | One destination adapter reused with field mapping |
@@ -121,9 +122,9 @@ or integration tests where possible; they are not claimed as visually or operati
 2. **Remove operational limits:** multi-workspace isolation, HA failover, and cluster runner.
 3. **Improve throughput:** binary transport and set-based destination writes against a controlled
    benchmark.
-4. **Ship add-ons by user pull:** transform runtime, contracts, agent integration, reverse load,
-   streaming destinations, declarative reconciliation, identity federation, edge packaging,
-   additional destinations.
+4. **Ship add-ons by user pull:** event triggers, transform runtime, contracts, agent integration,
+   reverse load, streaming destinations, declarative reconciliation, identity federation, edge
+   packaging, additional destinations.
 5. **Only then** pursue low-priority billing-grade metering and credit estimation.
 
 ## 6. Risks and mitigations

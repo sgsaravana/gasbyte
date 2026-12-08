@@ -8,7 +8,7 @@ const MIGRATIONS_DIR = fileURLToPath(new URL("../../src/db/migrations/", import.
 /**
  * Rollback policy: an older image runs on the newer schema, so shipped migrations
  * must be additive or constraint-relaxing. Dropping tables/columns, deleting rows,
- * truncating, or renaming makes an image rollback unsafe; update ROLLBACK.md and the
+ * truncating, or renaming makes an image rollback unsafe; update documentation/ROLLBACK.md and the
  * release plan before shipping one.
  */
 const DESTRUCTIVE_STATEMENTS: { label: string; pattern: RegExp }[] = [

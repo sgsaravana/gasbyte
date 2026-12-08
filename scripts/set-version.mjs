@@ -47,10 +47,10 @@ update("deploy/helm/gasbyte/values.yaml", /^  repository:.*$/m, `  repository: $
 update("deploy/helm/gasbyte/values.yaml", /^  tag:.*$/m, `  tag: "${version}"`);
 
 update("README.md", /^\*\*Status:\*\* `[^`]+`/m, `**Status:** \`${version}\``);
-update("PLAN.md", /^\*\*Current version:\*\* .*$/m, `**Current version:** ${version}`);
-update("PLAN.md", /^## 3\. Current release — .*$/m, `## 3. Current release — ${version}`);
-update("PRD.md", /^\*\*Version:\*\* .*$/m, `**Version:** ${version}`);
-update("PRD.md", /The current `[^`]+` build/m, `The current \`${version}\` build`);
-update("IMPLEMENTATION.md", /^\*\*Status:\*\* `[^`]+`/m, `**Status:** \`${version}\``);
+update("documentation/PLAN.md", /^\*\*Current version:\*\* .*$/m, `**Current version:** ${version}`);
+update("documentation/PLAN.md", /^## 3\. Current release — .*$/m, `## 3. Current release — ${version}`);
+update("documentation/PRD.md", /^\*\*Version:\*\* .*$/m, `**Version:** ${version}`);
+update("documentation/PRD.md", /The current `[^`]+` build/m, `The current \`${version}\` build`);
+update("documentation/IMPLEMENTATION.md", /^\*\*Status:\*\* `[^`]+`/m, `**Status:** \`${version}\``);
 
 console.log(`set ${version} (${image}) in ${changed.length} files`);
