@@ -3,8 +3,8 @@
 **Current version:** `1.0.0`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `feature/mysql-cdc` (base `e0daec9`)
-(`1.0.0`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-08 on `feature/mysql-cdc` (base `e703246`)
+(`1.0.0-beta.34`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the post-1.0 MySQL binlog CDC branch, multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
@@ -365,7 +365,7 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 
 | Check | Evidence | Result |
 |---|---|---|
-| Base | `e0daec9` | `main` at version `1.0.0`. |
+| Base | `e703246` | `main` at version `1.0.0-beta.34`. |
 | Type check | `bun run typecheck` | Pass. |
 | Full suite | `bun test` | Pass: 273 tests across 33 files; 268 pass, 5 skipped, 0 fail; 38.09s (live MariaDB). |
 | Stream validation | `bun test tests/unit/stream-validation.test.ts` | Pass: 5 tests. |
