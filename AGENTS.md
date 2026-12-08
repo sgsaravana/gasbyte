@@ -8,11 +8,11 @@
 - **Never commit or push directly on `main`, even if the user asks.** Stop, ask the user, and require
   a second explicit confirmation before doing so; otherwise create a branch.
 
-## Release plan sync
+## Documentation sync
 
-- Before every push, cross-check the branch against `documentation/PLAN.md`,
-  `documentation/PRD.md`, and `documentation/IMPLEMENTATION.md` for changes to scope, roadmap status,
-  supported matrices, or release gates.
+- When a change alters scope, roadmap status, supported matrices, or release gates, update
+  `documentation/PLAN.md`, `documentation/PRD.md`, or `documentation/IMPLEMENTATION.md` in the same
+  change.
 - Never present deferred or partially implemented work as stable-release ready.
 
 ## Branches
