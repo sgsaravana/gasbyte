@@ -188,9 +188,10 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Render the Helm chart with stable values and parse every manifest. CI runs `helm lint` and
       renders token and proxy values, then `scripts/verify-manifests.ts` parses both renders, Compose,
       and the example NetworkPolicy. Verified locally with Helm 3.16.4 (13 manifest documents).
-- [ ] Apply the chart and ingress example to a real cluster. The chart was reported deployed on an
-      existing EKS cluster behind shared Google Workspace SSO, but the provided ingress example was
-      not applied and the result was not verified; the gate stays open.
+- [ ] Apply the chart and ingress example to a real cluster. `1.0.0-beta.36` runs on a staging EKS
+      cluster (see "Staging EKS deployment report"), but through the organization's generic charts,
+      not `deploy/helm/gasbyte`; the chart's own install and the example ingress are unverified, so
+      the gate stays open.
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
 - [ ] Verify the oauth2-proxy example end to end (see section 3).
 - [x] Verify compose deployment with the release image.
@@ -437,6 +438,27 @@ the final release commit.
 | Local checks on `main` | `bun run typecheck`; `bun test`; `bun run build`; `helm lint`; `helm template`; `verify-manifests` | Pass: 212 tests (194 pass, 18 live-service skipped), unminified build 1,020.56 kB, 13 manifest documents parse. |
 | Beta 15 prerequisite | [Release run 47078142625](https://github.com/sgsaravana/gasbyte/actions/runs/47078142625) | Pass: shipped the RDS `rds_replication` CDC preflight fix; no schema change. |
 | Version-bump CI | No workflow run for `c3c6b76` | The release workflow pushes with `GITHUB_TOKEN`; the tag run passed. |
+
+### Staging EKS deployment report (2026-12-08)
+
+The maintainer confirmed `1.0.0-beta.36` is deployed and usable on a staging EKS cluster. The
+deployment uses the organization's generic Deployment and StatefulSet charts with Gasbyte values,
+not `deploy/helm/gasbyte`:
+
+- API and scheduler as Deployments; one worker as a StatefulSet with a 10Gi gp3 volume at
+  `/app/data` and a 300s termination grace period.
+- `auth.mode=proxy` behind two internal nginx ingresses that call oauth2-proxy (Google Workspace)
+  and set `X-Auth-Request-Email`; bearer tokens disabled; TLS from a wildcard certificate.
+- NetworkPolicies admitting API traffic only from the two ingress namespaces and blocking egress
+  to the node metadata service; exec API probes.
+- Secrets from AWS SSM through External Secrets; containers run as uid 1000, non-root, with all
+  capabilities dropped.
+
+Only the deployment's existence and basic UI use were confirmed. Header-override, role,
+rolling-restart, pod-kill, and NetworkPolicy reachability checks were not run, so every section 2
+and section 3 cluster, ingress, and SSO gate remains open. The chart was updated on
+`fix/helm-chart-staging-parity` to match this layout (persistent worker volume, `existingSecret`,
+security defaults, exec probes).
 
 ### Manual environment report (2026-12-03)
 
