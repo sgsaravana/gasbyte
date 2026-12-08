@@ -177,6 +177,6 @@ Versions are phase-scoped (`0.x.0-mvp`). A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.0.0-beta.34` build passes the above gates with 268 automated tests. It implements batch and
+The current `1.0.0-beta.34` build passes the above gates with 273 automated tests. It implements batch and
 CDC ingestion for the relational path, quality checks, SQL transforms, lineage, and usage reporting.
 The remaining scope is tracked in [`PLAN.md`](PLAN.md).

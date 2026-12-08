@@ -157,10 +157,33 @@ async function discover(config: JsonObject): Promise<Catalog> {
        order by table_schema, table_name, seq_in_index`,
       schemas,
     );
+    // Some MySQL-compatible gateways expose PRIMARY in constraint metadata but
+    // not in STATISTICS. Merge both so discovered streams always carry the key.
+    let constraintKeys: KeyRow[] = [];
+    try {
+      [constraintKeys] = await client.query<KeyRow[]>(
+        `select tc.table_schema as \`table_schema\`, tc.table_name as \`table_name\`, kcu.column_name as \`column_name\`
+         from information_schema.table_constraints tc
+         join information_schema.key_column_usage kcu
+           on kcu.constraint_schema = tc.constraint_schema
+          and kcu.constraint_name = tc.constraint_name
+          and kcu.table_schema = tc.table_schema
+          and kcu.table_name = tc.table_name
+         where tc.constraint_type = 'PRIMARY KEY' and tc.table_schema in (${schemaParams})
+         order by tc.table_schema, tc.table_name, kcu.ordinal_position`,
+        schemas,
+      );
+    } catch {
+      // STATISTICS already supplied any keys this server exposes.
+    }
 
     const primaryKeys = new Map<string, string[]>();
-    for (const row of keys) {
+    const seenKeys = new Set<string>();
+    for (const row of [...keys, ...constraintKeys]) {
       const key = `${row.table_schema}.${row.table_name}`;
+      const identity = `${key}.${row.column_name}`;
+      if (seenKeys.has(identity)) continue;
+      seenKeys.add(identity);
       primaryKeys.set(key, [...(primaryKeys.get(key) ?? []), row.column_name]);
     }
 

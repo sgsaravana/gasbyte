@@ -212,6 +212,7 @@ export interface ConnectionDetailRow extends ConnectionSummary {
   auto_backfill: boolean;
   next_run_at: string | null;
   last_schema_check_at: string | null;
+  discovered_catalog: Catalog | null;
   pending_catalog: unknown | null;
 }
 
