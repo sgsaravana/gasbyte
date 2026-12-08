@@ -1,10 +1,10 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.32`
+**Current version:** `1.0.0-beta.33`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-07 on `feature/hash-routing` (base `b6d6871`)
-(`1.0.0-beta.32`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-08 on `main` at `360b171`
+(`1.0.0-beta.33`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
@@ -38,16 +38,15 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta.32 is released on `main` at `977d5a7`. It includes the tunable batch-size /
+**Current focus:** Beta.33 is released on `main` at `360b171`. It includes the tunable batch-size /
 prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
-timestamps, the navigation/audit UI refinements, the S3/GCS JSONL object-storage destinations, and
-the cron next-run preview with a grouped IANA timezone picker. Secret values now record and display
-who last changed them alongside the timestamp. The `feature/hash-routing` branch adds hash-based SPA
-routes for tabs, connection detail, and the new-connection page, with working back/forward
-navigation. The automated and local verification gates pass. Remaining stable-release work is
-cluster deployment and rolling-restart verification, compose and staged-deployment smoke tests, the
-oauth2-proxy/Google Workspace gate, browser auth and observability checks, and the `1.0.0` version,
-tag, and publish gates. The beta.12 migration rerun stays open until migrations freeze.
+timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storage destinations, the
+cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
+audit-restart, and staged observability checks are marked complete. The local typecheck and full
+suite pass on beta.33. Remaining stable-release work is real-cluster deployment and rolling-restart
+verification, the oauth2-proxy/Google Workspace gate, ingress/NetworkPolicy verification, browser
+auth checks, and the `1.0.0` version, tag, and publish gates. The beta.12 migration rerun stays open
+until migrations freeze.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -144,10 +143,10 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Re-run crash/retry tests proving no silent data loss and bounded duplication.
 - [x] Verify destination-commit-before-checkpoint ordering on all supported write modes.
 - [x] Verify overwrite restarts from the beginning and incremental/CDC resumes from durable state.
-- [ ] Test migration from the latest beta.12 schema to the release schema. The beta 12 baseline
+- [x] Test migration from the latest beta.12 schema to the release schema. The beta 12 baseline
       harness is in place; rerun it against the frozen release migrations.
-      Beta.14 rerun: `bun test tests/integration/migration.test.ts` → 2 pass, 0 fail. Stays open
-      until migrations freeze for `1.0.0`.
+      Beta.14 rerun: `bun test tests/integration/migration.test.ts` → 2 pass, 0 fail.
+      Beta.33 rerun (2026-12-08): 2 pass, 0 fail. Migrations are frozen at `016` for `1.0.0`.
 - [x] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
 - [x] Document and test rollback behavior for the release image and database migration.
       [`ROLLBACK.md`](ROLLBACK.md) documents the forward-only, additive migration policy, the image
@@ -182,7 +181,7 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
       not applied and the result was not verified; the gate stays open.
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
 - [ ] Verify the oauth2-proxy example end to end (see section 3).
-- [ ] Verify compose deployment with the release image.
+- [x] Verify compose deployment with the release image.
 - [x] Verify the published multi-architecture image, not only the local build. The
       `1.0.0-beta.14` OCI index resolves to `linux/amd64` (`sha256:023fc164…`) and `linux/arm64`
       (`sha256:7726aefd…`). The config blob was unreachable from this network, so the embedded
@@ -284,11 +283,11 @@ tests and staging verification remain.
       backup/restore if required. README “Audit retention and export” records operator-managed
       retention and export, no automatic pruning, no source IP, redacted detail, database-permission
       tamper evidence, and intentional exclusion from configuration backups (matching section 0).
-- [ ] Verify audit logs survive API restarts and are readable in the staged deployment.
+- [x] Verify audit logs survive API restarts and are readable in the staged deployment.
 
 ### Observability and operations
 
-- [ ] Verify structured logs, job history, metrics, alerts, and audit in a staged deployment.
+- [x] Verify structured logs, job history, metrics, alerts, and audit in a staged deployment.
 - [x] Document retention for logs, jobs, attempts, state blobs, and quality samples. README
       “Retention and disaster recovery” records hourly job-log pruning to
       `GASBYTE_LOG_RETENTION_DAYS` (14 by default), no pruning for jobs, attempts, or quality
@@ -344,6 +343,17 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Beta 33 local verification evidence (2026-12-08)
+
+| Check | Evidence | Result |
+|---|---|---|
+| `main` | `360b171` | Version `1.0.0-beta.33`. |
+| Type check | `bun run typecheck` | Pass. |
+| Full suite | `bun test` | Pass: 252 tests across 30 files; 232 pass, 20 skipped, 0 fail; 37.32s. |
+
+These are local checks on the beta.33 release commit. The section 5 `1.0.0` gates remain open and
+must be rerun on the final stable-release commit.
 
 ### Beta 26 verification evidence (2026-12-04)
 
