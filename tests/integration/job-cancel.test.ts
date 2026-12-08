@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { FastifyInstance } from "fastify";
 import type { TestEnv } from "../helpers/env.ts";
-import { destCount, startEnv } from "../helpers/env.ts";
+import { destCount, startEnv, tableExists } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
 import { runTransforms } from "../../src/runtime/transforms.ts";
@@ -129,7 +129,12 @@ describe("job cancellation", () => {
     const worker = processNextJob({ db: env.db, secretBox: env.secretBox, logToConsole: false, batchSize: 1 });
     await waitFor(async () => {
       const row = await env.db.query<{ status: string }>("select status from jobs where id = $1", [job.id]);
-      return row.rows[0]?.status === "running" && (await destCount(env, "users", "cancel_dest")) > 0;
+      // The job is marked running before the destination table exists; counting first would throw.
+      return (
+        row.rows[0]?.status === "running" &&
+        (await tableExists(env, "cancel_dest", "users")) &&
+        (await destCount(env, "users", "cancel_dest")) > 0
+      );
     });
 
     const cancel = await app.inject({
