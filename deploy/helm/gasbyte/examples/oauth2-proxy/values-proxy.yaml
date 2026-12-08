@@ -15,12 +15,13 @@ apiToken: ""
 auth:
   mode: proxy
   header: X-Auth-Request-Email
-  # Replace with the CIDR your ingress-nginx controller pods use. Use * only
-  # when the Service is otherwise unreachable (for example with a NetworkPolicy).
+  # The pod network the ingress controllers run in (for example the cluster VPC CIDR).
+  # networkpolicy.yaml then narrows API access to the ingress controller namespaces.
   trustedProxies: "10.0.0.0/8"
   adminEmails: "alice@example.com"
   editorEmails: "*@example.com"
   defaultRole: viewer
   # CLI access via kubectl port-forward: set true and configure apiToken.
   allowToken: false
-  signOutUrl: "https://gasbyte.example.com/oauth2/sign_out?rd=https://gasbyte.example.com/"
+  # Clears the shared oauth2-proxy session, then returns to Gasbyte (which starts a new login).
+  signOutUrl: "https://oauth.example.com/oauth2/sign_out?rd=https%3A%2F%2Fgasbyte.example.com%2F"

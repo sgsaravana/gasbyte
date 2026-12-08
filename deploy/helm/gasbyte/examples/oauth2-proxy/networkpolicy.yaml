@@ -1,16 +1,17 @@
-# Example NetworkPolicy for the Gasbyte API.
+# NetworkPolicies for the gasbyte namespace. Requires a CNI that enforces them (Calico, Cilium, the
+# AWS VPC CNI with network policy enabled, and similar).
 #
-# The Helm chart does not ship a NetworkPolicy. Apply this after the ingress
-# example so the API Service is reachable only through the ingress controller,
-# with TLS terminated at the ingress and the oauth2-proxy auth subrequest.
-# Requires a CNI that enforces NetworkPolicy (Calico, Cilium, and similar).
+# - api-from-ingress-only: the API trusts X-Auth-Request-Email, so any other pod that could reach it
+#   could pose as an admin. Only the ingress controllers' namespaces may connect, on 3000. List every
+#   controller namespace that serves Gasbyte (both, if you apply ingress.yaml and ingress-f5-nginx.yaml).
+# - egress-no-node-metadata: connectors may reach any outside database or API, but not the node
+#   metadata service; the Singer connector runs commands and must not read the node's cloud credentials.
 #
-# Adjust the namespace label if the ingress controller runs elsewhere. The
-# chart's API probes are exec, so this policy does not affect them.
+# The chart's API probes are exec, so these policies do not affect them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: gasbyte-api-ingress
+  name: api-from-ingress-only
   namespace: gasbyte
 spec:
   podSelector:
@@ -24,6 +25,37 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: nginx-ingress
       ports:
         - protocol: TCP
           port: 3000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-no-node-metadata
+  namespace: gasbyte
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32

@@ -282,14 +282,15 @@ GASBYTE_AUTH_SIGN_OUT_URL=https://sso.example.com/oauth2/sign_out
 The public `GET /api/auth/config` endpoint tells the web UI whether to ask for a token or rely on
 the ingress identity.
 
-A complete nginx-ingress + oauth2-proxy Google Workspace example, including the
-manifests that inject `X-Auth-Request-Email`, is in
+A complete Google Workspace example with a shared oauth2-proxy, Ingresses for ingress-nginx and F5
+NGINX that set `X-Auth-Request-Email`, and NetworkPolicies, is in
 [`deploy/helm/gasbyte/examples/oauth2-proxy/`](deploy/helm/gasbyte/examples/oauth2-proxy/README.md).
 
 The Helm chart does not ship a NetworkPolicy. To keep the API Service reachable only through the
 ingress, apply
 [`deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml`](deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml)
-and confirm the ingress namespace label, TLS, and readiness probes in your cluster. Proxy mode also
+and confirm the ingress controller namespace labels and TLS in your cluster (the chart's API probes are
+exec, so the policy does not affect them). Proxy mode also
 rejects the identity header from any peer outside `GASBYTE_AUTH_TRUSTED_PROXIES`, so a direct pod
 connection cannot impersonate a user even if the network policy is missing.
 

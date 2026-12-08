@@ -1,0 +1,48 @@
+# Gasbyte behind F5 NGINX Ingress Controller (nginx.org annotations), for clusters that run it instead
+# of, or next to, ingress-nginx. Same flow as ingress.yaml: an auth subrequest to the shared
+# oauth2-proxy, a redirect to oauth.example.com when signed out, and proxy_set_header replacing any
+# client-sent X-Auth-Request-Email with the value oauth2-proxy returned.
+#
+# The snippets need the controller started with -enable-snippets. The TLS secret must exist in this
+# namespace: unlike ingress-nginx, F5 NGINX rejects the TLS handshake instead of using a default cert.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gasbyte-f5-nginx
+  namespace: gasbyte
+  annotations:
+    nginx.org/server-snippets: |
+      location = /_oauth2_auth {
+        internal;
+        proxy_pass http://oauth2-proxy.oauth2-proxy.svc.cluster.local/oauth2/auth;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI $request_uri;
+      }
+      location @oauth2_redirect {
+        return 302 https://oauth.example.com/oauth2/start?rd=$scheme://$host$request_uri;
+      }
+    nginx.org/location-snippets: |
+      auth_request /_oauth2_auth;
+      error_page 401 = @oauth2_redirect;
+      auth_request_set $auth_user $upstream_http_x_auth_request_user;
+      auth_request_set $auth_email $upstream_http_x_auth_request_email;
+      proxy_set_header X-Auth-Request-User $auth_user;
+      proxy_set_header X-Auth-Request-Email $auth_email;
+spec:
+  ingressClassName: nginx-f5
+  tls:
+    - hosts:
+        - gasbyte.example.com
+      secretName: example-tls
+  rules:
+    - host: gasbyte.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gasbyte
+                port:
+                  number: 3000

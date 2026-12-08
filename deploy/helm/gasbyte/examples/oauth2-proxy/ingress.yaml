@@ -1,47 +1,25 @@
-# Replace gasbyte.example.com and the TLS secret with your values.
+# Gasbyte behind ingress-nginx (the community controller, ingressClassName nginx).
+# Replace gasbyte.example.com, oauth.example.com, and the TLS secret with your values.
 #
-# The /oauth2 ingress is intentionally unauthenticated so oauth2-proxy can
-# handle the login callback. The app ingress delegates authentication to
-# oauth2-proxy and copies X-Auth-Request-Email onto the request to Gasbyte.
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: gasbyte-oauth2
-  namespace: gasbyte
-spec:
-  ingressClassName: nginx
-  tls:
-    - hosts:
-        - gasbyte.example.com
-      secretName: gasbyte-example-tls
-  rules:
-    - host: gasbyte.example.com
-      http:
-        paths:
-          - path: /oauth2
-            pathType: Prefix
-            backend:
-              service:
-                name: oauth2-proxy
-                port:
-                  number: 4180
----
+# Every request is checked against the shared oauth2-proxy first. Signed-out users are sent to
+# oauth.example.com to log in. auth-response-headers makes nginx set X-Auth-Request-Email from
+# oauth2-proxy's answer, replacing any value the client sent.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: gasbyte
   namespace: gasbyte
   annotations:
-    nginx.ingress.kubernetes.io/auth-url: "http://oauth2-proxy.gasbyte.svc.cluster.local:4180/oauth2/auth"
-    nginx.ingress.kubernetes.io/auth-signin: "https://$host/oauth2/start?rd=$escaped_request_uri"
-    nginx.ingress.kubernetes.io/auth-response-headers: "X-Auth-Request-Email,X-Auth-Request-User"
+    nginx.ingress.kubernetes.io/auth-url: "http://oauth2-proxy.oauth2-proxy.svc.cluster.local/oauth2/auth"
+    nginx.ingress.kubernetes.io/auth-signin: "https://oauth.example.com/oauth2/start?rd=$scheme://$host$request_uri"
+    nginx.ingress.kubernetes.io/auth-response-headers: "X-Auth-Request-User, X-Auth-Request-Email"
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
 spec:
   ingressClassName: nginx
   tls:
     - hosts:
         - gasbyte.example.com
-      secretName: gasbyte-example-tls
+      secretName: example-tls
   rules:
     - host: gasbyte.example.com
       http:
@@ -52,4 +30,4 @@ spec:
               service:
                 name: gasbyte
                 port:
-                  name: http
+                  number: 3000
