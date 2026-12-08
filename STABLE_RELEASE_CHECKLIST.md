@@ -1,10 +1,9 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0`
+**Current version:** `1.0.0-beta.36` (release target: `1.0.0`)
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `fix/sso-example-staging-parity` (base `a263c50`)
-(`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-08 on `main` at `78ab898` (`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the oauth2-proxy example rewritten to the
 staging shared-SSO layout and the SSO gates closed on staging evidence, Helm chart parity with the staging EKS deployment (persistent worker volume,
 `existingSecret`, non-root security defaults, exec API probes, per-component resources, worker
