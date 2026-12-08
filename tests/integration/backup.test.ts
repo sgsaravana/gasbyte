@@ -3,9 +3,7 @@ import type { TestEnv } from "../helpers/env.ts";
 import { createPgEndpoints, startEnv } from "../helpers/env.ts";
 import { exportWorkspace, importWorkspace } from "../../src/runtime/backup.ts";
 import {
-  createAlertChannel,
   createApiToken,
-  deleteAlertChannel,
   deleteApiToken,
   deleteConnection,
   deleteDestination,
@@ -14,7 +12,6 @@ import {
   getConnectionBundle,
   getDestination,
   getSource,
-  listAlertChannels,
   listApiTokens,
   loadSecrets,
   loadStates,
@@ -22,6 +19,13 @@ import {
   saveState,
 } from "../../src/db/repo.ts";
 import type { ConnectionBundle, SourceRow } from "../../src/db/repo.ts";
+import {
+  createTrigger,
+  deleteTrigger,
+  listConnectionBindings,
+  listTriggers,
+  replaceConnectionBindings,
+} from "../../src/db/event-repo.ts";
 import { createConnectionFromSelection } from "../../src/runtime/connections.ts";
 import { createQualityCheck, getQualityCheck } from "../../src/db/quality-repo.ts";
 import type { QualityCheckRow } from "../../src/db/quality-repo.ts";
@@ -68,13 +72,17 @@ describe("workspace backup and restore", () => {
     await saveState(env.db, bundle.connection.id, "src", "items", { version: 3, data: stateData });
     await putSecret(env.db, env.workspace.id, "api-key", env.secretBox.encrypt(SECRET_VALUE), "string");
 
-    const alert = await createAlertChannel(env.db, env.workspace.id, {
+    const alert = await createTrigger(env.db, env.workspace.id, {
       name: "on-call",
       url: "https://hooks.example.test/on-call",
       events: ["job_failed", "schema_change"],
+      payload_format: "legacy_alert",
       enabled: true,
     });
     alertId = alert.id;
+    await replaceConnectionBindings(env.db, env.workspace.id, bundle.connection.id, [
+      { trigger_id: alertId, events: ["sync.failed"] },
+    ]);
     const token = await createApiToken(env.db, env.workspace.id, {
       name: "ci-token",
       role: "editor",
@@ -113,6 +121,7 @@ describe("workspace backup and restore", () => {
     expect(backup.tables.states).toHaveLength(1);
     expect(backup.tables.secrets).toHaveLength(1);
     expect(rowIds(backup.tables.alert_channels)).toEqual([alertId]);
+    expect(backup.tables.connection_triggers).toHaveLength(1);
     expect(rowIds(backup.tables.api_tokens)).toEqual([tokenId]);
     expect(rowIds(backup.tables.quality_checks)).toEqual([qualityCheck.id]);
     expect(rowIds(backup.tables.transform_models)).toEqual([transformModel.id]);
@@ -128,7 +137,7 @@ describe("workspace backup and restore", () => {
     await deleteSource(env.db, env.workspace.id, source.id);
     await deleteDestination(env.db, env.workspace.id, bundle.destination.id);
     await deleteSecret(env.db, env.workspace.id, "api-key");
-    await deleteAlertChannel(env.db, env.workspace.id, alertId);
+    await deleteTrigger(env.db, env.workspace.id, alertId);
     await deleteApiToken(env.db, env.workspace.id, tokenId);
 
     expect(await getConnectionBundle(env.db, env.workspace.id, bundle.connection.id)).toBeNull();
@@ -144,6 +153,7 @@ describe("workspace backup and restore", () => {
       states: 1,
       secrets: 1,
       alert_channels: 1,
+      connection_triggers: 1,
       api_tokens: 1,
       quality_checks: 1,
       transform_models: 1,
@@ -178,12 +188,16 @@ describe("workspace backup and restore", () => {
     expect(secrets.has("api-key")).toBe(true);
     expect(env.secretBox.decrypt(secrets.get("api-key")!)).toBe(SECRET_VALUE);
 
-    const alerts = await listAlertChannels(env.db, env.workspace.id);
+    const alerts = await listTriggers(env.db, env.workspace.id);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.id).toBe(alertId);
     expect(alerts[0]!.url).toBe("https://hooks.example.test/on-call");
     expect(alerts[0]!.events).toEqual(["job_failed", "schema_change"]);
     expect(alerts[0]!.enabled).toBe(true);
+    const bindings = await listConnectionBindings(env.db, env.workspace.id, bundle.connection.id);
+    expect(bindings).toHaveLength(1);
+    expect(bindings[0]!.trigger_id).toBe(alertId);
+    expect(bindings[0]!.events).toEqual(["sync.failed"]);
 
     const tokens = await listApiTokens(env.db, env.workspace.id);
     expect(tokens).toHaveLength(1);

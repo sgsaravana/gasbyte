@@ -25,6 +25,7 @@ export interface BackupBundle {
     states: unknown[];
     secrets: unknown[];
     alert_channels: unknown[];
+    connection_triggers?: unknown[];
     api_tokens: unknown[];
     quality_checks: unknown[];
     transform_models: unknown[];
@@ -52,6 +53,7 @@ export async function exportWorkspace(
     states,
     secrets,
     alertChannels,
+    connectionTriggers,
     apiTokens,
     qualityChecks,
     transformModels,
@@ -73,6 +75,12 @@ export async function exportWorkspace(
       ),
       rows(db, "select * from secrets where workspace_id = $1 order by name", workspace.id),
       rows(db, "select * from alert_channels where workspace_id = $1 order by name", workspace.id),
+      rows(
+        db,
+        `select * from connection_triggers where workspace_id = $1
+         order by connection_id, trigger_id`,
+        workspace.id,
+      ),
       rows(db, "select * from api_tokens where workspace_id = $1 order by name", workspace.id),
       rows(db, "select * from quality_checks where workspace_id = $1 order by stream, name", workspace.id),
       rows(db, "select * from transform_models where workspace_id = $1 order by name", workspace.id),
@@ -100,6 +108,7 @@ export async function exportWorkspace(
       states,
       secrets,
       alert_channels: alertChannels,
+      connection_triggers: connectionTriggers,
       api_tokens: apiTokens,
       quality_checks: qualityChecks,
       transform_models: transformModels,
@@ -115,6 +124,7 @@ const TABLES: Array<{ table: string; key: keyof BackupBundle["tables"]; scoped: 
   { table: "states", key: "states", scoped: false },
   { table: "secrets", key: "secrets", scoped: true },
   { table: "alert_channels", key: "alert_channels", scoped: true },
+  { table: "connection_triggers", key: "connection_triggers", scoped: true },
   { table: "api_tokens", key: "api_tokens", scoped: true },
   { table: "quality_checks", key: "quality_checks", scoped: true },
   { table: "transform_models", key: "transform_models", scoped: true },

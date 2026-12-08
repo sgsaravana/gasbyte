@@ -16,7 +16,8 @@ import type { Catalog, ConfiguredStream, JsonValue } from "../core/types.ts";
 import { diffCatalog, flattenPrimaryKey, type CatalogDiff } from "../core/catalog.ts";
 import { stableHash, toJsonValue } from "../core/json.ts";
 import { ConnectorError } from "../core/errors.ts";
-import { sendAlert } from "./alerts.ts";
+import { emitEventSafe } from "../db/event-repo.ts";
+import type { JsonObject } from "../core/types.ts";
 
 export type SchemaPolicy = ConnectionRow["schema_policy"];
 
@@ -124,15 +125,25 @@ export async function evaluateCatalog(
       objectId: bundle.connection.id,
       detail: { changes: diff.changes.length, breaking: diff.breaking },
     });
-    await sendAlert(deps.db, bundle.connection.workspace_id, "schema_change", {
-      connection: { id: bundle.connection.id, name: bundle.connection.name },
-      status: "paused",
-      breaking: diff.breaking,
-      diff,
+    await emitEventSafe(deps.db, {
+      type: "schema.change_blocked",
+      workspaceId: bundle.connection.workspace_id,
+      connectionId: bundle.connection.id,
+      data: {
+        connection: { id: bundle.connection.id, name: bundle.connection.name },
+        status: "paused",
+        breaking: diff.breaking,
+        diff: diff as unknown as JsonObject,
+      },
     });
-    await sendAlert(deps.db, bundle.connection.workspace_id, "connection_paused", {
-      connection: { id: bundle.connection.id, name: bundle.connection.name },
-      reason: "schema_change",
+    await emitEventSafe(deps.db, {
+      type: "connection.paused",
+      workspaceId: bundle.connection.workspace_id,
+      connectionId: bundle.connection.id,
+      data: {
+        connection: { id: bundle.connection.id, name: bundle.connection.name },
+        reason: "schema_change",
+      },
     });
     return { status: "paused", diff, catalog, schemaHash };
   }
@@ -140,11 +151,16 @@ export async function evaluateCatalog(
   if (policy === "manual") {
     await setPendingSchema(deps.db, bundle.connection.id, catalog, diff);
     await setLastSchemaCheck(deps.db, bundle.connection.id, new Date());
-    await sendAlert(deps.db, bundle.connection.workspace_id, "schema_change", {
-      connection: { id: bundle.connection.id, name: bundle.connection.name },
-      status: "pending",
-      breaking: false,
-      diff,
+    await emitEventSafe(deps.db, {
+      type: "schema.change_pending",
+      workspaceId: bundle.connection.workspace_id,
+      connectionId: bundle.connection.id,
+      data: {
+        connection: { id: bundle.connection.id, name: bundle.connection.name },
+        status: "pending",
+        breaking: false,
+        diff: diff as unknown as JsonObject,
+      },
     });
     return { status: "pending", diff, catalog, schemaHash };
   }
@@ -159,6 +175,18 @@ export async function evaluateCatalog(
     objectType: "connection",
     objectId: bundle.connection.id,
     detail: { policy, changes: diff.changes.length },
+  });
+  await emitEventSafe(deps.db, {
+    type: "schema.change_applied",
+    workspaceId: bundle.connection.workspace_id,
+    connectionId: bundle.connection.id,
+    data: {
+      connection: { id: bundle.connection.id, name: bundle.connection.name },
+      status: "applied",
+      changes: diff.changes.length,
+      breaking: diff.breaking,
+      diff: diff as unknown as JsonObject,
+    },
   });
   return { status: "applied", diff, catalog, schemaHash: appliedHash };
 }
@@ -187,6 +215,18 @@ export async function applyPendingSchema(
     objectType: "connection",
     objectId: bundle.connection.id,
     detail: { changes: diff.changes.length, includeNewStreams },
+  });
+  await emitEventSafe(deps.db, {
+    type: "schema.change_applied",
+    workspaceId,
+    connectionId: bundle.connection.id,
+    data: {
+      connection: { id: bundle.connection.id, name: bundle.connection.name },
+      status: "applied",
+      changes: diff.changes.length,
+      breaking: diff.breaking,
+      diff: diff as unknown as JsonObject,
+    },
   });
   const updated = await getConnectionBundle(deps.db, workspaceId, connectionRef);
   if (!updated) throw new ConnectorError("platform", "connection disappeared while applying schema");

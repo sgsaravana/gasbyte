@@ -163,6 +163,7 @@ export function fakeJob(connectionId: string, workspaceId: string): JobRow {
     priority: 10,
     timeout_seconds: 86_400,
     cancel_requested: false,
+    start_notified: false,
     error_class: null,
     error_message: null,
     created_at: new Date(),

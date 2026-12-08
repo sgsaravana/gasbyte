@@ -1,5 +1,6 @@
 import { bootstrap } from "../runtime/bootstrap.ts";
 import { runWorker } from "../runtime/worker.ts";
+import { runEventDispatcher } from "../runtime/event-dispatcher.ts";
 import { blobStoreFromEnv } from "../runtime/blob-store.ts";
 
 const runtime = await bootstrap();
@@ -26,13 +27,21 @@ process.on("SIGINT", () => stop("SIGINT"));
 process.on("SIGTERM", () => stop("SIGTERM"));
 
 console.log(JSON.stringify({ level: "INFO", msg: "gasbyte worker started", pollMs, batchSize }));
-await runWorker({
-  db: runtime.db,
-  secretBox: runtime.secretBox,
-  pollMs,
-  batchSize,
-  blobs: blobStoreFromEnv(),
-  shouldStop: () => stopping,
-});
+await Promise.all([
+  runWorker({
+    db: runtime.db,
+    secretBox: runtime.secretBox,
+    pollMs,
+    batchSize,
+    blobs: blobStoreFromEnv(),
+    shouldStop: () => stopping,
+  }),
+  runEventDispatcher({
+    db: runtime.db,
+    secretBox: runtime.secretBox,
+    pollMs,
+    shouldStop: () => stopping,
+  }),
+]);
 await runtime.db.close();
 console.log(JSON.stringify({ level: "INFO", msg: "worker stopped" }));

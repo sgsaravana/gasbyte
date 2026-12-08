@@ -27,11 +27,8 @@ import {
   setSourceCheck,
   updateDestination,
   updateSource,
-  createAlertChannel,
   createApiToken,
-  deleteAlertChannel,
   deleteApiToken,
-  listAlertChannels,
   listApiTokens,
   listAudit,
   updateConnectionSettings,
@@ -42,6 +39,7 @@ import {
   finishAudit,
   type JobLogRow,
 } from "../db/repo.ts";
+import { createTrigger, deleteTrigger, emitEventSafe, listTriggers } from "../db/event-repo.ts";
 import {
   enqueueJob,
   getJob,
@@ -404,7 +402,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   }));
 
   app.get("/api/metrics", async (_request, reply) => {
-    const [jobRows, attemptRow, scheduleRow, connectionRows, cdcRows] = await Promise.all([
+    const [jobRows, attemptRow, scheduleRow, connectionRows, cdcRows, deliveryRows] = await Promise.all([
       options.db.query<{ status: string; n: number }>("select status, count(*)::int as n from jobs group by status"),
       options.db.query<{ records: string; bytes: string; seconds: string }>(
         `select coalesce(sum(records), 0)::text as records,
@@ -423,6 +421,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         `select s.namespace, s.stream, s.lag_seconds
          from cdc_status s join connections c on c.id = s.connection_id
          where c.workspace_id = $1`,
+        [options.workspaceId],
+      ),
+      options.db.query<{ status: string; n: number }>(
+        `select status, count(*)::int as n from event_deliveries
+         where workspace_id = $1 group by status`,
         [options.workspaceId],
       ),
     ]);
@@ -459,6 +462,17 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         .gauge("gasbyte_cdc_lag_seconds", "Seconds between commit and sync for CDC streams")
         .set({ stream: `${row.namespace}.${row.stream}` }, Number(row.lag_seconds ?? 0));
     }
+    let deliveryBacklog = 0;
+    let deliveryDead = 0;
+    for (const row of deliveryRows.rows) {
+      metrics.gauge("gasbyte_event_deliveries", "Event deliveries by status").set({ status: row.status }, row.n);
+      if (row.status === "pending" || row.status === "failed" || row.status === "delivering") {
+        deliveryBacklog += row.n;
+      }
+      if (row.status === "dead") deliveryDead += row.n;
+    }
+    metrics.gauge("gasbyte_event_delivery_backlog", "Unfinished event deliveries").set({}, deliveryBacklog);
+    metrics.gauge("gasbyte_event_delivery_dead", "Dead event deliveries").set({}, deliveryDead);
     reply.header("content-type", "text/plain; version=0.0.4; charset=utf-8");
     return reply.send(metrics.render());
   });
@@ -784,6 +798,17 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       objectId: updated.id,
       detail: { fields: Object.keys(body) },
     });
+    if (body.status && body.status !== bundle.connection.status) {
+      await emitEventSafe(options.db, {
+        type: body.status === "paused" ? "connection.paused" : "connection.resumed",
+        workspaceId: options.workspaceId,
+        connectionId: updated.id,
+        data: {
+          connection: { id: updated.id, name: updated.name },
+          reason: "api",
+        },
+      });
+    }
     const fresh = await getConnectionBundle(options.db, options.workspaceId, updated.id);
     return { connection: fresh?.connection ?? updated };
   });
@@ -1388,7 +1413,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     await reply.code(deleted ? 204 : 404).send();
   });
 
-  app.get("/api/alerts", async () => ({ channels: await listAlertChannels(options.db, options.workspaceId) }));
+  app.get("/api/alerts", async () => ({ channels: await listTriggers(options.db, options.workspaceId) }));
   app.post("/api/alerts", async (request, reply) => {
     const body = z
       .object({
@@ -1409,7 +1434,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       })
       .parse(request.body);
     if (!/^https?:\/\//.test(body.url)) throw new ConnectorError("config", "alert url must be http(s)");
-    const row = await createAlertChannel(options.db, options.workspaceId, body);
+    const row = await createTrigger(options.db, options.workspaceId, {
+      ...body,
+      payload_format: "legacy_alert",
+      allow_private_network: true,
+      created_by: request.auth?.actor ?? null,
+    });
     await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "alert.create",
@@ -1421,7 +1451,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
   app.delete("/api/alerts/:id", async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const deleted = await deleteAlertChannel(options.db, options.workspaceId, id);
+    const deleted = await deleteTrigger(options.db, options.workspaceId, id);
     await reply.code(deleted ? 204 : 404).send();
   });
 
