@@ -37,24 +37,48 @@ function urlParts(config: MysqlConnectionConfig): URL | null {
   return url;
 }
 
+/** A literal `%` in a copied URL must not turn into an unhandled URIError. */
+function decodeUrlComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** Database selected by the URL path, falling back to the database field. */
 export function databaseName(config: MysqlConnectionConfig): string | undefined {
   const url = urlParts(config);
   if (url) {
     const path = url.pathname.replace(/^\/+/, "");
-    if (path) return decodeURIComponent(path);
+    if (path) return decodeUrlComponent(path);
   }
   return config.database;
 }
 
-function connectionOptions(config: MysqlConnectionConfig): ConnectionOptions {
+/**
+ * MySQL account notation (`'app'@'%'`, `` `app`@`%` ``, `app@%`) is a grant
+ * expression, not a username. The wire protocol expects the bare username;
+ * the host side is matched by the server from the client address.
+ */
+function mysqlUsername(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  const quoted = /^(['"`])([^'"`]+)\1\s*@\s*(['"`])([^'"`]+)\3$/.exec(trimmed);
+  if (quoted) return quoted[2];
+  const wildcard = /^([^@\s]+)@%$/.exec(trimmed);
+  if (wildcard) return wildcard[1];
+  return trimmed;
+}
+
+export function mysqlConnectionOptions(config: MysqlConnectionConfig): ConnectionOptions {
   const url = urlParts(config);
   const host = (url?.hostname ?? config.host)?.replace(/^\[|\]$/g, "");
   return {
     host,
     port: url?.port ? Number(url.port) : config.port,
-    user: url?.username ? decodeURIComponent(url.username) : config.user,
-    password: url ? decodeURIComponent(url.password) : config.password,
+    user: mysqlUsername(url?.username ? decodeUrlComponent(url.username) : config.user),
+    password: url ? decodeUrlComponent(url.password) : config.password,
     database: databaseName(config),
     ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
     connectTimeout: 10_000,
@@ -67,10 +91,27 @@ function connectionOptions(config: MysqlConnectionConfig): ConnectionOptions {
 
 export async function connectMysql(config: MysqlConnectionConfig): Promise<Connection> {
   try {
-    return await createConnection(connectionOptions(config));
+    return await createConnection(mysqlConnectionOptions(config));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new ConnectorError("config", `could not connect to MySQL: ${message}`, { cause: error });
+    if (!/access denied for user/i.test(message)) {
+      throw new ConnectorError("config", `could not connect to MySQL: ${message}`, { cause: error });
+    }
+
+    let user = "the configured user";
+    try {
+      const resolved = mysqlConnectionOptions(config).user;
+      if (typeof resolved === "string" && resolved !== "") user = `"${resolved}"`;
+    } catch {
+      // The URL error is reported below; the username is only diagnostic.
+    }
+    throw new ConnectorError(
+      "config",
+      `could not connect to MySQL: ${message}. The "@host" in the error is the client address chosen by the server, not part of the username. ` +
+        `Ensure MySQL has an account for ${user} from that address or '%'. For ProxySQL, ensure a mysql_users row for ` +
+        `${user} exists and is loaded with LOAD MYSQL USERS TO RUNTIME.`,
+      { cause: error },
+    );
   }
 }
 

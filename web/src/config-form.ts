@@ -120,6 +120,7 @@ const CONNECTOR_LABELS: Record<string, string> = {
   "source-postgres": "Postgres",
   "destination-postgres": "Postgres",
   "source-mysql": "MySQL",
+  "source-mysql-cdc": "MySQL CDC",
   "destination-mysql": "MySQL",
   "source-bigquery": "BigQuery",
   "destination-bigquery": "BigQuery",

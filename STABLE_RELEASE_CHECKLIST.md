@@ -3,9 +3,9 @@
 **Current version:** `1.0.0`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `chore/1.0.0-rc` from `f611e71`
+**Last cross-checked:** 2026-12-08 on `feature/mysql-cdc` (base `e0daec9`)
 (`1.0.0`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the post-1.0 MySQL binlog CDC branch, multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
 connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellation, stream removal,
@@ -17,6 +17,9 @@ icons and labels, audit filter/table spacing, optional secret descriptions, valu
 update timestamps, the S3/GCS JSONL object-storage destinations, the cron next-run preview with a
 grouped IANA timezone picker, secret value updater details in the Last updated column, and
 hash-based SPA routes with working back/forward navigation.
+
+MySQL binlog CDC is implemented on `feature/mysql-cdc` as a post-1.0 candidate. It is not part of
+the `1.0.0` release candidate or the frozen v1 scope below.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -63,8 +66,8 @@ presenting unfinished behavior as complete is.
 Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 
 - [x] Freeze the v1 support matrix: Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative
-      sources; Postgres, MySQL, BigQuery, S3, and GCS destinations; Postgres-only CDC; Postgres-only
-      quality and transforms.
+      sources; Postgres, MySQL, BigQuery, S3, and GCS destinations; Postgres-only CDC (MySQL binlog
+      CDC is post-1.0 on `feature/mysql-cdc`); Postgres-only quality and transforms.
 - [x] Decide whether v1 is single-workspace or multi-workspace. v1 is single-workspace per
       deployment; multi-tenant isolation is post-1.0.
 - [x] Decide whether v1 claims high availability. v1 claims HA; API, scheduler, and worker
@@ -108,7 +111,8 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 
 | PLAN item | Priority | Stable gate | Acceptance |
 |---|---|---|---|
-| Additional relational CDC engines | High | Defer with matrix | Ship and document the supported CDC engine(s); list others as unsupported. |
+| MySQL CDC engine | High | Post-1.0 | Implemented on `feature/mysql-cdc`: binlog snapshot/streaming, deletes, GTID or file/position resume, additive schema evolution, and settings/privilege preflight. Not part of the 1.0.0 RC. |
+| Additional relational CDC engines | Medium | Defer with matrix | SQL Server, Oracle, and other engines remain unsupported; MySQL is post-1.0 on `feature/mysql-cdc`. |
 | Additional document-store CDC engine | Medium | Defer | Post-1.0. |
 | Replay from a chosen position or timestamp | Medium | Defer | Last-committed-position resume is the v1 behavior; document no arbitrary replay. |
 | Multiple CDC streams per connection | Medium | Delivered | Shared publication/slot; one read pass splits commit batches per stream and checkpoints each stream independently. |
@@ -356,6 +360,19 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
 
 ## 5. Release gates from PLAN and PRD
+
+### Feature branch local verification evidence (2026-12-08)
+
+| Check | Evidence | Result |
+|---|---|---|
+| Base | `e0daec9` | `main` at version `1.0.0`. |
+| Type check | `bun run typecheck` | Pass. |
+| Full suite | `bun test` | Pass: 268 tests across 32 files; 263 pass, 5 skipped, 0 fail; 39.04s (live MariaDB). |
+| MySQL CDC integration | `MYSQL_URL=... bun test tests/integration/mysql-cdc.test.ts` | Pass: 8 tests. |
+| MySQL auth | Live MariaDB 11.8 | `app`, `app@%`, `'app'@'%'` authenticated; access-denied hint verified. |
+
+These are local checks on `feature/mysql-cdc`; the 1.0.0 release gates below remain open until they
+are rerun on the exact stable-release commit.
 
 ### Beta 33 local verification evidence (2026-12-08)
 
