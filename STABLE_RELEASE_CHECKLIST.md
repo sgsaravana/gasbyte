@@ -1,10 +1,10 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.33`
+**Current version:** `1.0.0`
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `main` at `360b171`
-(`1.0.0-beta.33`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-08 on `chore/1.0.0-rc` from `f611e71`
+(`1.0.0`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including multi-stream CDC, the add-streams endpoint,
 its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
 `created_by` tracking, connection last-run, jobs pagination with range summaries,
@@ -42,8 +42,9 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
 timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storage destinations, the
 cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
-audit-restart, and staged observability checks are marked complete. Local typecheck, test, e2e,
-build, and verify pass on beta.33. Remaining stable-release work is real-cluster deployment and
+audit-restart, and staged observability checks are marked complete. The `1.0.0` release candidate
+branch sets the version to `1.0.0`; local typecheck, test, e2e, build, and verify pass there.
+Remaining stable-release work is real-cluster deployment and
 rolling-restart verification, the remaining oauth2-proxy/Google Workspace gates,
 ingress/NetworkPolicy verification, and the `1.0.0` version, tag, and publish gates. Migrations are
 frozen at `016`.
