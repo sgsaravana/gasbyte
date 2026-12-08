@@ -65,6 +65,113 @@ function splitList(value: string | undefined): string[] | undefined {
   return value.split(",").map((item) => item.trim()).filter(Boolean);
 }
 
+function parseJsonArrayOption(value: string | undefined, what: string): unknown[] {
+  if (!value) throw new Error(`provide --${what}`);
+  const source = value.startsWith("@") ? value.slice(1) : existsSync(value) ? value : null;
+  const text = source ? readFileSync(source, "utf8") : value;
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!Array.isArray(parsed)) throw new Error("must be a JSON array");
+    return parsed;
+  } catch (error) {
+    throw new Error(`invalid ${what}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+interface TriggerBinding {
+  trigger_id: string;
+  events: string[];
+  enabled?: boolean;
+}
+
+interface TriggerCliOptions {
+  name?: string;
+  description?: string;
+  kind?: string;
+  url?: string;
+  secret?: string;
+  format?: string;
+  maxAttempts?: string;
+  timeoutMs?: string;
+  allowPrivate?: boolean;
+  denyPrivate?: boolean;
+  tokenSecret?: string;
+  tokenHeader?: string;
+  tokenPrefix?: string;
+  query?: string;
+  headers?: string;
+  payload?: string;
+  payloadTemplate?: string;
+}
+
+function triggerFields(options: TriggerCliOptions): Record<string, unknown> {
+  const fields: Record<string, unknown> = {};
+  if (options.name !== undefined) fields.name = options.name;
+  if (options.description !== undefined) fields.description = options.description;
+  if (options.kind !== undefined) fields.kind = options.kind;
+  if (options.url !== undefined) fields.url = options.url;
+  if (options.secret !== undefined) fields.secret_name = options.secret;
+  if (options.format !== undefined) fields.payload_format = options.format;
+  if (options.maxAttempts !== undefined) fields.max_attempts = Number(options.maxAttempts);
+  if (options.timeoutMs !== undefined) fields.timeout_ms = Number(options.timeoutMs);
+  if (options.denyPrivate) fields.allow_private_network = false;
+  else if (options.allowPrivate) fields.allow_private_network = true;
+
+  const config: Record<string, unknown> = {};
+  if (options.tokenSecret !== undefined) {
+    config.token = {
+      secret: options.tokenSecret,
+      ...(options.tokenHeader === undefined ? {} : { header: options.tokenHeader }),
+      ...(options.tokenPrefix === undefined ? {} : { prefix: options.tokenPrefix }),
+    };
+  }
+  const query = parseJsonOption(options.query, "query");
+  if (query) config.query = query;
+  const headers = parseJsonOption(options.headers, "headers");
+  if (headers) config.headers = headers;
+  if (options.payload !== undefined) {
+    if (options.payload !== "event" && options.payload !== "template") {
+      throw new Error("payload must be event or template");
+    }
+    if (options.payload === "template") {
+      if (!options.payloadTemplate) throw new Error("provide --payload-template");
+      config.payload = {
+        mode: "template",
+        template: parseJsonOption(options.payloadTemplate, "payload-template"),
+      };
+    } else {
+      config.payload = { mode: "event" };
+    }
+  }
+  if (Object.keys(config).length > 0) fields.config = config;
+  return fields;
+}
+
+function triggerAddBody(options: TriggerCliOptions & { disabled?: boolean }): Record<string, unknown> {
+  return {
+    ...triggerFields({
+      ...options,
+      kind: options.kind ?? "http",
+      format: options.format ?? "cloudevents",
+      maxAttempts: options.maxAttempts ?? "8",
+      timeoutMs: options.timeoutMs ?? "10000",
+      payload: options.payload ?? "event",
+    }),
+    enabled: options.disabled !== true,
+  };
+}
+
+function printBindings(response: { bindings: TriggerBinding[] }): void {
+  print(
+    response,
+    response.bindings.map((binding) => ({
+      trigger_id: binding.trigger_id,
+      events: binding.events.join(","),
+      enabled: binding.enabled ?? true,
+    })),
+  );
+}
+
 function collect(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
@@ -253,6 +360,177 @@ alert.command("rm <id>").action(async (id) => {
   console.log("deleted");
 });
 
+const trigger = program.command("trigger").description("manage reusable event triggers");
+trigger
+  .command("add")
+  .requiredOption("--name <name>")
+  .requiredOption("--url <url>")
+  .option("--description <text>")
+  .option("--kind <kind>", "http | chat | incident", "http")
+  .option("--secret <name>", "HMAC signing secret name")
+  .option("--format <format>", "cloudevents | legacy_alert", "cloudevents")
+  .option("--token-secret <name>", "optional auth secret name")
+  .option("--token-header <header>", "auth header (default Authorization)")
+  .option("--token-prefix <text>", "auth value prefix (default 'Bearer ')")
+  .option("--query <json|@file>", "static query parameters")
+  .option("--headers <json|@file>", "static request headers")
+  .option("--payload <mode>", "event | template", "event")
+  .option("--payload-template <json|@file>", "JSON payload template")
+  .option("--max-attempts <n>", "1-10", "8")
+  .option("--timeout-ms <n>", "1000-30000", "10000")
+  .option("--allow-private", "allow private network targets")
+  .option("--disabled", "create the trigger disabled")
+  .action(async (options: TriggerCliOptions & { disabled?: boolean }) => {
+    const response = await client().request<{ trigger: Record<string, unknown> }>(
+      "POST",
+      "/triggers",
+      triggerAddBody(options),
+    );
+    print(response.trigger);
+  });
+
+trigger.command("list").action(async () => {
+  const response = await client().request<{ triggers: Array<Record<string, unknown>> }>("GET", "/triggers");
+  print(
+    response,
+    response.triggers.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: row.kind,
+      enabled: row.enabled,
+      used_by: row.used_by,
+      pending: row.pending_deliveries,
+      dead: row.dead_deliveries,
+      last_delivery: row.last_delivery_at,
+    })),
+  );
+});
+
+trigger
+  .command("show <id>")
+  .action(async (id) => {
+    print(await client().request("GET", `/triggers/${encodeURIComponent(id)}`));
+  });
+
+trigger
+  .command("edit <id>")
+  .option("--name <name>")
+  .option("--description <text>")
+  .option("--kind <kind>", "http | chat | incident")
+  .option("--url <url>")
+  .option("--secret <name>")
+  .option("--format <format>", "cloudevents | legacy_alert")
+  .option("--token-secret <name>")
+  .option("--token-header <header>")
+  .option("--token-prefix <text>")
+  .option("--query <json|@file>")
+  .option("--headers <json|@file>")
+  .option("--payload <mode>", "event | template")
+  .option("--payload-template <json|@file>")
+  .option("--max-attempts <n>")
+  .option("--timeout-ms <n>")
+  .option("--allow-private")
+  .option("--deny-private")
+  .action(async (id, options: TriggerCliOptions) => {
+    const response = await client().request<{ trigger: Record<string, unknown> }>(
+      "PATCH",
+      `/triggers/${encodeURIComponent(id)}`,
+      triggerFields(options),
+    );
+    print(response.trigger);
+  });
+
+trigger
+  .command("enable <id>")
+  .action(async (id) => {
+    const response = await client().request<{ trigger: Record<string, unknown> }>(
+      "PATCH",
+      `/triggers/${encodeURIComponent(id)}`,
+      { enabled: true },
+    );
+    print(response.trigger);
+  });
+
+trigger
+  .command("disable <id>")
+  .action(async (id) => {
+    const response = await client().request<{ trigger: Record<string, unknown> }>(
+      "PATCH",
+      `/triggers/${encodeURIComponent(id)}`,
+      { enabled: false },
+    );
+    print(response.trigger);
+  });
+
+trigger
+  .command("test <id>")
+  .action(async (id) => {
+    print(await client().request("POST", `/triggers/${encodeURIComponent(id)}/test`));
+  });
+
+trigger
+  .command("connections <id>")
+  .action(async (id) => {
+    const response = await client().request<{ connections: Array<Record<string, unknown>> }>(
+      "GET",
+      `/triggers/${encodeURIComponent(id)}/connections`,
+    );
+    print(response, response.connections);
+  });
+
+trigger
+  .command("deliveries <id>")
+  .option("--status <status>", "pending | delivering | delivered | failed | dead")
+  .option("--event-type <type>")
+  .option("--limit <n>", "1-200", "50")
+  .action(async (id, options) => {
+    const params = new URLSearchParams();
+    if (options.status) params.set("status", options.status);
+    if (options.eventType) params.set("event_type", options.eventType);
+    params.set("limit", options.limit);
+    const response = await client().request<{ deliveries: Array<Record<string, unknown>> }>(
+      "GET",
+      `/triggers/${encodeURIComponent(id)}/deliveries?${params.toString()}`,
+    );
+    print(
+      response,
+      response.deliveries.map((row) => ({
+        id: row.id,
+        status: row.status,
+        attempts: row.attempts,
+        status_code: row.last_status_code,
+        error: row.last_error,
+        created: row.created_at,
+      })),
+    );
+  });
+
+trigger
+  .command("replay <id> <delivery-id>")
+  .action(async (id, deliveryId) => {
+    print(
+      await client().request(
+        "POST",
+        `/triggers/${encodeURIComponent(id)}/deliveries/${encodeURIComponent(deliveryId)}/replay`,
+      ),
+    );
+  });
+
+trigger
+  .command("rm <id>")
+  .action(async (id) => {
+    await client().request("DELETE", `/triggers/${encodeURIComponent(id)}`);
+    console.log("deleted");
+  });
+
+const event = program.command("event").description("inspect event types");
+event
+  .command("types")
+  .action(async () => {
+    const response = await client().request<{ events: Array<Record<string, unknown>> }>("GET", "/event-types");
+    print(response, response.events);
+  });
+
 const connection = program.command("connection").description("manage connections");
 connection
   .command("create")
@@ -377,6 +655,74 @@ connection
   .action(async (ref) => {
     await client().request("DELETE", `/connections/${encodeURIComponent(ref)}`);
     console.log("deleted");
+  });
+
+const connectionTriggers = connection
+  .command("triggers")
+  .description("manage connection event trigger bindings");
+
+connectionTriggers
+  .command("list <connection>")
+  .action(async (connectionRef) => {
+    const response = await client().request<{
+      bindings: TriggerBinding[];
+      triggers: Array<Record<string, unknown>>;
+    }>("GET", `/connections/${encodeURIComponent(connectionRef)}/triggers`);
+    printBindings(response);
+  });
+
+connectionTriggers
+  .command("set <connection>")
+  .requiredOption("--bindings <json|@file>", "JSON array of {trigger_id, events, enabled}")
+  .action(async (connectionRef, options) => {
+    const bindings = parseJsonArrayOption(options.bindings, "bindings");
+    const response = await client().request<{ bindings: TriggerBinding[] }>(
+      "PUT",
+      `/connections/${encodeURIComponent(connectionRef)}/triggers`,
+      { bindings },
+    );
+    printBindings(response);
+  });
+
+connectionTriggers
+  .command("add <connection>")
+  .requiredOption("--trigger <id>")
+  .option("--events <list>", "comma list of event types", "sync.failed")
+  .action(async (connectionRef, options) => {
+    const current = await client().request<{ bindings: TriggerBinding[] }>(
+      "GET",
+      `/connections/${encodeURIComponent(connectionRef)}/triggers`,
+    );
+    const events = splitList(options.events) ?? ["sync.failed"];
+    const existing = current.bindings.find((binding) => binding.trigger_id === options.trigger);
+    if (existing) {
+      existing.events = [...new Set([...existing.events, ...events])];
+    } else {
+      current.bindings.push({ trigger_id: options.trigger, events, enabled: true });
+    }
+    const response = await client().request<{ bindings: TriggerBinding[] }>(
+      "PUT",
+      `/connections/${encodeURIComponent(connectionRef)}/triggers`,
+      { bindings: current.bindings },
+    );
+    printBindings(response);
+  });
+
+connectionTriggers
+  .command("rm <connection>")
+  .requiredOption("--trigger <id>")
+  .action(async (connectionRef, options) => {
+    const current = await client().request<{ bindings: TriggerBinding[] }>(
+      "GET",
+      `/connections/${encodeURIComponent(connectionRef)}/triggers`,
+    );
+    const bindings = current.bindings.filter((binding) => binding.trigger_id !== options.trigger);
+    const response = await client().request<{ bindings: TriggerBinding[] }>(
+      "PUT",
+      `/connections/${encodeURIComponent(connectionRef)}/triggers`,
+      { bindings },
+    );
+    printBindings(response);
   });
 
 const job = program.command("job").description("inspect jobs");

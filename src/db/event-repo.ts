@@ -54,6 +54,13 @@ export interface TriggerUsage {
   enabled: boolean;
 }
 
+export interface TriggerSummary extends TriggerRow {
+  used_by: number;
+  pending_deliveries: number;
+  dead_deliveries: number;
+  last_delivery_at: Date | null;
+}
+
 export interface DeliveryRow {
   id: string;
   workspace_id: string;
@@ -200,12 +207,24 @@ export async function updateTrigger(
   if (patch.disabled_reason !== undefined) add("disabled_reason", patch.disabled_reason);
   if (sets.length === 0) return getTrigger(db, workspaceId, id);
   add("updated_at", new Date());
-  const row = await db.query<TriggerRow>(
-    `update alert_channels set ${sets.join(", ")}
-     where workspace_id = $1 and id = $2 returning *`,
-    values,
-  );
-  return row.rows[0] ?? null;
+  return db.transaction(async (client) => {
+    const row = await client.query<TriggerRow>(
+      `update alert_channels set ${sets.join(", ")}
+       where workspace_id = $1 and id = $2 returning *`,
+      values,
+    );
+    const updated = row.rows[0] ?? null;
+    if (updated && patch.enabled === false) {
+      await client.query(
+        `update event_deliveries
+         set status = 'dead', locked_until = null,
+             last_error = coalesce(last_error, 'trigger_disabled'), finished_at = now()
+         where trigger_id = $1 and status in ('pending', 'failed')`,
+        [id],
+      );
+    }
+    return updated;
+  });
 }
 
 export async function deleteTrigger(db: Db, workspaceId: string, id: string): Promise<boolean> {
@@ -308,6 +327,24 @@ export async function replaceConnectionBindings(
       )
     ).rows;
   });
+}
+
+export async function listTriggerSummaries(db: Db, workspaceId: string): Promise<TriggerSummary[]> {
+  return (
+    await db.query<TriggerSummary>(
+      `select t.*,
+              (select count(*)::int from connection_triggers ct where ct.trigger_id = t.id) as used_by,
+              (select count(*)::int from event_deliveries d
+               where d.trigger_id = t.id and d.status in ('pending', 'failed', 'delivering')) as pending_deliveries,
+              (select count(*)::int from event_deliveries d
+               where d.trigger_id = t.id and d.status = 'dead') as dead_deliveries,
+              (select max(d.created_at) from event_deliveries d where d.trigger_id = t.id) as last_delivery_at
+       from alert_channels t
+       where t.workspace_id = $1
+       order by t.name`,
+      [workspaceId],
+    )
+  ).rows;
 }
 
 export async function listTriggerUsage(
@@ -526,14 +563,16 @@ export async function finishDelivery(
 export async function replayDelivery(
   db: Db,
   workspaceId: string,
+  triggerId: string,
   deliveryId: string,
 ): Promise<boolean> {
   const result = await db.query(
     `update event_deliveries d
      set status = 'pending', attempts = 0, next_attempt_at = now(), locked_until = null,
          last_status_code = null, last_error = null, duration_ms = null, finished_at = null
-     where d.workspace_id = $1 and d.id = $2`,
-    [workspaceId, deliveryId],
+     where d.workspace_id = $1 and d.trigger_id = $2 and d.id = $3
+       and d.status in ('failed', 'dead')`,
+    [workspaceId, triggerId, deliveryId],
   );
   return (result.rowCount ?? 0) > 0;
 }
@@ -541,22 +580,36 @@ export async function replayDelivery(
 export async function listDeliveries(
   db: Db,
   workspaceId: string,
-  options: { triggerId?: string; limit?: number; offset?: number } = {},
+  options: {
+    triggerId?: string;
+    status?: string;
+    eventType?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
 ): Promise<{ deliveries: DeliveryRow[]; total: number }> {
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
   const offset = Math.max(options.offset ?? 0, 0);
   const [rows, total] = await Promise.all([
     db.query<DeliveryRow>(
-      `select * from event_deliveries
-       where workspace_id = $1 and ($2::uuid is null or trigger_id = $2::uuid)
-       order by created_at desc, id desc
-       limit $3 offset $4`,
-      [workspaceId, options.triggerId ?? null, limit, offset],
+      `select d.* from event_deliveries d
+       join event_log e on e.id = d.event_id
+       where d.workspace_id = $1
+         and ($2::uuid is null or d.trigger_id = $2::uuid)
+         and ($3::text is null or d.status = $3)
+         and ($4::text is null or e.type = $4)
+       order by d.created_at desc, d.id desc
+       limit $5 offset $6`,
+      [workspaceId, options.triggerId ?? null, options.status ?? null, options.eventType ?? null, limit, offset],
     ),
     db.query<{ total: number }>(
-      `select count(*)::int as total from event_deliveries
-       where workspace_id = $1 and ($2::uuid is null or trigger_id = $2::uuid)`,
-      [workspaceId, options.triggerId ?? null],
+      `select count(*)::int as total from event_deliveries d
+       join event_log e on e.id = d.event_id
+       where d.workspace_id = $1
+         and ($2::uuid is null or d.trigger_id = $2::uuid)
+         and ($3::text is null or d.status = $3)
+         and ($4::text is null or e.type = $4)`,
+      [workspaceId, options.triggerId ?? null, options.status ?? null, options.eventType ?? null],
     ),
   ]);
   return { deliveries: rows.rows, total: total.rows[0]?.total ?? 0 };

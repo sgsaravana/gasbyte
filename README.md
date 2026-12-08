@@ -164,7 +164,10 @@ gb dest add|list
 gb secret set|list|rm
 gb token create --name <name> --role admin|editor|viewer | list | rm
 gb alert add --name <name> --url <webhook> --events <events> | list | rm
+gb trigger add|list|show|edit|enable|disable|test|connections|deliveries|replay|rm
+gb event types
 gb connection create|list|show|check|discover|sync|refresh|rm
+gb connection triggers list|set|add|rm
 gb quality list|add|rm|run
 gb transform list|create|rm|run
 gb usage
