@@ -396,7 +396,7 @@ Backup cadence and disaster recovery:
 - Destination data stays in the target database or warehouse; Gasbyte does not back it up. A
   restore resumes from the last committed checkpoint. Deduplicated modes replay safely; append-only
   streams may repeat the interrupted batch.
-- Restore procedure and schema limits: [`ROLLBACK.md`](ROLLBACK.md).
+- Restore procedure and schema limits: [`ROLLBACK.md`](documentation/ROLLBACK.md).
 
 ### API surface
 
@@ -447,7 +447,7 @@ roughly 135–136 MB peak process memory; see
 - Audit logs have no built-in retention or export command; retention, export, and tamper-evidence
   are operator-managed at the database level. See
   [Audit retention and export](#audit-retention-and-export).
-- The remaining platform scope is described in [`PLAN.md`](PLAN.md).
+- The remaining platform scope is described in [`PLAN.md`](documentation/PLAN.md).
 
 ---
 
@@ -465,12 +465,12 @@ will be triaged and addressed as soon as possible.
 
 ## Documentation
 
-- [`PRD.md`](PRD.md) — product requirements and acceptance criteria.
-- [`PLAN.md`](PLAN.md) — phase status, remaining roadmap, risks, and release checklist.
-- [`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md) — plan comparison and gates for a
-  stable 1.0 release.
-- [`ROLLBACK.md`](ROLLBACK.md) — image, configuration, and schema rollback behavior and limits.
-- [`TEST_PLAN.md`](TEST_PLAN.md) — cluster, HA, Google Workspace, and staged-observability runbook.
+- [`PRD.md`](documentation/PRD.md) — product requirements and acceptance criteria.
+- [`PLAN.md`](documentation/PLAN.md) — phase status, remaining roadmap, risks, and release checklist.
+- [`STABLE_RELEASE_CHECKLIST.md`](documentation/archive/STABLE_RELEASE_CHECKLIST.md) — archived
+  release evidence and gates for the 1.0 release.
+- [`ROLLBACK.md`](documentation/ROLLBACK.md) — image, configuration, and schema rollback behavior and limits.
+- [`TEST_PLAN.md`](documentation/TEST_PLAN.md) — cluster, HA, Google Workspace, and staged-observability runbook.
 
 Vendor-specific research and design notes are intentionally local-only and excluded from version
 control.

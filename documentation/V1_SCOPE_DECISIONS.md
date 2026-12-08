@@ -3,7 +3,7 @@
 **Status:** accepted 2026-12-03; amended 2026-12-07 for S3/GCS destinations; amended 2026-12-08 for
 the HA verification scope
 **Owner:** Maintainer  
-**Checklist:** [`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md)
+**Checklist:** [`STABLE_RELEASE_CHECKLIST.md`](archive/STABLE_RELEASE_CHECKLIST.md)
 
 ## Decisions
 

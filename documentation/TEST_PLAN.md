@@ -1,7 +1,7 @@
 # Cluster and authentication test plan
 
 This plan closes the deployment, high-availability, SSO, and staged-observability gates in
-[`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md). It is written for a machine that can
+[`STABLE_RELEASE_CHECKLIST.md`](archive/STABLE_RELEASE_CHECKLIST.md). It is written for a machine that can
 reach a Kubernetes cluster and a Google Workspace tenant; it does not require this repository's
 development environment.
 

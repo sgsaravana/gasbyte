@@ -1,13 +1,16 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0`
+> **Archived.** This checklist records release evidence for `v1.0.0`. It is not maintained for
+> future releases. Current release gates live in [`PLAN.md`](../PLAN.md) and [`PRD.md`](../PRD.md).
 
-**Status:** satisfied — `v1.0.0` is published. CI on the tagged commit, the release workflow, the
+**Current version:** `1.0.0` (archived)
+
+**Status:** Archived — `v1.0.0` is published. CI on the tagged commit, the release workflow, the
 anonymous GitHub Container Registry pull path, an amd64 runtime smoke of the extracted image, and
 chart rendering all pass. The only open item is the accepted multi-replica HA deferral to the first
 production deployment.
 **Last cross-checked:** 2026-12-08 on `v1.0.0` (`9db388c`) against
-[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md). The
+[`PLAN.md`](../PLAN.md), [`PRD.md`](../PRD.md), and [`IMPLEMENTATION.md`](../IMPLEMENTATION.md). The
 cross-check covers the HA scope amendment deferring multi-replica cluster verification to the first
 production deployment, the oauth2-proxy example rewritten to the staging shared-SSO layout and the
 SSO gates closed on staging evidence, Helm chart parity with the staging EKS deployment (persistent
@@ -23,14 +26,14 @@ next-run preview, and hash-based SPA routes.
 MySQL binlog CDC is implemented on `feature/mysql-cdc` as a post-1.0 candidate. It is not part of
 the `1.0.0` release or the frozen v1 scope below.
 
-**Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
-requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
+**Inputs:** [`PLAN.md`](../PLAN.md) milestones and remaining work, [`PRD.md`](../PRD.md) functional
+requirements and release policy, [`IMPLEMENTATION.md`](../IMPLEMENTATION.md) known deviations.
 
-**Runbook:** [`TEST_PLAN.md`](TEST_PLAN.md) covers the cluster, HA, Google Workspace, and
+**Runbook:** [`TEST_PLAN.md`](../TEST_PLAN.md) covers the cluster, HA, Google Workspace, and
 staged-observability gates end to end.
 
-Maintenance: before every push, re-check the plan and roadmap and update the last-reviewed stamp,
-blockers, scope decisions, and deferrals here. See [`AGENTS.md`](AGENTS.md).
+Maintenance: none. This document is archived and is not updated for future releases. See
+[`AGENTS.md`](../../AGENTS.md) for the current release-plan sync rule.
 
 ## Action plan
 
@@ -59,7 +62,7 @@ presenting unfinished behavior as complete is.
 
 ## 0. Scope decisions to make before release work starts
 
-Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
+Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](../V1_SCOPE_DECISIONS.md).
 
 - [x] Freeze the v1 support matrix: Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative
       sources; Postgres, MySQL, BigQuery, S3, and GCS destinations; Postgres-only CDC (MySQL binlog
@@ -151,7 +154,7 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
       Beta.33 rerun (2026-12-08): 2 pass, 0 fail. Migrations are frozen at `016` for `1.0.0`.
 - [x] Verify backup/restore round-trips configuration, secrets, checkpoints, quality checks, and transform models.
 - [x] Document and test rollback behavior for the release image and database migration.
-      [`ROLLBACK.md`](ROLLBACK.md) documents the forward-only, additive migration policy, the image
+      [`ROLLBACK.md`](../ROLLBACK.md) documents the forward-only, additive migration policy, the image
       and configuration rollback paths, and the restore-from-backup path for schema rollback.
       `tests/unit/migration-safety.test.ts` fails if a shipped migration drops tables/columns,
       truncates, deletes rows, or renames objects. There are no down migrations; rolling back an
@@ -161,7 +164,7 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 
 - [x] Decide and document single-workspace vs multi-workspace. v1 is single-workspace per deployment.
 - [x] Decide and document the HA model. v1 claims HA; acceptance criteria are in
-      [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
+      [`V1_SCOPE_DECISIONS.md`](../V1_SCOPE_DECISIONS.md).
 - [x] Implement API readiness/drain, worker attempt fencing, and scheduler advisory-lock failover.
 - [x] Verify process-level API drain, worker kill recovery, and scheduler leader kill with real Postgres processes (`bun run verify:ha-process`).
 - [x] API drain/failover with multiple replicas behind a cluster Service: **deferred, not verified.**
@@ -328,7 +331,7 @@ tests and staging verification remain.
       results, latest-only checkpoints, and orphaned blob files.
 - [x] Document backup/restore cadence and disaster-recovery expectations. README records metadata
       database snapshots/PITR before upgrades, backing up `GASBYTE_BLOB_DIR` with offloaded state,
-      what `gb admin export` excludes, and the restore/rollback limits in [`ROLLBACK.md`](ROLLBACK.md).
+      what `gb admin export` excludes, and the restore/rollback limits in [`ROLLBACK.md`](../ROLLBACK.md).
 - [x] Confirm `GASBYTE_AUTH_TRUSTED_PROXIES=*` and `GASBYTE_AUTH_MODE=none` are never used in the
       production deployment. The chart now fails to render either setting unless
       `auth.allowUnsafe=true` is explicitly set; CI asserts both failures and a successful

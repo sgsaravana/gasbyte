@@ -39,9 +39,9 @@ check(existsSync(includePath), "deploy/compose include path does not resolve");
 
 const versionedDocs = [
   ["README.md", /^\*\*Status:\*\* `([^`]+)`/m],
-  ["PLAN.md", /^\*\*Current version:\*\* (.+)$/m],
-  ["PRD.md", /^\*\*Version:\*\* (.+)$/m],
-  ["IMPLEMENTATION.md", /^\*\*Status:\*\* `([^`]+)`/m],
+  ["documentation/PLAN.md", /^\*\*Current version:\*\* (.+)$/m],
+  ["documentation/PRD.md", /^\*\*Version:\*\* (.+)$/m],
+  ["documentation/IMPLEMENTATION.md", /^\*\*Status:\*\* `([^`]+)`/m],
 ];
 for (const [file, pattern] of versionedDocs) {
   const match = readFileSync(file, "utf8").match(pattern);
@@ -49,7 +49,19 @@ for (const [file, pattern] of versionedDocs) {
 }
 
 const linkPattern = /\[[^\]]*\]\(([^)\s]+)\)/g;
-for (const file of ["README.md", "PLAN.md", "PRD.md", "IMPLEMENTATION.md", "DISCLAIMER.md"]) {
+for (const file of [
+  "README.md",
+  "DISCLAIMER.md",
+  "documentation/PLAN.md",
+  "documentation/PRD.md",
+  "documentation/IMPLEMENTATION.md",
+  "documentation/TEST_PLAN.md",
+  "documentation/V1_SCOPE_DECISIONS.md",
+  "documentation/ROLLBACK.md",
+  "documentation/DESIGN_SYSTEM.md",
+  "documentation/EVENT_TRIGGERS.md",
+  "documentation/archive/STABLE_RELEASE_CHECKLIST.md",
+]) {
   const text = readFileSync(file, "utf8");
   for (const match of text.matchAll(linkPattern)) {
     const target = match[1];
