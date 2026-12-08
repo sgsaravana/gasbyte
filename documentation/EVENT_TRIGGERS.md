@@ -37,6 +37,10 @@ delivery contract, and a phased implementation plan. It recommends:
 5. **Ship transport-neutral HTTP first.** Generic HTTP webhooks cover chat incoming webhooks,
    incident-management event APIs, automation platforms, and internal services through a JSON payload
    template. First-class object-storage, email, and broker sinks follow.
+6. **Separate reusable sinks from connection subscriptions.** A trigger definition owns the URL,
+   token, params, headers, and payload template. A per-connection binding selects which events use
+   that trigger. Connection settings can create a trigger inline, but the definition still lives on
+   the trigger page and can be reused by other connections.
 
 Outbound delivery is in scope. **Inbound event triggers** (an external event starts a sync) are a
 separate feature and are deferred; see §14.
@@ -121,7 +125,8 @@ with different JSON shapes.
 | Payload shape | Ad-hoc legacy body only; CloudEvents 1.0; provider-specific bodies | CloudEvents default + legacy mode | Stable envelope, interoperable tooling, and a compatibility path for existing channels |
 | Authentication | Shared URL only; HMAC signature; OAuth/mTLS | HMAC + optional secret headers | Receivers can verify without an identity provider; URL-only is unauthenticated; mTLS is deployment-specific |
 | Sink strategy | One adapter per provider; generic HTTP + JSON template; both | Generic first, adapters later | Covers chat, incident, automation, and internal services with one transport and no vendor SDKs |
-| Scope | Workspace only; workspace + connection; per-stream | Workspace + connection | Solves routing and noise for the common case; per-stream filters wait for observed demand |
+| Scope | Per-connection sink config; reusable sinks + connection bindings; workspace-only | Reusable triggers + per-connection event bindings | Solves routing and noise without duplicating URLs, tokens, and payload templates; per-stream filters wait for observed demand |
+| Connection UX | Sink fields per event on the connection; select from a trigger list; inline create from the connection | Both: a separate trigger page plus connection-level selection and inline create | Keeps the connection screen fast while preserving central credential rotation, testing, and reuse |
 | Inbound triggers | Include in the same slice; separate later | Separate | Inbound needs request auth, idempotency, rate limits, and a capability model; mixing them expands the threat surface |
 | First-start tracking | `attempts = 1` check; job column flag | `jobs.start_notified` flag | A crash between claim and `markRunning` must not suppress or duplicate `sync.started`; the column is additive and ignored by old images |
 
@@ -136,7 +141,7 @@ with different JSON shapes.
 | F1 | Emit lifecycle events for queued, started, retrying, succeeded, failed, cancelled, and timed-out syncs. Terminal failures include retry exhaustion, non-retryable errors, timeout, and lease expiry. |
 | F2 | Emit post-load events for quality failures and transform-run failures; optionally pass events. |
 | F3 | Emit schema and connection events for pending, applied, and blocked schema changes, and connection pause/resume. |
-| F4 | Support workspace-wide and connection-scoped triggers. A null connection scope means all connections. |
+| F4 | Separate reusable trigger definitions from connection-event bindings. A binding attaches one trigger to one connection for a non-empty set of event types; a trigger can be bound to many connections. Legacy workspace-wide alert channels remain supported until first bound. |
 | F5 | Match subscriptions by exact event type, hierarchical prefix (`sync.*`), or legacy wildcard (`*`). |
 | F6 | Support create, read, update, enable/disable, and delete through API and CLI; an editor can manage triggers, a viewer can read them and their deliveries. |
 | F7 | Persist every emitted event and every delivery attempt with status, timestamps, attempt count, response code, and error text. |
@@ -149,6 +154,7 @@ with different JSON shapes.
 | F14 | Expose delivery health in the API and metrics; expose a trigger's disabled reason. |
 | F15 | Never include credentials, secret values, source row data, or quality samples in a delivery payload. |
 | F16 | Support generic HTTP, chat-incoming-webhook, and incident-event payload shapes through one transport and a safe JSON template. |
+| F17 | Let connection settings select triggers for the primary lifecycle events (`sync.started`, `sync.succeeded`, `sync.failed`) and advanced events, plus create a trigger inline and attach it. |
 
 ### 3.2 Non-functional
 
@@ -167,14 +173,15 @@ with different JSON shapes.
 
 ### 3.3 Acceptance criteria
 
-1. A manually started sync emits `sync.queued`, `sync.started`, and `sync.succeeded` to a scoped
-   trigger, and each delivery is visible in the delivery log.
+1. A manually started sync emits `sync.queued`, `sync.started`, and `sync.succeeded` to a trigger
+   bound to that connection, and each delivery is visible in the delivery log.
 2. A retryable source failure emits `sync.retrying` for each attempt and exactly one `sync.failed`
    after the final attempt; a non-retryable failure emits one `sync.failed`.
 3. Cancelling a running job emits `sync.cancelled`; a job killed by timeout emits `sync.failed` with
    `error.reason = "timeout"`.
-4. A trigger scoped to connection A receives no events from connection B; a disabled trigger receives
-   nothing; two matching triggers both receive the event.
+4. A trigger bound to connection A for start and failure receives no success events and no events
+   from connection B; an unbound legacy channel remains workspace-wide; two bound triggers both
+   receive matching events.
 5. A receiver returning `500` is retried; `429` honors `Retry-After`; `410` disables the trigger;
    other `4xx` responses are terminal without retry; `2xx` marks the delivery delivered.
 6. A dispatcher restart after the job commit still delivers the event (outbox proof).
@@ -234,16 +241,19 @@ Legacy payload mode keeps the old `event` field and old name. New payloads carry
 the old single-event behavior.
 
 Every operational event carries a `connection_id` (or `null` for workspace-level events such as
-`trigger.disabled`). Connection-scoped triggers filter on it; workspace-wide triggers receive all
-events in the workspace.
+`trigger.disabled`). Connection bindings filter on it; legacy workspace-wide channels receive all
+matching events until a binding is created for them.
 
 ### 4.2 Default subscriptions
 
-- New triggers created through `/api/triggers` default to `["sync.failed"]`. Start and success are
-  opt-in to avoid noise.
+- A new **trigger definition** is a sink only; it has no implicit event subscription. It becomes
+  active when a connection binding selects it for one or more events.
+- The connection UI defaults a newly attached trigger to `sync.failed` unless the user chooses the
+  start or success group. Start and success are opt-in to avoid noise.
 - The deprecated `/api/alerts` and `gb alert` paths keep the old default of
   `["job_failed", "schema_change"]` for compatibility.
-- Pre-existing alert channels keep their stored `events` array unchanged.
+- Pre-existing alert channels keep their stored `events` array unchanged and remain workspace-wide
+  until a binding is created for them. Once any binding exists, `events` is ignored.
 - `sync.queued` and `sync.retrying` are opt-in. They are high-volume relative to terminal events.
 - `trigger.disabled` is intended for operational self-monitoring; it is not enabled by default.
 
@@ -262,8 +272,52 @@ events in the workspace.
 
 ## 5. Trigger configuration model
 
-A trigger is a row with the following logical fields. Storage uses existing `alert_channels` columns
-plus additive columns from migration 017.
+### 5.0 Recommended model: reusable definitions + connection bindings
+
+Two separate concepts:
+
+| Concept | Purpose | Storage |
+|---|---|---|
+| **Trigger definition** | Where and how to send: URL, token, query params, headers, payload template, signing secret, retry policy | `alert_channels` (physical name retained for rollback safety) |
+| **Connection binding** | Which events on one connection use that trigger | `connection_triggers` |
+
+A trigger definition is reusable across connections. A binding attaches one trigger to one connection
+and selects the events. One trigger can serve many connections; one connection can use many triggers
+for the same event. This keeps credential rotation, test delivery, payload changes, and delivery
+history central.
+
+The connection UI exposes three primary event groups plus advanced events:
+
+| UI group | Binding event |
+|---|---|
+| On start | `sync.started` |
+| On success | `sync.succeeded` |
+| On failure | `sync.failed` |
+| Advanced | `sync.queued`, `sync.retrying`, `sync.cancelled`, `quality.failed`, `transform.run_failed`, schema and CDC events |
+
+If a trigger is selected for both start and failure, the binding is one row with
+`events = ["sync.started", "sync.failed"]`.
+
+**Why not store the webhook on the connection (the per-connection option):**
+
+- URL, token, params, headers, and payload would be duplicated per connection and per event.
+- Rotating a token means editing every connection that uses it.
+- The same webhook cannot be reused, tested, or observed centrally.
+- Multiple sinks per event multiply the duplication.
+- Delivery logs and retries fragment by connection.
+
+The per-connection convenience is preserved with an **inline "Create trigger and attach"** action on
+the connection screen. The created definition still appears on the trigger page and remains reusable
+by other connections.
+
+**Legacy fallback.** Existing alert channels have `events` and no bindings. They remain
+workspace-wide until the first binding is created. Once a trigger has any binding, its `events` array
+is ignored and only bindings decide delivery. New trigger definitions store `events = '{}'`.
+
+### 5.1 Trigger definition fields
+
+A trigger definition is a row with the following logical fields. Storage uses existing
+`alert_channels` columns plus additive columns from migration 017.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -271,8 +325,7 @@ plus additive columns from migration 017.
 | `workspace_id` | uuid | required | Tenant scope |
 | `name` | text | required | Unique per workspace |
 | `description` | text | null | Operator note |
-| `connection_id` | uuid | null | `null` = workspace-wide; otherwise only that connection |
-| `events` | text[] | `{sync.failed}` for new rows | Exact, prefix (`sync.*`), or `*` patterns |
+| `events` | text[] | `{}` for new rows; legacy rows unchanged | Legacy workspace-wide subscription. Ignored once the trigger has any connection binding. |
 | `kind` | text | `http` | `http`, `chat`, `incident`, later `object_storage`, `email`, `broker` |
 | `url` | text | required for HTTP kinds | `http(s)://` or `secret://name` reference |
 | `config` | jsonb | `{}` | Kind-specific settings: headers, auth, template, bucket, etc. |
@@ -287,76 +340,145 @@ plus additive columns from migration 017.
 | `created_at` | timestamptz | now | Existing column |
 | `updated_at` | timestamptz | now | Last configuration change |
 
-### 5.1 Matching
+**Request configuration (`config`):**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `method` | `POST` | HTTP method; v1 sends `POST` and reserves other methods |
+| `token` | null | Optional auth: `{ "secret": "name", "header": "Authorization", "prefix": "Bearer " }`. The secret is a workspace secret name, never a value. |
+| `query` | `{}` | Query parameters appended to the URL; string values, `secret://` references allowed |
+| `headers` | `{}` | Static request headers; `secret://` references allowed |
+| `payload` | `{ "mode": "event" }` | `event` sends the canonical envelope; `template` sends the JSON template |
+| `payload.template` | null | JSON object used when `payload.mode = "template"` |
+| `content_type` | `application/json` | Request body content type; reserved for future formats |
+
+`payload_format` selects the envelope contract (`cloudevents` or legacy); `config.payload.mode`
+selects whether that envelope is sent whole or rendered through a custom JSON template.
+
+**Connection binding fields (`connection_triggers`):**
+
+| Field | Type | Meaning |
+|---|---|---|
+| `connection_id` | uuid | Owning connection |
+| `trigger_id` | uuid | Reusable trigger definition |
+| `events` | text[] | Non-empty exact, prefix, or `*` patterns for this connection |
+| `enabled` | boolean | Per-binding mute; the trigger's own `enabled` still applies |
+| `created_at` / `updated_at` | timestamptz | Audit fields |
+
+Unique `(connection_id, trigger_id)`: one row per trigger/connection, with the `events` array holding
+the selected groups. Binding creation validates that the connection and trigger belong to the same
+workspace and that every event pattern is known.
+
+### 5.2 Matching
 
 ```text
 match(trigger, event):
   if not trigger.enabled: false
-  if trigger.connection_id is not null and trigger.connection_id != event.connection_id: false
+  bindings = bindingsFor(trigger, event.connection_id)
+  if trigger.hasAnyBindings:
+    for binding in bindings:
+      if not binding.enabled: continue
+      for pattern in binding.events:
+        if eventPatternMatches(pattern, event.type): true
+    return false
+  // Legacy workspace-wide fallback: no bindings exist for this trigger.
   for pattern in trigger.events:
-    if pattern == "*": true
-    if pattern == event.type: true
-    if pattern.endswith(".*") and event.type.startswith(pattern[:-1]): true
-    if legacy_alias(pattern).contains(event.type): true
+    if eventPatternMatches(pattern, event.type): true
   false
 ```
+
+`eventPatternMatches` handles exact names, `sync.*` prefixes, `*`, and legacy aliases. Once a trigger
+has any binding, its legacy `events` array is ignored for every connection. This avoids a trigger
+silently sending to all connections after it was attached to one.
 
 Validation rejects unknown exact names and unknown prefixes. A typo in an event name must fail at
 create/update time, not silently deliver nothing. Allowed patterns are derived from the event
 registry, plus the legacy names and `*`.
 
-### 5.2 Configuration examples
+### 5.3 Configuration examples
 
-Generic signed webhook:
+Generic signed webhook definition, with optional token, query params, and the canonical event body:
 
 ```json
 {
-  "name": "ops-sync-failures",
-  "events": ["sync.failed", "sync.retrying"],
+  "name": "ops-webhook",
   "kind": "http",
   "url": "https://hooks.example.internal/gasbyte",
+  "config": {
+    "method": "POST",
+    "token": { "secret": "ops-webhook-token" },
+    "query": { "source": "gasbyte", "team": "data" },
+    "headers": { "X-Environment": "prod" },
+    "payload": { "mode": "event" }
+  },
   "secret_name": "gasbyte-webhook-signing",
-  "payload_format": "cloudevents",
   "timeout_ms": 10000,
   "max_attempts": 8
 }
 ```
 
-Chat incoming webhook, where the URL itself is a secret reference and the body is a JSON template:
+The `token` field is optional. With the default header and prefix, the request carries
+`Authorization: Bearer <resolved secret>`. To use a custom header:
+
+```text
+"token": { "secret": "ops-api-key", "header": "X-API-Key", "prefix": "" }
+```
+
+Per-connection bindings select the events. This request can be sent from the connection settings
+screen:
+
+```http
+PUT /api/connections/44444444-4444-4444-4444-444444444444/triggers
+content-type: application/json
+
+{
+  "bindings": [
+    { "trigger_id": "trg_ops", "events": ["sync.started", "sync.failed"] },
+    { "trigger_id": "trg_chat", "events": ["sync.failed", "quality.failed"] },
+    { "trigger_id": "trg_archive", "events": ["*"], "enabled": false }
+  ]
+}
+```
+
+Chat trigger definition, where the URL itself is a secret reference and the body is a JSON template:
 
 ```json
 {
   "name": "data-ops-chat",
-  "events": ["sync.failed", "quality.failed"],
   "kind": "chat",
   "url": "secret://data-ops-chat-webhook",
   "config": {
-    "template": {
-      "text": "{{connection.name}} {{event.type}}: {{error.message}} (job {{job.id}})"
+    "payload": {
+      "mode": "template",
+      "template": {
+        "text": "{{connection.name}} {{event.type}}: {{error.message}} (job {{job.id}})"
+      }
     }
   }
 }
 ```
 
-Incident event API, with a stable deduplication key and a resolve action on success:
+Incident trigger definition, with a stable deduplication key and a resolve action on success:
 
 ```json
 {
   "name": "pipeline-incidents",
-  "events": ["sync.failed", "sync.succeeded"],
   "kind": "incident",
   "url": "secret://incident-events-url",
   "config": {
     "action_map": { "sync.failed": "trigger", "sync.succeeded": "resolve" },
     "severity_map": { "sync.failed": "error", "sync.succeeded": "info" },
-    "template": {
-      "event_action": "{{event.action}}",
-      "dedup_key": "{{connection.id}}/sync",
-      "payload": {
-        "summary": "{{connection.name}} {{event.type}}",
-        "severity": "{{event.severity}}",
-        "source": "gasbyte",
-        "custom_details": { "job": "{{job.id}}", "error": "{{error.message}}" }
+    "payload": {
+      "mode": "template",
+      "template": {
+        "event_action": "{{event.action}}",
+        "dedup_key": "{{connection.id}}/sync",
+        "payload": {
+          "summary": "{{connection.name}} {{event.type}}",
+          "severity": "{{event.severity}}",
+          "source": "gasbyte",
+          "custom_details": { "job": "{{job.id}}", "error": "{{error.message}}" }
+        }
       }
     }
   }
@@ -374,16 +496,19 @@ Template rules:
 - Missing variables render as an empty string; tests cover that. A template that is not valid JSON
   fails validation at create/update time.
 
-### 5.3 URL and secret handling
+### 5.4 URL, token, and secret handling
 
 - `url` accepts `https?://...` or `secret://name`. A resolved value must be `http(s)`. Webhook URLs
   for chat/incident sinks are commonly bearer secrets; storing them as `secret://` references keeps
   them out of API responses and backups in plaintext.
+- `config.token.secret` is a workspace secret name. It is resolved only at send time and never
+  returned by the API. The default placement is `Authorization: Bearer <value>`; `header` and
+  `prefix` can override it for API-key style receivers.
+- `config.query` and `config.headers` may contain `secret://` values. Resolve at send time. Never log
+  resolved values.
 - `secret_name` references a workspace secret used for HMAC signing. It is a name, not a value.
   Deleting a referenced secret is rejected while any trigger references it; remove the reference or
   delete the trigger first.
-- `config.headers` may contain `secret://` values for static authorization headers. Resolve at send
-  time. Never log resolved values.
 - Existing rows with plain URLs keep working. New rows may use either form.
 
 ---
@@ -447,8 +572,9 @@ flowchart LR
 
 1. insert one row into `event_log` with the canonical type, workspace, optional connection/job,
    occurrence time, and payload;
-2. load enabled triggers for the workspace;
-3. filter by connection scope and event pattern in application code;
+2. load enabled trigger definitions and the bindings for the event's connection;
+3. match the event against each binding's patterns; for triggers with no bindings at all, fall back
+   to the legacy workspace-wide `events` array;
 4. insert one `event_deliveries` row per matching trigger, `unique (trigger_id, event_id)`.
 
 `executor` is either the `Db` or a transaction client. Call sites that persist state and emit an
@@ -653,7 +779,6 @@ alter table jobs
 
 alter table alert_channels
   add column if not exists description text,
-  add column if not exists connection_id uuid references connections(id) on delete cascade,
   add column if not exists kind text not null default 'http',
   add column if not exists config jsonb not null default '{}'::jsonb,
   add column if not exists payload_format text not null default 'legacy_alert',
@@ -668,9 +793,23 @@ alter table alert_channels
 -- Existing channels keep their old payload and their old ability to reach private endpoints.
 update alert_channels set allow_private_network = true;
 
-create index if not exists alert_channels_scope
-  on alert_channels (workspace_id, connection_id)
-  where enabled;
+create table if not exists connection_triggers (
+  workspace_id uuid not null references workspaces(id) on delete cascade,
+  connection_id uuid not null references connections(id) on delete cascade,
+  trigger_id uuid not null references alert_channels(id) on delete cascade,
+  events text[] not null
+    check (cardinality(events) > 0),
+  enabled boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (connection_id, trigger_id)
+);
+
+create index if not exists connection_triggers_trigger
+  on connection_triggers (trigger_id);
+
+create index if not exists connection_triggers_events
+  on connection_triggers using gin (events);
 
 create table if not exists event_log (
   id uuid primary key,
@@ -722,22 +861,28 @@ Notes:
 - `payload_format` defaults to `legacy_alert` for migrated rows. New inserts explicitly set
   `cloudevents`.
 - The `events` column default remains `{job_failed,schema_change}` for rollback compatibility. The
-  new API always supplies `events` explicitly, so new triggers use `{sync.failed}` unless the caller
-  or the deprecated alert alias chooses otherwise.
+  new `/api/triggers` path explicitly writes `{}` and relies on `connection_triggers` bindings. The
+  deprecated `/api/alerts` path keeps the old `events` behavior and remains workspace-wide until
+  bound.
 - `allow_private_network` is backfilled to `true` only for rows that existed at migration time;
   inserts after migration use the `false` default unless explicitly set. The API surfaces a
   "private egress" warning so operators can review legacy channels.
+- `connection_triggers` is configuration and must be included in workspace export/import. Deleting a
+  connection or trigger cascades its bindings.
 - No `delete`, `rename`, `drop`, or `truncate` appears in the migration.
 - Delivered event/delivery rows are operational history and are excluded from workspace backups.
-  Trigger configuration and `secret_name` references are included; the secret values already are.
+  Trigger definitions, bindings, and `secret_name` references are included; the secret values
+  already are.
 
 ### 9.2 Repository surface
 
 New `src/db/event-repo.ts`:
 
 - trigger CRUD over `alert_channels`, scoped by workspace;
+- `listConnectionBindings(workspaceId, connectionId)` and `replaceConnectionBindings(...)`;
+- `listTriggerUsage(workspaceId, triggerId)` for the "used by" view and delete warning;
 - `listEventTypes()` from the registry, not the database;
-- `insertEventAndFanout(client, event)` — used by `emitEvent`;
+- `insertEventAndFanout(client, event)` — used by `emitEvent`, applying bindings then legacy fallback;
 - `listDeliveries(workspaceId, triggerId?, filters)`;
 - `claimDueDeliveries(limit)`;
 - `completeDelivery(id, outcome)`;
@@ -762,14 +907,17 @@ initial implementation follows the existing editor default.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/api/triggers` | List triggers with enabled state, scope, last delivery, pending/dead counts |
-| `POST` | `/api/triggers` | Create; validates URL/secret, kind, format, event patterns, template JSON |
-| `GET` | `/api/triggers/:id` | Read one trigger |
-| `PATCH` | `/api/triggers/:id` | Update name, description, events, scope, URL, config, secret, enabled, limits |
-| `DELETE` | `/api/triggers/:id` | Delete trigger and cascade delivery history |
+| `GET` | `/api/triggers` | List reusable definitions with enabled state, usage count, last delivery, pending/dead counts |
+| `POST` | `/api/triggers` | Create definition; validates URL/secret, token, query, headers, payload template |
+| `GET` | `/api/triggers/:id` | Read one definition and its usage summary |
+| `PATCH` | `/api/triggers/:id` | Update name, description, URL, config, token, secret, enabled, limits |
+| `DELETE` | `/api/triggers/:id` | Delete definition and cascade its bindings and delivery history |
 | `POST` | `/api/triggers/:id/test` | Send a synthetic event synchronously; return status/latency/error; audit |
+| `GET` | `/api/triggers/:id/connections` | List connections/events using the definition |
 | `GET` | `/api/triggers/:id/deliveries` | Filter by status/event type/time; paginated |
 | `POST` | `/api/triggers/:id/deliveries/:deliveryId/replay` | Reset a dead/failed delivery to pending |
+| `GET` | `/api/connections/:id/triggers` | Return the connection's bindings and available trigger definitions |
+| `PUT` | `/api/connections/:id/triggers` | Replace all bindings for the connection in one transaction |
 | `GET` | `/api/event-types` | Event registry for the UI: names, descriptions, payload fields, legacy aliases |
 | `GET` | `/api/events` | Optional event-log query for debugging (viewer) |
 
@@ -785,18 +933,23 @@ Backward compatibility:
 ### 10.2 CLI
 
 ```text
-gb trigger add --name <name> --events <list> [--url <url>|--url-secret <name>]
-               [--connection <name|id>] [--kind http|chat|incident]
-               [--secret <name>] [--format cloudevents|legacy_alert]
-               [--config <json>] [--max-attempts <n>] [--timeout-ms <n>]
+gb trigger add --name <name> --url <url>|--url-secret <name> [--kind http|chat|incident]
+               [--token-secret <name>] [--token-header <header>] [--token-prefix <text>]
+               [--query <json>] [--headers <json>] [--payload event|template]
+               [--payload-template <json>] [--secret <name>]
+               [--max-attempts <n>] [--timeout-ms <n>]
 gb trigger list
 gb trigger show <id>
 gb trigger edit <id> ...
 gb trigger enable <id> | disable <id> [--reason <text>]
 gb trigger test <id> [--event sync.failed]
+gb trigger connections <id>
 gb trigger deliveries <id> [--status dead|failed|delivered] [--limit <n>]
 gb trigger replay <id> <delivery-id>
 gb trigger rm <id>
+gb connection triggers <connection> [--set <json>]
+gb connection triggers add <connection> --trigger <id> --events <list>
+gb connection triggers rm <connection> --trigger <id>
 gb event types
 ```
 
@@ -807,25 +960,36 @@ helper and JSON mode.
 
 There is no alert UI today, so this is a new page rather than a migration:
 
-- **Settings → Event Triggers**: table of name, scope, events summary, sink kind, enabled toggle,
-  last delivery status/time, pending/dead counts.
-- **Create/edit drawer**: name, description, sink kind, URL or secret reference, signing secret,
-  payload format, event picker grouped by domain, connection scope, retry limits, private-network
-  opt-in with a warning, JSON template editor for chat/incident.
+- **Settings → Event Triggers**: reusable definition table with name, sink kind, URL host, token
+  presence, used-by count, enabled toggle, last delivery, pending/dead counts.
+- **Create/edit drawer**: name, description, sink kind, URL or secret reference, method, optional
+  token (secret picker, header, prefix), query params, headers, payload mode/template, signing
+  secret, retry limits, private-network opt-in with a warning.
+- **Usage tab**: which connections and event groups use the definition; deleting a used trigger
+  shows those connections first.
+- **Legacy scope badge**: a channel with a non-empty `events` array and no bindings is marked
+  "All connections (legacy)" with an action to bind it to specific connections.
+- **Connection detail → Event notifications**: a card with On start, On success, On failure, and an
+  advanced-events disclosure. Each group is a multi-select of trigger definitions. A trigger selected
+  in two groups is one binding with two events. **Create trigger** opens the same drawer inline and
+  attaches the result to the current group.
+- **Connection save**: the card has its own save action or is included in the existing settings save;
+  the API replaces the connection's bindings in one transaction.
 - **Delivery log**: filter by status/event, expand payload (redacted), response code, error, replay
   button.
 - **Test button**: sends a synthetic example for the selected event and shows the receiver response.
 - Viewer role sees read-only pages and delivery logs; editor can mutate.
 
-The UI must not fetch or render secret values; it shows secret names only.
+The UI must not fetch or render secret values; it shows secret names only. The three primary groups
+are convenience labels over canonical events, not a separate event model.
 
 ### 10.4 OpenAPI and audit
 
 - Add all routes to `src/api/openapi.ts`.
 - Audit actions: `trigger.create`, `trigger.update`, `trigger.delete`, `trigger.enable`,
-  `trigger.disable`, `trigger.test`, `trigger.replay`.
-- Audit detail includes trigger name, kind, event list, and changed field names, never URL/secret
-  values. Existing request-level audit already records method, path, status, and actor.
+  `trigger.disable`, `trigger.test`, `trigger.replay`, `connection.triggers.update`.
+- Audit detail includes trigger name, kind, binding event list, and changed field names, never
+  URL/secret values. Existing request-level audit already records method, path, status, and actor.
 
 ---
 
@@ -834,9 +998,10 @@ The UI must not fetch or render secret values; it shows secret names only.
 ### Phase 0 — Contract freeze (S)
 
 1. Freeze event names and payload fields in a registry module; add the legacy alias table.
-2. Freeze the v1 envelope and signing header names.
-3. Add a short compatibility note to `PRD.md` and `PLAN.md`; no code behavior changes.
-4. Write the event-schema fixtures used by tests and UI.
+2. Freeze the definition/binding split and the three primary connection event groups.
+3. Freeze the v1 envelope and signing header names.
+4. Add a short compatibility note to `PRD.md` and `PLAN.md`; no code behavior changes.
+5. Write the event-schema fixtures used by tests and UI.
 
 Exit: reviewed event list and payload examples; no open naming questions.
 
@@ -846,7 +1011,7 @@ Exit: reviewed event list and payload examples; no open naming questions.
 |---|---|
 | Event registry, matcher, payload builders, redaction | `src/core/events.ts` (new) |
 | Additive migration | `src/db/migrations/017_event_triggers.sql` (new) |
-| Trigger CRUD, event fan-out, delivery claim/update/replay | `src/db/event-repo.ts` (new) |
+| Trigger definition CRUD, connection bindings, usage, event fan-out, delivery claim/update/replay | `src/db/event-repo.ts` (new) |
 | HTTP sender, signature, template rendering, response classification | `src/runtime/event-delivery.ts` (new) |
 | Dispatcher loop and maintenance tick | `src/runtime/event-dispatcher.ts` (new) |
 | Replace alert emission | `src/runtime/alerts.ts` (delete), call sites in `worker.ts`, `queue.ts`, `schema.ts`, `quality.ts`, `transforms.ts` |
@@ -862,22 +1027,26 @@ verifies the legacy payload.
 
 ### Phase 2 — API, CLI, and operations (M)
 
-1. Add trigger routes, validation, test delivery, delivery listing, replay, event-type registry.
-2. Keep `/api/alerts` aliases and `gb alert` for one minor release.
-3. Add audit actions and OpenAPI entries.
-4. Add CLI commands and JSON output.
-5. Add retention/prune and pending-cap metrics.
-6. Add integration tests for RBAC, audit, backup/import, delivery log, replay, and deprecated aliases.
+1. Add trigger definition routes, validation, test delivery, delivery listing, replay, event-type registry.
+2. Add `GET/PUT /api/connections/:id/triggers` for bindings and usage, with one-transaction replacement.
+3. Keep `/api/alerts` aliases and `gb alert` for one minor release.
+4. Add audit actions and OpenAPI entries.
+5. Add CLI commands and JSON output for definitions and connection bindings.
+6. Add retention/prune and pending-cap metrics.
+7. Add integration tests for RBAC, audit, backup/import, binding isolation, delivery log, replay, and deprecated aliases.
 
 Exit: an operator can configure, test, inspect, replay, and disable a trigger without SQL.
 
 ### Phase 3 — UI (M)
 
-1. Settings → Event Triggers list and create/edit drawer.
-2. Delivery log with filters and replay.
-3. Test delivery result panel.
-4. Empty, disabled, failing, and dead states; private-network warning for legacy channels.
-5. Route-level tests for rendering and role gating where the existing test harness supports it;
+1. Settings → Event Triggers list and create/edit drawer, including token, query, headers, and
+   payload mode/template.
+2. Connection detail → Event notifications card with On start / On success / On failure / advanced
+   groups, inline create, and save.
+3. Delivery log with filters and replay.
+4. Test delivery result panel.
+5. Empty, disabled, failing, and dead states; private-network warning for legacy channels.
+6. Route-level tests for rendering and role gating where the existing test harness supports it;
    otherwise a production UI build plus a documented manual verification limit.
 
 Exit: production UI build passes; the new page is usable for the acceptance path.
@@ -905,7 +1074,7 @@ Exit: each sink has a send/retry test against a local fake, and its configuratio
 ### Unit
 
 - Event matcher: exact, `sync.*`, `*`, legacy aliases, unknown name rejection, disabled trigger,
-  connection scope.
+  disabled binding, connection binding isolation, and legacy fallback when no binding exists.
 - Payload builder: canonical envelope, legacy envelope, redaction of secret-like fields, size cap.
 - Template renderer: valid JSON, missing variable, values requiring escaping, invalid template
   rejection, whitelist enforcement.
@@ -920,8 +1089,18 @@ Exit: each sink has a send/retry test against a local fake, and its configuratio
 
 - Migration from 016 with an existing alert channel: old fields preserved, `legacy_alert` format,
   private-network backfill, old payload still delivered.
-- Trigger CRUD, validation, uniqueness, enable/disable, delete cascade.
-- Fan-out to two triggers; no delivery to a disabled trigger or another connection's trigger.
+- Trigger definition CRUD, validation, uniqueness, enable/disable, delete cascade.
+- Connection binding CRUD: replace-in-one-transaction, unique per trigger/connection, event list
+  validation, cross-workspace rejection, and usage counts.
+- Binding isolation: a trigger bound to connection A for start/failure receives neither success nor
+  connection B events; the same trigger bound to A and B delivers to both; disabling one binding
+  does not disable the other.
+- Legacy compatibility: an unbound alert channel remains workspace-wide; after the first binding it
+  stops receiving workspace-wide events and follows only that binding.
+- Fan-out to two triggers; no delivery to a disabled trigger, disabled binding, or another
+  connection's trigger.
+- Token, query params, and headers are applied to the request; secret values are resolved at send
+  time and never returned by the API.
 - Manual sync: `queued`, `started`, `succeeded`; delivery rows and payload fields.
 - Retryable failure: `retrying` per attempt, one terminal `failed`; non-retryable failure: one
   `failed`.
@@ -964,8 +1143,10 @@ The full suite and smoke path run once at the slice join, not per edit.
 | Trigger misconfiguration silently delivers nothing | Medium | Validate event names/prefixes at write time; expose matched-delivery counts and last delivery |
 | SSRF from a workspace editor | High | Default-deny private/link-local/metadata ranges; explicit per-trigger opt-in; no redirects; document egress policy |
 | Legacy channels break after the upgrade | High | Additive columns; `legacy_alert` default; keep old event names; integration test with a pre-upgrade row |
+| Deleting a shared trigger silently breaks many connections | Medium | Show used-by connections and event groups before delete; require confirmation; keep usage visible in the trigger list |
+| Binding points at the wrong workspace or event | Medium | Validate connection/trigger workspace and event patterns at write time; foreign keys plus repo checks; test cross-workspace rejection |
 | Table name `alert_channels` becomes misleading | Low | Repository and API use trigger terminology; keep the physical name for rollback safety |
-| Event volume overwhelms the outbox | Medium | Terminal-by-default subscriptions; opt-in start/retry; pending cap; retention; metrics |
+| Event volume overwhelms the outbox | Medium | Failure-event default in the connection UI; opt-in start/retry; pending cap; retention; metrics |
 | Delivery ordering surprises consumers | Medium | Document no ordering guarantee; event id/time; consumers dedupe and sort |
 | Secret rotation breaks receivers | Medium | Dual signatures during rollover (phase 2); test endpoint; delivery log |
 | Dispatcher starves under sync load | Medium | Separate loop in the worker; bounded concurrency; dedicated process option |
@@ -995,6 +1176,16 @@ The full suite and smoke path run once at the slice join, not per edit.
 8. How long is event history retained? Recommendation: delivered rows for 30 days by default,
    configurable by deployment. Pending rows are never pruned. Dead rows follow the same 30-day
    retention unless an operator extends it; age and count metrics make an unbounded backlog visible.
+9. Should new triggers support a workspace-wide binding? Recommendation: no for v1. Legacy
+   workspace-wide channels remain for compatibility; new delivery is always connection-scoped.
+   A future "apply to all connections" feature needs explicit handling for connections created
+   later.
+10. Should a binding override the trigger URL, token, or payload? Recommendation: no. A connection
+    that needs a different body or destination gets its own trigger definition. This keeps one
+    source of truth and makes credential rotation predictable.
+11. Should a binding select multiple triggers per event? Yes. The connection UI is multi-select;
+    fan-out is already supported by the delivery model. There is no implicit deduplication between
+    triggers.
 
 ---
 
@@ -1008,6 +1199,8 @@ The full suite and smoke path run once at the slice join, not per edit.
 | Strict ordering | Requires per-trigger serialization or sequence-based buffering; not needed for the MVP and conflicts with independent retries. |
 | Exactly-once delivery | Impossible across arbitrary HTTP receivers; at-least-once plus receiver dedupe is the contract. |
 | Per-stream and error-class filters | Useful after the base event volume is observed; phase 5. |
+| Workspace-wide bindings for new triggers | Legacy channels cover the all-connections case; applying a new trigger to future connections needs explicit copy/default semantics. |
+| Per-binding URL, token, or payload overrides | Duplicate configuration and unclear credential ownership; create a separate trigger definition instead. |
 | Custom CA / mutual TLS / static source IPs | Deployment-specific networking; document an egress proxy pattern instead of building per-trigger TLS configuration. |
 | Multi-workspace isolation | Existing deferred platform work; triggers inherit the current single-workspace token scope. |
 | Email and broker sinks | Add dependencies and operational surface after HTTP coverage is proven. |
