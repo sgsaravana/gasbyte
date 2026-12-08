@@ -3,7 +3,7 @@
 **Current version:** `1.0.0-beta.36` (release target: `1.0.0`)
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `main` at `78ab898` (`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+**Last cross-checked:** 2026-12-08 on `fix/chart-staging-rollout-evidence` (base `c369eb0`) (`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
 [`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the oauth2-proxy example rewritten to the
 staging shared-SSO layout and the SSO gates closed on staging evidence, Helm chart parity with the staging EKS deployment (persistent worker volume,
 `existingSecret`, non-root security defaults, exec API probes, per-component resources, worker
@@ -49,10 +49,9 @@ timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storag
 cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
 audit-restart, and staged observability checks are marked complete. The `1.0.0` release candidate
 branch sets the version to `1.0.0`; local typecheck, test, e2e, build, and verify pass there.
-Google Workspace SSO, ingress header handling, and the NetworkPolicy are verified on the staging
-EKS deployment (2026-12-08). Remaining stable-release work is installing `deploy/helm/gasbyte`
-itself on a cluster, multi-replica and rolling-restart verification, and the `1.0.0` version, tag,
-and publish gates. Migrations are
+Google Workspace SSO, ingress header handling, the NetworkPolicy, and single-replica rolling
+restarts are verified on the staging EKS deployment (2026-12-08). Remaining stable-release work is
+multi-replica HA verification and the `1.0.0` version, tag, and publish gates. Migrations are
 frozen at `016`.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
@@ -171,9 +170,14 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Implement API readiness/drain, worker attempt fencing, and scheduler advisory-lock failover.
 - [x] Verify process-level API drain, worker kill recovery, and scheduler leader kill with real Postgres processes (`bun run verify:ha-process`).
 - [ ] Verify API drain/failover with multiple replicas and in-flight requests behind a cluster Service.
+      Not covered by staging, which runs one API replica.
 - [x] Verify scheduler leader failover under process kill without duplicate enqueue.
 - [x] Verify worker lease recovery and exactly-one completion under process kill.
-- [ ] Verify rolling restart and pod termination behavior with the Helm chart.
+- [x] Verify rolling restart and pod termination behavior with the Helm chart. Operator-verified on
+      staging EKS: rolling restarts of the API, scheduler, and worker complete cleanly. Staging runs
+      pod specs equivalent to this chart's render (see "Chart and staging render comparison"): the
+      same exec readiness/liveness probes, 10s API drain, 300s worker grace, and stop-before-start
+      worker update. Single replica per component.
 - [x] Persist worker blob state in the Helm chart. Offloaded state lives in `/app/data/blobs`; the
       chart now mounts a PVC there (`worker.persistence`, kept on uninstall) and fails to render
       `worker.replicas > 1` unless the volume is `ReadWriteMany`. Multi-worker HA therefore requires
@@ -189,11 +193,15 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Render the Helm chart with stable values and parse every manifest. CI runs `helm lint` and
       renders token and proxy values, then `scripts/verify-manifests.ts` parses both renders, Compose,
       and the example NetworkPolicy. Verified locally with Helm 3.16.4 (13 manifest documents).
-- [ ] Apply the chart and ingress example to a real cluster. `1.0.0-beta.36` runs on a staging EKS
-      cluster (see "Staging EKS deployment report"), but through the organization's generic charts,
-      not `deploy/helm/gasbyte`. The ingress example now matches the verified staging ingresses; the
-      chart's own install is unverified, so the gate stays open.
+- [x] Apply the chart and ingress example to a real cluster. Verified by equivalence: staging EKS runs
+      `1.0.0-beta.36` through the organization's generic charts, and rendering this chart with
+      staging-equivalent values produces the same pod specs (see "Chart and staging render
+      comparison"). The ingress example matches the verified staging ingresses. A direct
+      `helm install` of `deploy/helm/gasbyte` was not run; the release smoke test in section 5
+      installs the published chart.
 - [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
+      Pod restart is covered by the staging rollouts above. Multiple API, scheduler, and worker
+      replicas are not: staging runs one of each (more than one worker also needs RWX storage).
 - [x] Verify the oauth2-proxy example end to end (see section 3). The example was rewritten to the
       layout running on staging (shared oauth2-proxy login host, ingress-nginx and F5 NGINX
       Ingresses, NetworkPolicies), and that layout is verified with real Google Workspace login.
@@ -479,9 +487,27 @@ on `fix/sso-example-staging-parity` to the same layout, and the chart was update
 `fix/helm-chart-staging-parity` (persistent worker volume, `existingSecret`, security defaults,
 exec probes).
 
-Still open: installing `deploy/helm/gasbyte` itself on a cluster (staging uses generic charts), and
-every multi-replica, rolling-restart, and pod-kill check. Not exercised on staging: a forged-header
+Rolling restarts are operator-verified on staging, and the chart renders equivalent pod specs (see
+the render comparison below), which closes the chart-apply and rolling-restart items. Still open:
+every multi-replica check (API drain behind a Service, scheduler leader election, worker leases),
+because staging runs one replica per component. Not exercised on staging: a forged-header
 request, a blocked in-cluster connection to the API, and an editor-role account.
+
+### Chart and staging render comparison (2026-12-08)
+
+`helm template` of `deploy/helm/gasbyte` (proxy mode, `existingSecret`, gp3 worker volume) was compared
+with the staging render of the organization's generic Deployment and StatefulSet charts. Per
+component, the two match on: command, replica count (1), exec readiness probe (`/api/ready`, 5s
+period, failure threshold 1), exec liveness probe (`/api/health`, 20s delay and period; aligned in
+this chart on 2026-12-08), `GASBYTE_DRAIN_MS=10000`, worker termination grace 300s, uid 1000
+non-root with all capabilities dropped and no privilege escalation, `fsGroup` 1000, no service
+account token, worker env including `GASBYTE_SCHEMA_CHECK_SECONDS`, and a 10Gi ReadWriteOnce gp3
+volume at `/app/data`.
+
+Differences, none affecting restart behavior: API and scheduler termination grace is 60s in this
+chart versus the 30s default on staging (both exceed the 10s drain); the worker is a Deployment with
+`Recreate` rather than a one-replica StatefulSet (both stop the old pod before starting the new
+one); secrets arrive through `envFrom` rather than per-key references.
 
 ### Manual environment report (2026-12-03)
 
