@@ -2,10 +2,11 @@
 
 **Current version:** `1.0.0`
 
-**Status:** release commit prepared — every section 2 and 3 gate is checked, and the section 5
-local gates pass on `main` at `62c3683` with the `1.0.0` version applied. Open: CI on the release
-commit, the `v1.0.0` tag, the published image/chart smoke test, and publishing the release notes.
-**Last cross-checked:** 2026-12-08 on `main` (`62c3683`, version set to `1.0.0`) against
+**Status:** satisfied — `v1.0.0` is published. CI on the tagged commit, the release workflow, the
+anonymous GitHub Container Registry pull path, an amd64 runtime smoke of the extracted image, and
+chart rendering all pass. The only open item is the accepted multi-replica HA deferral to the first
+production deployment.
+**Last cross-checked:** 2026-12-08 on `v1.0.0` (`9db388c`) against
 [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md). The
 cross-check covers the HA scope amendment deferring multi-replica cluster verification to the first
 production deployment, the oauth2-proxy example rewritten to the staging shared-SSO layout and the
@@ -42,14 +43,10 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** `1.0.0` is prepared on `main` at `62c3683` with the version applied locally. The
-release commit passes typecheck, the full suite, the end-to-end smoke path, the production build,
-version/documentation verification, and manifest parsing. Google Workspace SSO, ingress header
-handling, the NetworkPolicy, and single-replica rolling restarts are verified on the staging EKS
-deployment (2026-12-08). Multi-replica cluster HA is an accepted deferral until the first production
-deployment. Remaining stable-release work is committing the `1.0.0` version, CI on that commit, the
-`v1.0.0` tag and release workflow, the published image/chart smoke test, and publishing the release
-notes draft in section 5. Migrations are frozen at `016`.
+**Current focus:** `v1.0.0` is published (2026-12-08) from `9db388c` with the release workflow green,
+the multi-architecture image pulled and run, the chart rendered, and the release notes published.
+The only open item is the accepted multi-replica HA deferral, to be verified on the first production
+deployment. Migrations are frozen at `016`.
 
 - [x] Pull `main` at `62c3683` for the `1.0.0` release preparation.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -400,8 +397,8 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 ### 1.0.0 release-commit local verification evidence (2026-12-08)
 
 The `1.0.0` version was applied to `main` at `62c3683` (merge of PR #83) with
-`node scripts/set-version.mjs 1.0.0 ghcr.io/sgsaravana/gasbyte`. This tree is the release candidate;
-the gates below must also pass in CI on the commit that is tagged.
+`node scripts/set-version.mjs 1.0.0 ghcr.io/sgsaravana/gasbyte` and merged as `9db388c` (PR #84).
+CI and the release workflow ran on that tagged commit.
 
 | Check | Command | Result |
 |---|---|---|
@@ -411,7 +408,21 @@ the gates below must also pass in CI on the commit that is tagged.
 | End-to-end smoke | `bun run scripts/e2e.ts` | Pass: connection created, sync succeeded, 30 destination rows verified, job history verified. |
 | Production build | `bun run build` | Pass: API and worker bundles plus the Vite UI build. |
 | Manifest parse | `bun scripts/verify-manifests.ts …` | Pass: 9 documents in 6 files (Compose includes and the oauth2-proxy NetworkPolicy, ingresses, and proxy). |
-| Helm render | `helm lint`; `helm template` | Not run locally: Helm is absent and `get.helm.sh` was unreachable. CI runs `helm lint`, the token/proxy/`existingSecret` renders, the replica-count rejection, and `verify-manifests` on the rendered chart. |
+| Helm render | `helm lint`; `helm template` | Pass with Helm 3.16.4 on the tag checkout: lint clean; token, proxy, and `existingSecret` renders; `worker.replicas=2` rejected; unsafe auth values rejected; acknowledged unsafe render passes; 26 documents in 9 files parse. CI runs the same checks. |
+
+### 1.0.0 published release verification (2026-12-08)
+
+| Check | Evidence | Result |
+|---|---|---|
+| Tag and release | `v1.0.0` at `9db388c` (merge of PR #84); [release](https://github.com/sgsaravana/gasbyte/releases/tag/v1.0.0) published 2026-12-08T13:59:30Z | Stable, not a prerelease; no extra assets beyond the source archives. |
+| CI on the release commit | [CI run 48075725425](https://github.com/sgsaravana/gasbyte/actions/runs/48075725425) on `main` at `9db388c` | Pass. |
+| Release workflow | [Release run 48076186517](https://github.com/sgsaravana/gasbyte/actions/runs/48076186517) | Pass: `verify` and `publish` jobs succeeded. |
+| Image index | `ghcr.io/sgsaravana/gasbyte:1.0.0` | `sha256:81fe9999c13fe438df7b0d79466f2ea9242b5a212f69a3e6fcdcc67e093f46b8`; `linux/amd64` `sha256:aa01e805…`, `linux/arm64` `sha256:07acc0a2…`. `latest` resolves to the same index. |
+| Image config | `skopeo inspect --config` per architecture | `GASBYTE_VERSION=1.0.0`, `org.opencontainers.image.version=1.0.0`, `User=bun`, `Cmd=bun run src/api/main.ts`, 13 layers, created 2026-12-08T14:02Z. |
+| Registry pull path | Anonymous `skopeo` index, manifest, and config pulls | Pass; no credentials needed for the public package. |
+| Runtime smoke (amd64) | Extracted the published rootfs and ran `src/api/main.ts` with the image's Bun 1.4.5 against embedded Postgres | `/api/health` → `{"status":"ok","version":"1.0.0"}`; `/api/ready` 200; `/` served the Gasbyte UI and `assets/index-CmfmHoXQ.js`; `/api/auth/config` returned `none`; authenticated `/api/connections` returned `{"connections":[]}`. No container runtime is installed here, so this ran the extracted rootfs directly rather than through Docker. |
+| Chart smoke | Helm 3.16.4 on the `v1.0.0` checkout | Pass: lint, token/proxy/`existingSecret` renders, replica-count and unsafe-auth rejections, acknowledged unsafe render, 26 documents in 9 files. |
+| Release notes | GitHub release body | Matches the text below plus the generated changelog and compare link `v1.0.0-beta.36...v1.0.0`; includes the support matrix, known limits, upgrade/rollback, and deferrals. |
 
 ### Feature branch local verification evidence (2026-12-08)
 
@@ -558,11 +569,11 @@ chart + example-ingress gate and every scenario-level check remain open.
 | Local checks on `main` | `bun run typecheck`; `node scripts/verify.mjs`; `helm lint`; `helm template` | Pass. Compose YAML parses; `docker compose config` unavailable. |
 | Version-bump CI | No workflow run for `7ddd047` | The release workflow pushes with `GITHUB_TOKEN`, which does not trigger CI. The tag passed release verification; local checks cover the version-only commit. |
 
-Release notes list the HA feature and earlier fixes, but do not state the remaining multi-replica
-and cluster HA verification limit. The stable gate remains unsatisfied.
+That beta's release notes list the HA feature and earlier fixes, but do not state the remaining
+multi-replica and cluster HA verification limit; its stable gate remained unsatisfied.
 
-These are the non-negotiable gates from PLAN section 8 and PRD section 9. Run them on the exact
-release commit, then again on the tagged commit/image.
+These are the non-negotiable gates from PLAN section 8 and PRD section 9. They ran on the release
+commit and again on the tagged commit/image; the publish results are in section 5.
 
 - [x] Set the version to `1.0.0` with `node scripts/set-version.mjs 1.0.0`, covering package metadata,
       API health, API document, CLI, UI, Dockerfile, Compose, and Helm. Applied on `main` at
@@ -573,19 +584,23 @@ release commit, then again on the tagged commit/image.
 - [x] `bun run scripts/e2e.ts`
 - [x] `bun run build`
 - [x] `bun run verify`
-- [ ] CI green on the release commit. Local gates pass; CI needs the version commit pushed.
-- [ ] Tag `v1.0.0` and run the release workflow.
-- [ ] Smoke-test the published `1.0.0` image and chart, including the GitHub Container Registry pull path.
-- [ ] Publish release notes with the support matrix, known limits, and accepted deferrals, including
+- [x] CI green on the release commit. [CI run 48075725425](https://github.com/sgsaravana/gasbyte/actions/runs/48075725425) passed on `9db388c`.
+- [x] Tag `v1.0.0` and run the release workflow. Tag at `9db388c`; [Release run 48076186517](https://github.com/sgsaravana/gasbyte/actions/runs/48076186517) passed `verify` and `publish`.
+- [x] Smoke-test the published `1.0.0` image and chart, including the GitHub Container Registry pull path.
+      Index `sha256:81fe9999…` with amd64/arm64 manifests; configs report `GASBYTE_VERSION=1.0.0`;
+      the amd64 rootfs served `/api/health`, `/api/ready`, and the UI against embedded Postgres;
+      the chart lints and renders on the tag.
+- [x] Publish release notes with the support matrix, known limits, and accepted deferrals, including
       that multi-replica failover is verified at process level only and more than one worker needs
-      RWX storage. Draft prepared below; publish it with the GitHub release.
+      RWX storage. Published at [the `v1.0.0` release](https://github.com/sgsaravana/gasbyte/releases/tag/v1.0.0);
+      the body is retained below.
 - [x] Confirm ignored local research documents remain outside version control. `.gitignore` excludes
       `/docs/`; `git ls-files docs` returns no tracked files.
 
-### 1.0.0 release notes draft (2026-12-08)
+### 1.0.0 release notes (published 2026-12-08)
 
-Publish this text as the GitHub release body for `v1.0.0`; adjust the verification line once CI and
-the published-image smoke test are recorded above.
+Published as the GitHub release body for `v1.0.0`; retained here for reference. GitHub appended the
+generated changelog and the `v1.0.0-beta.36...v1.0.0` compare link.
 
 ````
 **Gasbyte 1.0.0 — first stable release**
@@ -652,3 +667,6 @@ A stable release may be tagged only when:
 4. The PLAN/PRD release gates pass on the tagged commit.
 5. The published image and chart have been smoke-tested.
 6. The release notes match the actual supported matrix and limits.
+
+All six criteria are met as of 2026-12-08; the evidence is in section 5. The remaining accepted risk
+is the multi-replica HA deferral in section 4, to be verified on the first production deployment.
