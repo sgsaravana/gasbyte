@@ -281,6 +281,70 @@ export interface UsageReport {
   totals: { jobs: number; records: number; bytes: number; runtime_seconds: number; estimated_cost: number };
 }
 
+export interface TriggerSummary {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string | null;
+  kind: "http" | "chat" | "incident";
+  url: string;
+  events: string[];
+  config: Record<string, unknown>;
+  payload_format: "cloudevents" | "legacy_alert";
+  secret_name: string | null;
+  timeout_ms: number;
+  max_attempts: number;
+  allow_private_network: boolean;
+  enabled: boolean;
+  disabled_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  used_by: number;
+  pending_deliveries: number;
+  dead_deliveries: number;
+  last_delivery_at: string | null;
+}
+
+export interface TriggerBinding {
+  trigger_id: string;
+  events: string[];
+  enabled: boolean;
+}
+
+export interface TriggerUsage {
+  connection_id: string;
+  connection_name: string;
+  events: string[];
+  enabled: boolean;
+}
+
+export interface EventTypeInfo {
+  type: string;
+  description: string;
+  legacy?: string;
+}
+
+export interface TriggerDelivery {
+  id: string;
+  trigger_id: string;
+  event_id: string;
+  status: "pending" | "delivering" | "delivered" | "failed" | "dead";
+  attempts: number;
+  next_attempt_at: string;
+  last_status_code: number | null;
+  last_error: string | null;
+  duration_ms: number | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface TriggerTestResult {
+  ok: boolean;
+  status_code: number | null;
+  duration_ms: number;
+  error: string | null;
+}
+
 export interface ConnectionBundle {
   connection: ConnectionDetailRow;
   source: SourceRow;

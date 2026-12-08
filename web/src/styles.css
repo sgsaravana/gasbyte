@@ -206,6 +206,10 @@
     --nav-color: #22d3ee;
   }
 
+  .nav-tone-triggers {
+    --nav-color: #f472b6;
+  }
+
   .nav-tone-audit {
     --nav-color: #c084fc;
   }
@@ -233,6 +237,10 @@
 
     .nav-tone-jobs {
       --nav-color: #0e7490;
+    }
+
+    .nav-tone-triggers {
+      --nav-color: #be185d;
     }
 
     .nav-tone-audit {

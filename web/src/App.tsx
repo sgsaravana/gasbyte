@@ -8,7 +8,13 @@ import type {
   ConnectionBundle,
   ConnectionDetailRow,
   ConnectionSummary,
+  EventTypeInfo,
   Schedule,
+  TriggerBinding,
+  TriggerDelivery,
+  TriggerSummary,
+  TriggerTestResult,
+  TriggerUsage,
   SchemaEvaluation,
   StreamConfigRow,
   ConfigSchema,
@@ -52,7 +58,7 @@ import {
   TableHeader,
   TableRow,
 } from "./components/ui/table.tsx";
-import { ArrowLeft, Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound } from "lucide-react";
+import { ArrowLeft, Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound, Webhook } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 import { hashFromRoute, routeFromHash, type Tab } from "./routing.ts";
@@ -381,6 +387,7 @@ export function App() {
     { name: "sources", label: "Sources", icon: DatabaseZap },
     { name: "destinations", label: "Destinations", icon: Target },
     { name: "connectors", label: "Connectors", icon: Blocks },
+    { name: "triggers", label: "Triggers", icon: Webhook },
     { name: "secrets", label: "Secrets", icon: KeyRound },
     { name: "jobs", label: "Jobs", icon: ListChecks },
   ];
@@ -479,6 +486,9 @@ export function App() {
               onClose={() => setSelectedConnection(null)}
               onChanged={load}
               onError={setError}
+              canEdit={identity?.role === "admin" || identity?.role === "editor"}
+              onOpenTriggers={() => setTab("triggers")}
+              secrets={secrets}
             />
           ) : showNew ? (
             <section>
@@ -590,6 +600,14 @@ export function App() {
             secrets={secrets}
             onOpenSecrets={() => setTab("secrets")}
             onChanged={load}
+            onError={setError}
+          />
+        ) : null}
+
+        {tab === "triggers" ? (
+          <TriggersView
+            secrets={secrets}
+            canEdit={identity?.role === "admin" || identity?.role === "editor"}
             onError={setError}
           />
         ) : null}
@@ -2657,11 +2675,863 @@ function streamDraftKey(namespace: string, stream: string): string {
   return `${namespace}\u0000${stream}`;
 }
 
+function asConfigRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function configText(value: unknown): string {
+  const record = asConfigRecord(value);
+  return Object.keys(record).length === 0 ? "" : JSON.stringify(record, null, 2);
+}
+
+function triggerDestination(trigger: TriggerSummary): string {
+  if (trigger.url.startsWith(SECRET_PREFIX)) return trigger.url;
+  try {
+    const url = new URL(trigger.url);
+    return `${url.host}${url.pathname}`;
+  } catch {
+    return trigger.url;
+  }
+}
+
+function parseObjectField(text: string, label: string): Record<string, unknown> | undefined {
+  if (!text.trim()) return undefined;
+  const parsed: unknown = JSON.parse(text);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${label} must be a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function EventTypeCheckboxes(props: {
+  events: EventTypeInfo[];
+  value: string[];
+  onChange: (value: string[]) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="grid max-h-56 gap-2 overflow-auto rounded-lg border bg-background p-3 sm:grid-cols-2">
+      {props.events.map((event) => (
+        <label className="checkbox" key={event.type} title={event.description}>
+          <Checkbox
+            checked={props.value.includes(event.type)}
+            disabled={props.disabled}
+            onCheckedChange={(checked) => {
+              const next = checked === true
+                ? [...new Set([...props.value, event.type])]
+                : props.value.filter((value) => value !== event.type);
+              props.onChange(next);
+            }}
+          />
+          <span className="font-mono text-xs">{event.type}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function TriggerEditor(props: {
+  trigger: TriggerSummary | null;
+  secrets: SecretInfo[];
+  onClose: () => void;
+  onSaved: () => Promise<void> | void;
+  onError: (message: string) => void;
+}) {
+  const trigger = props.trigger;
+  const config = trigger?.config ?? {};
+  const token = asConfigRecord(config.token);
+  const payload = asConfigRecord(config.payload);
+  const [name, setName] = useState(trigger?.name ?? "");
+  const [description, setDescription] = useState(trigger?.description ?? "");
+  const [kind, setKind] = useState<TriggerSummary["kind"]>(trigger?.kind ?? "http");
+  const [url, setUrl] = useState(trigger?.url ?? "");
+  const [payloadFormat, setPayloadFormat] = useState<TriggerSummary["payload_format"]>(
+    trigger?.payload_format ?? "cloudevents",
+  );
+  const [signingSecret, setSigningSecret] = useState(trigger?.secret_name ?? "");
+  const [tokenSecret, setTokenSecret] = useState(typeof token.secret === "string" ? token.secret : "");
+  const [tokenHeader, setTokenHeader] = useState(
+    typeof token.header === "string" ? token.header : "Authorization",
+  );
+  const [tokenPrefix, setTokenPrefix] = useState(
+    typeof token.prefix === "string" ? token.prefix : "Bearer ",
+  );
+  const [query, setQuery] = useState(configText(config.query));
+  const [headers, setHeaders] = useState(configText(config.headers));
+  const [payloadMode, setPayloadMode] = useState<"event" | "template">(
+    payload.mode === "template" ? "template" : "event",
+  );
+  const [payloadTemplate, setPayloadTemplate] = useState(configText(payload.template));
+  const [maxAttempts, setMaxAttempts] = useState(String(trigger?.max_attempts ?? 8));
+  const [timeoutMs, setTimeoutMs] = useState(String(trigger?.timeout_ms ?? 10_000));
+  const [allowPrivate, setAllowPrivate] = useState(trigger?.allow_private_network ?? false);
+  const [enabled, setEnabled] = useState(trigger?.enabled ?? true);
+  const [busy, setBusy] = useState(false);
+
+  const secretOptions = [
+    { value: "", label: "None" },
+    ...props.secrets.map((secret) => ({ value: secret.name, label: secret.name })),
+  ];
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      if (!name.trim()) throw new Error("name is required");
+      if (!url.trim()) throw new Error("url is required");
+      const requestConfig: Record<string, unknown> = {};
+      if (tokenSecret) {
+        requestConfig.token = {
+          secret: tokenSecret,
+          ...(tokenHeader.trim() ? { header: tokenHeader.trim() } : {}),
+          prefix: tokenPrefix,
+        };
+      }
+      const queryValue = parseObjectField(query, "query");
+      if (queryValue) requestConfig.query = queryValue;
+      const headerValue = parseObjectField(headers, "headers");
+      if (headerValue) requestConfig.headers = headerValue;
+      if (payloadMode === "template") {
+        const template = parseObjectField(payloadTemplate, "payload template");
+        if (!template) throw new Error("payload template is required in template mode");
+        requestConfig.payload = { mode: "template", template };
+      } else {
+        requestConfig.payload = { mode: "event" };
+      }
+      const body = {
+        name: name.trim(),
+        description: description.trim() || null,
+        kind,
+        url: url.trim(),
+        config: requestConfig,
+        payload_format: payloadFormat,
+        secret_name: signingSecret || null,
+        timeout_ms: Number(timeoutMs),
+        max_attempts: Number(maxAttempts),
+        allow_private_network: allowPrivate,
+        enabled,
+      };
+      await api(trigger ? `/triggers/${trigger.id}` : "/triggers", {
+        method: trigger ? "PATCH" : "POST",
+        body: JSON.stringify(body),
+      });
+      await props.onSaved();
+      props.onClose();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50">
+      <button
+        type="button"
+        aria-label="Close trigger editor"
+        className="absolute inset-0 bg-foreground/30 backdrop-blur-sm"
+        onClick={props.onClose}
+      />
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label={trigger ? "Edit trigger" : "New trigger"}
+        className="absolute inset-y-0 right-0 flex w-full max-w-2xl flex-col border-l bg-background shadow-2xl"
+      >
+        <div className="flex items-start justify-between border-b px-5 py-4">
+          <div>
+            <h2 className="text-lg font-semibold">{trigger ? "Edit trigger" : "New trigger"}</h2>
+            <p className="text-xs text-muted-foreground">Reusable sink for connection event bindings.</p>
+          </div>
+          <Button variant="ghost" size="icon" aria-label="Close" onClick={props.onClose}>
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto p-5">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="config-field sm:col-span-2">
+              <span className="field-label">Name</span>
+              <Input value={name} onChange={(event) => setName(event.target.value)} />
+            </label>
+            <label className="config-field sm:col-span-2">
+              <span className="field-label">Description</span>
+              <Input value={description} onChange={(event) => setDescription(event.target.value)} />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Kind</span>
+              <SelectField
+                value={kind}
+                onValueChange={(value) => setKind(value as TriggerSummary["kind"])}
+                options={[
+                  { value: "http", label: "HTTP webhook" },
+                  { value: "chat", label: "Chat incoming webhook" },
+                  { value: "incident", label: "Incident event API" },
+                ]}
+              />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Payload format</span>
+              <SelectField
+                value={payloadFormat}
+                onValueChange={(value) => setPayloadFormat(value as TriggerSummary["payload_format"])}
+                options={[
+                  { value: "cloudevents", label: "CloudEvents JSON" },
+                  { value: "legacy_alert", label: "Legacy alert body" },
+                ]}
+              />
+            </label>
+            <label className="config-field sm:col-span-2">
+              <span className="field-label">URL or secret reference</span>
+              <Input
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder="https://… or secret://name"
+              />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Signing secret</span>
+              <SelectField value={signingSecret} onValueChange={setSigningSecret} options={secretOptions} />
+              <span className="field-hint">Optional HMAC-SHA256 key.</span>
+            </label>
+            <label className="config-field">
+              <span className="field-label">Auth token secret</span>
+              <SelectField value={tokenSecret} onValueChange={setTokenSecret} options={secretOptions} />
+              <span className="field-hint">Optional; sent as a bearer token by default.</span>
+            </label>
+            <label className="config-field">
+              <span className="field-label">Token header</span>
+              <Input value={tokenHeader} onChange={(event) => setTokenHeader(event.target.value)} />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Token prefix</span>
+              <Input value={tokenPrefix} onChange={(event) => setTokenPrefix(event.target.value)} />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Query parameters (JSON)</span>
+              <Textarea value={query} onChange={(event) => setQuery(event.target.value)} rows={4} />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Headers (JSON)</span>
+              <Textarea value={headers} onChange={(event) => setHeaders(event.target.value)} rows={4} />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Payload mode</span>
+              <SelectField
+                value={payloadMode}
+                onValueChange={(value) => setPayloadMode(value as "event" | "template")}
+                options={[
+                  { value: "event", label: "Canonical event envelope" },
+                  { value: "template", label: "JSON template" },
+                ]}
+              />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Max attempts</span>
+              <Input
+                type="number"
+                min={1}
+                max={10}
+                value={maxAttempts}
+                onChange={(event) => setMaxAttempts(event.target.value)}
+              />
+            </label>
+            <label className="config-field">
+              <span className="field-label">Timeout (ms)</span>
+              <Input
+                type="number"
+                min={1000}
+                max={30000}
+                value={timeoutMs}
+                onChange={(event) => setTimeoutMs(event.target.value)}
+              />
+            </label>
+            {payloadMode === "template" ? (
+              <label className="config-field sm:col-span-2">
+                <span className="field-label">Payload template (JSON)</span>
+                <Textarea
+                  value={payloadTemplate}
+                  onChange={(event) => setPayloadTemplate(event.target.value)}
+                  rows={8}
+                  className="font-mono text-xs"
+                />
+              </label>
+            ) : null}
+            <label className="checkbox">
+              <Checkbox checked={allowPrivate} onCheckedChange={(checked) => setAllowPrivate(checked === true)} />
+              allow private network targets
+            </label>
+            <label className="checkbox">
+              <Checkbox checked={enabled} onCheckedChange={(checked) => setEnabled(checked === true)} />
+              enabled
+            </label>
+          </div>
+          <div className="row mt-5">
+            <Button disabled={busy} onClick={() => void submit()}>
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+              {trigger ? "Save trigger" : "Create trigger"}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={props.onClose}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function TriggerDeliveriesDrawer(props: {
+  trigger: TriggerSummary;
+  canEdit: boolean;
+  onClose: () => void;
+  onError: (message: string) => void;
+}) {
+  const [deliveries, setDeliveries] = useState<TriggerDelivery[]>([]);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setBusy(true);
+    try {
+      const params = new URLSearchParams({ limit: "100" });
+      if (status) params.set("status", status);
+      const response = await api<{ deliveries: TriggerDelivery[] }>(
+        `/triggers/${props.trigger.id}/deliveries?${params.toString()}`,
+      );
+      setDeliveries(response.deliveries);
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  }, [props.trigger.id, status, props.onError]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const replay = async (delivery: TriggerDelivery) => {
+    try {
+      await api(`/triggers/${props.trigger.id}/deliveries/${delivery.id}/replay`, { method: "POST" });
+      await load();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50">
+      <button
+        type="button"
+        aria-label="Close deliveries"
+        className="absolute inset-0 bg-foreground/30 backdrop-blur-sm"
+        onClick={props.onClose}
+      />
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="Trigger deliveries"
+        className="absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col border-l bg-background shadow-2xl"
+      >
+        <div className="flex items-start justify-between border-b px-5 py-4">
+          <div>
+            <h2 className="text-lg font-semibold">Deliveries</h2>
+            <p className="text-xs text-muted-foreground">{props.trigger.name}</p>
+          </div>
+          <Button variant="ghost" size="icon" aria-label="Close" onClick={props.onClose}>
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+        <div className="flex items-center gap-3 border-b px-5 py-3">
+          <SelectField
+            value={status}
+            onValueChange={setStatus}
+            options={[
+              { value: "", label: "All statuses" },
+              { value: "pending", label: "Pending" },
+              { value: "delivering", label: "Delivering" },
+              { value: "delivered", label: "Delivered" },
+              { value: "failed", label: "Retrying" },
+              { value: "dead", label: "Dead" },
+            ]}
+          />
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto p-5">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Status</TableHead>
+                <TableHead>Attempts</TableHead>
+                <TableHead>Code</TableHead>
+                <TableHead>Error</TableHead>
+                <TableHead>Created</TableHead>
+                <TableHead />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {deliveries.map((delivery) => (
+                <TableRow key={delivery.id}>
+                  <TableCell><StatusBadge status={delivery.status} /></TableCell>
+                  <TableCell className="tabular-nums">{delivery.attempts}</TableCell>
+                  <TableCell className="tabular-nums">{delivery.last_status_code ?? "—"}</TableCell>
+                  <TableCell className="max-w-[240px] truncate text-xs text-muted-foreground" title={delivery.last_error ?? ""}>
+                    {delivery.last_error ?? "—"}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {new Date(delivery.created_at).toLocaleString()}
+                  </TableCell>
+                  <TableCell>
+                    {props.canEdit && (delivery.status === "failed" || delivery.status === "dead") ? (
+                      <Button size="sm" variant="outline" onClick={() => void replay(delivery)}>
+                        <RefreshCw className="h-4 w-4" />
+                        Replay
+                      </Button>
+                    ) : null}
+                  </TableCell>
+                </TableRow>
+              ))}
+              {deliveries.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                    No deliveries yet.
+                  </TableCell>
+                </TableRow>
+              ) : null}
+            </TableBody>
+          </Table>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function TriggersView(props: {
+  secrets: SecretInfo[];
+  canEdit: boolean;
+  onError: (message: string) => void;
+}) {
+  const [triggers, setTriggers] = useState<TriggerSummary[]>([]);
+  const [events, setEvents] = useState<EventTypeInfo[]>([]);
+  const [editor, setEditor] = useState<{ trigger: TriggerSummary | null } | null>(null);
+  const [deliveriesFor, setDeliveriesFor] = useState<TriggerSummary | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, TriggerTestResult>>({});
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    try {
+      const [triggerResponse, eventResponse] = await Promise.all([
+        api<{ triggers: TriggerSummary[] }>("/triggers"),
+        api<{ events: EventTypeInfo[] }>("/event-types"),
+      ]);
+      setTriggers(triggerResponse.triggers);
+      setEvents(eventResponse.events);
+      setLoading(false);
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+      setLoading(false);
+    }
+  }, [props.onError]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const toggle = async (trigger: TriggerSummary, enabled: boolean) => {
+    setBusyId(trigger.id);
+    try {
+      await api(`/triggers/${trigger.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      });
+      await load();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const test = async (trigger: TriggerSummary) => {
+    setBusyId(trigger.id);
+    try {
+      const result = await api<TriggerTestResult>(`/triggers/${trigger.id}/test`, { method: "POST" });
+      setTestResults((current) => ({ ...current, [trigger.id]: result }));
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (trigger: TriggerSummary) => {
+    if (!window.confirm(`Delete trigger "${trigger.name}" and its bindings?`)) return;
+    setBusyId(trigger.id);
+    try {
+      await api(`/triggers/${trigger.id}`, { method: "DELETE" });
+      await load();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <section>
+      <div className="section-head">
+        <div>
+          <h2>Event triggers</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Reusable webhook sinks. Attach them to connections and choose which lifecycle events they receive.
+          </p>
+        </div>
+        <Button disabled={!props.canEdit} onClick={() => setEditor({ trigger: null })}>
+          <Plus className="h-4 w-4" />
+          New trigger
+        </Button>
+      </div>
+
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Name</TableHead>
+            <TableHead>Kind</TableHead>
+            <TableHead>Destination</TableHead>
+            <TableHead>Used by</TableHead>
+            <TableHead>Queue</TableHead>
+            <TableHead>Last delivery</TableHead>
+            <TableHead>Enabled</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {triggers.map((trigger) => {
+            const testResult = testResults[trigger.id];
+            return (
+              <TableRow key={trigger.id}>
+                <TableCell>
+                  <div className="font-medium">{trigger.name}</div>
+                  {trigger.description ? (
+                    <div className="max-w-[260px] truncate text-xs text-muted-foreground">{trigger.description}</div>
+                  ) : null}
+                  {testResult ? (
+                    <div className={testResult.ok ? "text-xs text-success" : "text-xs text-destructive"}>
+                      test {testResult.ok ? "ok" : "failed"}
+                      {testResult.status_code === null ? "" : ` · HTTP ${testResult.status_code}`}
+                      {` · ${testResult.duration_ms}ms`}
+                    </div>
+                  ) : null}
+                </TableCell>
+                <TableCell><UiBadge variant="secondary">{trigger.kind}</UiBadge></TableCell>
+                <TableCell className="max-w-[220px] truncate font-mono text-xs" title={trigger.url}>
+                  {triggerDestination(trigger)}
+                </TableCell>
+                <TableCell className="tabular-nums">{trigger.used_by}</TableCell>
+                <TableCell className="tabular-nums text-muted-foreground">
+                  {trigger.pending_deliveries} pending / {trigger.dead_deliveries} dead
+                </TableCell>
+                <TableCell className="text-muted-foreground">
+                  {trigger.last_delivery_at ? new Date(trigger.last_delivery_at).toLocaleString() : "Never"}
+                </TableCell>
+                <TableCell>
+                  <Switch
+                    checked={trigger.enabled}
+                    disabled={!props.canEdit || busyId === trigger.id}
+                    onCheckedChange={(checked) => void toggle(trigger, checked === true)}
+                  />
+                </TableCell>
+                <TableCell>
+                  <div className="flex flex-nowrap gap-1">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="Test"
+                      aria-label={`Test ${trigger.name}`}
+                      disabled={!props.canEdit || busyId === trigger.id}
+                      onClick={() => void test(trigger)}
+                    >
+                      <Play className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="Deliveries"
+                      aria-label={`Deliveries for ${trigger.name}`}
+                      onClick={() => setDeliveriesFor(trigger)}
+                    >
+                      <ScrollText className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="Edit"
+                      aria-label={`Edit ${trigger.name}`}
+                      disabled={!props.canEdit}
+                      onClick={() => setEditor({ trigger })}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="Delete"
+                      aria-label={`Delete ${trigger.name}`}
+                      disabled={!props.canEdit || busyId === trigger.id}
+                      onClick={() => void remove(trigger)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+          {!loading && triggers.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={8} className="py-10 text-center text-muted-foreground">
+                No triggers yet. Create one to receive sync events.
+              </TableCell>
+            </TableRow>
+          ) : null}
+        </TableBody>
+      </Table>
+
+      {editor ? (
+        <TriggerEditor
+          key={editor.trigger?.id ?? "new"}
+          trigger={editor.trigger}
+          secrets={props.secrets}
+          onClose={() => setEditor(null)}
+          onSaved={load}
+          onError={props.onError}
+        />
+      ) : null}
+
+      {deliveriesFor ? (
+        <TriggerDeliveriesDrawer
+          trigger={deliveriesFor}
+          canEdit={props.canEdit}
+          onClose={() => setDeliveriesFor(null)}
+          onError={props.onError}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function ConnectionNotifications(props: {
+  connectionId: string;
+  canEdit: boolean;
+  onOpenTriggers: () => void;
+  secrets: SecretInfo[];
+  onError: (message: string) => void;
+}) {
+  const [bindings, setBindings] = useState<TriggerBinding[]>([]);
+  const [triggers, setTriggers] = useState<TriggerSummary[]>([]);
+  const [events, setEvents] = useState<EventTypeInfo[]>([]);
+  const [selectedTrigger, setSelectedTrigger] = useState("");
+  const [selectedEvents, setSelectedEvents] = useState<string[]>(["sync.failed"]);
+  const [busy, setBusy] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const [bindingResponse, eventResponse] = await Promise.all([
+        api<{ bindings: TriggerBinding[]; triggers: TriggerSummary[] }>(
+          `/connections/${props.connectionId}/triggers`,
+        ),
+        api<{ events: EventTypeInfo[] }>("/event-types"),
+      ]);
+      setBindings(bindingResponse.bindings);
+      setTriggers(bindingResponse.triggers);
+      setEvents(eventResponse.events);
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    }
+  }, [props.connectionId, props.onError]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const save = async (next: TriggerBinding[]) => {
+    setBusy(true);
+    try {
+      const response = await api<{ bindings: TriggerBinding[] }>(
+        `/connections/${props.connectionId}/triggers`,
+        { method: "PUT", body: JSON.stringify({ bindings: next }) },
+      );
+      setBindings(response.bindings);
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addBinding = async () => {
+    if (!selectedTrigger || selectedEvents.length === 0) return;
+    const existing = bindings.find((binding) => binding.trigger_id === selectedTrigger);
+    const next = existing
+      ? bindings.map((binding) =>
+          binding.trigger_id === selectedTrigger
+            ? { ...binding, events: [...new Set([...binding.events, ...selectedEvents])] }
+            : binding,
+        )
+      : [...bindings, { trigger_id: selectedTrigger, events: selectedEvents, enabled: true }];
+    await save(next);
+    setSelectedTrigger("");
+    setSelectedEvents(["sync.failed"]);
+  };
+
+  const removeBinding = async (triggerId: string) => {
+    await save(bindings.filter((binding) => binding.trigger_id !== triggerId));
+  };
+
+  const toggleBinding = async (triggerId: string, enabled: boolean) => {
+    await save(bindings.map((binding) => (binding.trigger_id === triggerId ? { ...binding, enabled } : binding)));
+  };
+
+  const triggerName = (id: string): string => triggers.find((trigger) => trigger.id === id)?.name ?? id;
+  const eventLabel = (type: string): string => events.find((event) => event.type === type)?.type ?? type;
+
+  return (
+    <div className="border-t pt-5">
+      <div className="section-head">
+        <div>
+          <h3>Event notifications</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Choose which triggers receive this connection's lifecycle events.
+          </p>
+        </div>
+        <div className="section-actions">
+          <Button variant="outline" size="sm" disabled={!props.canEdit} onClick={() => setEditorOpen(true)}>
+            <Plus className="h-4 w-4" />
+            New trigger
+          </Button>
+          <Button variant="outline" size="sm" onClick={props.onOpenTriggers}>
+            <Webhook className="h-4 w-4" />
+            Manage triggers
+          </Button>
+        </div>
+      </div>
+
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Trigger</TableHead>
+            <TableHead>Events</TableHead>
+            <TableHead>Enabled</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {bindings.map((binding) => (
+            <TableRow key={binding.trigger_id}>
+              <TableCell className="font-medium">{triggerName(binding.trigger_id)}</TableCell>
+              <TableCell>
+                <div className="flex flex-wrap gap-1">
+                  {binding.events.map((event) => (
+                    <UiBadge key={event} variant="secondary" className="font-mono text-[10px]">
+                      {eventLabel(event)}
+                    </UiBadge>
+                  ))}
+                </div>
+              </TableCell>
+              <TableCell>
+                <Switch
+                  checked={binding.enabled}
+                  disabled={!props.canEdit || busy}
+                  onCheckedChange={(checked) => void toggleBinding(binding.trigger_id, checked === true)}
+                />
+              </TableCell>
+              <TableCell>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!props.canEdit || busy}
+                  onClick={() => void removeBinding(binding.trigger_id)}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+          {bindings.length === 0 ? (
+            <TableRow>
+              <TableCell colSpan={4} className="py-8 text-center text-muted-foreground">
+                {triggers.length === 0
+                  ? "No triggers yet. Create one to add notifications."
+                  : "No notifications attached to this connection."}
+              </TableCell>
+            </TableRow>
+          ) : null}
+        </TableBody>
+      </Table>
+
+      {props.canEdit ? (
+        triggers.length === 0 ? (
+          <div className="row">
+            <Button variant="outline" onClick={() => setEditorOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Create trigger
+            </Button>
+          </div>
+        ) : (
+          <div className="rounded-xl border bg-background p-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="config-field">
+                <span className="field-label">Trigger</span>
+                <SelectField
+                  value={selectedTrigger}
+                  onValueChange={setSelectedTrigger}
+                  options={[
+                    { value: "", label: "Select a trigger" },
+                    ...triggers.map((trigger) => ({ value: trigger.id, label: trigger.name })),
+                  ]}
+                />
+              </label>
+              <label className="config-field">
+                <span className="field-label">Event types</span>
+                <span className="field-hint">Start, success, and failure are the common choices.</span>
+              </label>
+            </div>
+            <EventTypeCheckboxes events={events} value={selectedEvents} onChange={setSelectedEvents} />
+            <div className="row mt-3">
+              <Button disabled={busy || !selectedTrigger || selectedEvents.length === 0} onClick={() => void addBinding()}>
+                <Plus className="h-4 w-4" />
+                Add notification
+              </Button>
+            </div>
+          </div>
+        )
+      ) : null}
+
+      {editorOpen ? (
+        <TriggerEditor
+          key="connection-new-trigger"
+          trigger={null}
+          secrets={props.secrets}
+          onClose={() => setEditorOpen(false)}
+          onSaved={load}
+          onError={props.onError}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function ConnectionDetail(props: {
   id: string;
   onClose: () => void;
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
+  canEdit: boolean;
+  onOpenTriggers: () => void;
+  secrets: SecretInfo[];
 }) {
   const { id, onClose, onChanged, onError } = props;
   const [bundle, setBundle] = useState<ConnectionBundle | null>(null);
@@ -2909,6 +3779,14 @@ function ConnectionDetail(props: {
           </Button>
         ) : null}
       </div>
+
+      <ConnectionNotifications
+        connectionId={id}
+        canEdit={props.canEdit}
+        onOpenTriggers={props.onOpenTriggers}
+        secrets={props.secrets}
+        onError={onError}
+      />
 
       {adding ? (
         <AddStreamsPanel
