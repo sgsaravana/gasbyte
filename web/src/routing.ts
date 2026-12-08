@@ -1,4 +1,12 @@
-export type Tab = "connections" | "sources" | "destinations" | "connectors" | "jobs" | "secrets" | "audit";
+export type Tab =
+  | "connections"
+  | "sources"
+  | "destinations"
+  | "connectors"
+  | "jobs"
+  | "triggers"
+  | "secrets"
+  | "audit";
 
 const TABS: Tab[] = [
   "connections",
@@ -6,6 +14,7 @@ const TABS: Tab[] = [
   "destinations",
   "connectors",
   "jobs",
+  "triggers",
   "secrets",
   "audit",
 ];
