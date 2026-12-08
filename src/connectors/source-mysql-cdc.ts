@@ -64,7 +64,7 @@ const spec: ConnectorSpec = {
       host: { type: "string" },
       port: { type: "integer", default: 3306 },
       database: { type: "string" },
-      user: { type: "string" },
+      user: { type: "string", description: "Bare username; grant it for '%' or the client address. Do not append @host." },
       password: { type: "string", format: "password" },
       ssl: { type: "boolean", default: false },
       schemas: { type: "array", items: { type: "string" }, description: "Databases to capture; defaults to the connection database" },

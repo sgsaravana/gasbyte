@@ -3,6 +3,7 @@ import {
   columnJsonSchema,
   databaseName,
   isCursorCandidate,
+  mysqlConnectionOptions,
   parseMysqlConnection,
   quoteIdent,
   sortCursorCandidates,
@@ -70,6 +71,28 @@ describe("MySQL source helpers", () => {
     expect(() =>
       parseMysqlConnection({ host: "localhost", database: "app", user: "reader" }),
     ).not.toThrow();
+  });
+});
+
+describe("MySQL connection options", () => {
+  it("sends the bare username and never appends the host", () => {
+    const fields = mysqlConnectionOptions({ host: "db.example", database: "app", user: "app" });
+    expect(fields.user).toBe("app");
+    expect(fields.host).toBe("db.example");
+
+    const fromUrl = mysqlConnectionOptions({ url: "mysql://app:secret@db.example:3307/analytics" });
+    expect(fromUrl.user).toBe("app");
+    expect(fromUrl.host).toBe("db.example");
+  });
+
+  it("normalizes pasted account notation but preserves real @ usernames", () => {
+    expect(mysqlConnectionOptions({ host: "db", database: "app", user: "app@%" }).user).toBe("app");
+    expect(mysqlConnectionOptions({ host: "db", database: "app", user: "'app'@'%'" }).user).toBe("app");
+    expect(mysqlConnectionOptions({ host: "db", database: "app", user: "`app`@`%`" }).user).toBe("app");
+    expect(mysqlConnectionOptions({ url: "mysql://app%40%25:secret@db.example/app" }).user).toBe("app");
+    expect(mysqlConnectionOptions({ host: "db", database: "app", user: "reporting@analytics" }).user).toBe(
+      "reporting@analytics",
+    );
   });
 });
 
