@@ -306,7 +306,10 @@ connection cannot impersonate a user even if the network policy is missing.
   another replica takes the next pass; missed runs are skipped rather than replayed in a burst.
 - The Helm chart defaults to one replica per workload. Raise `api.replicas`, `worker.replicas`,
   and `scheduler.replicas` to scale; all replicas share the metadata database and require no
-  sticky sessions.
+  sticky sessions. More than one worker needs a `ReadWriteMany` worker volume.
+- Verification status for 1.0: failover between replicas is verified at process level with real
+  Postgres processes, and single-replica rolling restarts are verified on a cluster. Failover
+  between replicas on a cluster has not been verified yet.
 - `terminationGracePeriodSeconds` is 60 for the API, 300 for workers, and 60 for the scheduler.
   API shutdown waits for in-flight requests only up to that grace period; long-lived streams can
   be cut off at the deadline. A worker killed after its grace period resumes on a peer once the

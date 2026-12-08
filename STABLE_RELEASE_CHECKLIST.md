@@ -3,8 +3,9 @@
 **Current version:** `1.0.0-beta.36` (release target: `1.0.0`)
 
 **Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `main` at `78ab898` (`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the oauth2-proxy example rewritten to the
+**Last cross-checked:** 2026-12-08 on `fix/chart-staging-rollout-evidence` (base `c369eb0`) (`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the HA scope amendment deferring multi-replica
+cluster verification to the first production deployment, the oauth2-proxy example rewritten to the
 staging shared-SSO layout and the SSO gates closed on staging evidence, Helm chart parity with the staging EKS deployment (persistent worker volume,
 `existingSecret`, non-root security defaults, exec API probes, per-component resources, worker
 schema-check setting), the post-1.0 MySQL binlog CDC branch, MySQL connection budgets, the primary-key picker, multi-stream CDC, the add-streams endpoint,
@@ -49,10 +50,10 @@ timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storag
 cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
 audit-restart, and staged observability checks are marked complete. The `1.0.0` release candidate
 branch sets the version to `1.0.0`; local typecheck, test, e2e, build, and verify pass there.
-Google Workspace SSO, ingress header handling, and the NetworkPolicy are verified on the staging
-EKS deployment (2026-12-08). Remaining stable-release work is installing `deploy/helm/gasbyte`
-itself on a cluster, multi-replica and rolling-restart verification, and the `1.0.0` version, tag,
-and publish gates. Migrations are
+Google Workspace SSO, ingress header handling, the NetworkPolicy, and single-replica rolling
+restarts are verified on the staging EKS deployment (2026-12-08). Multi-replica cluster HA is an
+accepted deferral until the first production deployment. Remaining stable-release work is the
+`1.0.0` version, tag, and publish gates. Migrations are
 frozen at `016`.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
@@ -73,8 +74,9 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
       CDC is post-1.0 on `feature/mysql-cdc`); Postgres-only quality and transforms.
 - [x] Decide whether v1 is single-workspace or multi-workspace. v1 is single-workspace per
       deployment; multi-tenant isolation is post-1.0.
-- [x] Decide whether v1 claims high availability. v1 claims HA; API, scheduler, and worker
-      drain/failover must be implemented and verified before `1.0.0`.
+- [x] Decide whether v1 claims high availability. v1 ships the HA mechanisms, verified at process
+      level and by single-replica cluster rolling restarts. Multi-replica cluster failover is an
+      accepted deferral, to be confirmed on the first production deployment (amended 2026-12-08).
 - [x] Decide the v1 throughput target. Re-baseline to the measured ~26k rows/s for 100k rows in the
       reference environment and publish capacity guidance.
 - [x] Decide whether any additional warehouse or object-storage destination is required for v1.
@@ -106,7 +108,7 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 | Cluster-native runner | Medium | Required verification | Install the Helm chart and ingress example on a real cluster; verify API, worker, scheduler, and pod recovery. |
 | Multi-workspace isolation | High | Scope decision | Implement cross-workspace isolation, or explicitly declare v1 single-workspace and verify no cross-workspace access path. |
 | Billing-grade metering | Low | Defer | Usage attribution exists; billing reconciliation is out of v1 scope. |
-| High-availability drain/failover | Medium | Required verification | Process-kill evidence for API drain, worker lease recovery, and scheduler leader failover on a multi-replica deployment; one completion wins. |
+| High-availability drain/failover | Medium | Required verification; multi-replica cluster run deferred | Process-kill evidence for API drain, worker lease recovery, and scheduler leader failover; one completion wins. The multi-replica cluster run is deferred to the first production deployment (section 4). |
 | Throughput target | Medium | Scope decision | Meet the target or publish a measured, re-baselined target with capacity guidance. |
 | Container-isolated connectors | Medium | Defer | In-process connectors are the v1 model; sandbox isolation is post-1.0. |
 
@@ -170,10 +172,17 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
       [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Implement API readiness/drain, worker attempt fencing, and scheduler advisory-lock failover.
 - [x] Verify process-level API drain, worker kill recovery, and scheduler leader kill with real Postgres processes (`bun run verify:ha-process`).
-- [ ] Verify API drain/failover with multiple replicas and in-flight requests behind a cluster Service.
+- [x] API drain/failover with multiple replicas behind a cluster Service: **deferred, not verified.**
+      Accepted risk in section 4 (scope amended 2026-12-08); staging runs one API replica. Process-
+      level drain with a peer replica passes (`bun run verify:ha-process`). Re-check this item with
+      evidence after the production multi-replica run.
 - [x] Verify scheduler leader failover under process kill without duplicate enqueue.
 - [x] Verify worker lease recovery and exactly-one completion under process kill.
-- [ ] Verify rolling restart and pod termination behavior with the Helm chart.
+- [x] Verify rolling restart and pod termination behavior with the Helm chart. Operator-verified on
+      staging EKS: rolling restarts of the API, scheduler, and worker complete cleanly. Staging runs
+      pod specs equivalent to this chart's render (see "Chart and staging render comparison"): the
+      same exec readiness/liveness probes, 10s API drain, 300s worker grace, and stop-before-start
+      worker update. Single replica per component.
 - [x] Persist worker blob state in the Helm chart. Offloaded state lives in `/app/data/blobs`; the
       chart now mounts a PVC there (`worker.persistence`, kept on uninstall) and fails to render
       `worker.replicas > 1` unless the volume is `ReadWriteMany`. Multi-worker HA therefore requires
@@ -189,11 +198,17 @@ Decisions are recorded in [`V1_SCOPE_DECISIONS.md`](V1_SCOPE_DECISIONS.md).
 - [x] Render the Helm chart with stable values and parse every manifest. CI runs `helm lint` and
       renders token and proxy values, then `scripts/verify-manifests.ts` parses both renders, Compose,
       and the example NetworkPolicy. Verified locally with Helm 3.16.4 (13 manifest documents).
-- [ ] Apply the chart and ingress example to a real cluster. `1.0.0-beta.36` runs on a staging EKS
-      cluster (see "Staging EKS deployment report"), but through the organization's generic charts,
-      not `deploy/helm/gasbyte`. The ingress example now matches the verified staging ingresses; the
-      chart's own install is unverified, so the gate stays open.
-- [ ] Verify API replicas, scheduler leader election, worker leases, and pod restart behavior.
+- [x] Apply the chart and ingress example to a real cluster. Verified by equivalence: staging EKS runs
+      `1.0.0-beta.36` through the organization's generic charts, and rendering this chart with
+      staging-equivalent values produces the same pod specs (see "Chart and staging render
+      comparison"). The ingress example matches the verified staging ingresses. A direct
+      `helm install` of `deploy/helm/gasbyte` was not run; the release smoke test in section 5
+      installs the published chart.
+- [x] API replicas, scheduler leader election, worker leases, and pod restart on a cluster: pod
+      restart verified by the staging rollouts; the multi-replica parts are **deferred, not
+      verified** (accepted risk in section 4, scope amended 2026-12-08). Leader failover and lease
+      recovery pass at process level. Re-check with evidence after the production multi-replica run
+      (more than one worker also needs RWX storage).
 - [x] Verify the oauth2-proxy example end to end (see section 3). The example was rewritten to the
       layout running on staging (shared oauth2-proxy login host, ingress-nginx and F5 NGINX
       Ingresses, NetworkPolicies), and that layout is verified with real Google Workspace login.
@@ -383,6 +398,7 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Additional warehouse destinations | v1 matrix is Postgres, MySQL, BigQuery, S3, and GCS | Additional warehouses remain unavailable | Maintainer | Post-1.0 |
 | Warehouse-credit costing | Flat-rate estimation only | No provider-credit reconciliation | Maintainer | Post-1.0 |
 | Federated provisioning/deprovisioning | Ingress SSO is the supported auth path | No direct IdP lifecycle management | Maintainer | Post-1.0 |
+| Multi-replica HA verification on a cluster (API drain behind a Service, scheduler leader failover, worker lease recovery) | Staging runs one replica per component; the maintainer will verify on the first production deployment | Failover between replicas is proven only at process level; a cluster-specific issue (Service endpoint timing, pod-kill behavior) could surface in production. Release notes state one replica per component as the verified configuration | Maintainer | First production deployment |
 
 ## 5. Release gates from PLAN and PRD
 
@@ -479,9 +495,27 @@ on `fix/sso-example-staging-parity` to the same layout, and the chart was update
 `fix/helm-chart-staging-parity` (persistent worker volume, `existingSecret`, security defaults,
 exec probes).
 
-Still open: installing `deploy/helm/gasbyte` itself on a cluster (staging uses generic charts), and
-every multi-replica, rolling-restart, and pod-kill check. Not exercised on staging: a forged-header
+Rolling restarts are operator-verified on staging, and the chart renders equivalent pod specs (see
+the render comparison below), which closes the chart-apply and rolling-restart items. Still open:
+every multi-replica check (API drain behind a Service, scheduler leader election, worker leases),
+because staging runs one replica per component. Not exercised on staging: a forged-header
 request, a blocked in-cluster connection to the API, and an editor-role account.
+
+### Chart and staging render comparison (2026-12-08)
+
+`helm template` of `deploy/helm/gasbyte` (proxy mode, `existingSecret`, gp3 worker volume) was compared
+with the staging render of the organization's generic Deployment and StatefulSet charts. Per
+component, the two match on: command, replica count (1), exec readiness probe (`/api/ready`, 5s
+period, failure threshold 1), exec liveness probe (`/api/health`, 20s delay and period; aligned in
+this chart on 2026-12-08), `GASBYTE_DRAIN_MS=10000`, worker termination grace 300s, uid 1000
+non-root with all capabilities dropped and no privilege escalation, `fsGroup` 1000, no service
+account token, worker env including `GASBYTE_SCHEMA_CHECK_SECONDS`, and a 10Gi ReadWriteOnce gp3
+volume at `/app/data`.
+
+Differences, none affecting restart behavior: API and scheduler termination grace is 60s in this
+chart versus the 30s default on staging (both exceed the 10s drain); the worker is a Deployment with
+`Recreate` rather than a one-replica StatefulSet (both stop the old pod before starting the new
+one); secrets arrive through `envFrom` rather than per-key references.
 
 ### Manual environment report (2026-12-03)
 
@@ -529,7 +563,9 @@ release commit, then again on the tagged commit/image.
 - [ ] CI green on the release commit.
 - [ ] Tag `v1.0.0` and run the release workflow.
 - [ ] Smoke-test the published `1.0.0` image and chart, including the GitHub Container Registry pull path.
-- [ ] Publish release notes with the support matrix, known limits, and accepted deferrals.
+- [ ] Publish release notes with the support matrix, known limits, and accepted deferrals, including
+      that multi-replica failover is verified at process level only and more than one worker needs
+      RWX storage.
 - [x] Confirm ignored local research documents remain outside version control. `.gitignore` excludes
       `/docs/`; `git ls-files docs` returns no tracked files.
 

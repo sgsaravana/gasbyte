@@ -173,7 +173,7 @@ provider integration.
 | Cluster-native runner | Deferred | No cluster or container daemon to verify lifecycle |
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
 | Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
-| High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover shipped in beta.13, covered by integration tests and the process-level kill harness; cluster Service routing, rolling restart, and pod-termination verification remain |
+| High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover shipped in beta.13, covered by integration tests and the process-level kill harness; single-replica rolling restarts verified on a cluster; multi-replica cluster verification is an accepted deferral to the first production deployment |
 | Throughput commitment | Re-baselined to ~26k rows/s for 100k rows; measured 26k–49k across batch 1k–10k with set-based writes and prefetch | Measured honestly; binary/columnar transport is the remaining optimization path |
 | Container-isolated connectors | Deferred | No sandbox runtime in this environment |
 
@@ -184,8 +184,8 @@ provider integration.
 1. Add process/container connector transport with bounded binary transport.
 2. Add binary or columnar destination writes to close the remaining throughput gap.
 3. Add multi-workspace scoping and billing-grade usage reconciliation.
-4. Complete cluster rolling restart, Service routing, and pod-termination verification for HA
-   drain/failover; add distributed tracing alongside metrics.
+4. Verify multi-replica HA drain/failover (Service routing, scheduler leader kill, worker lease
+   recovery) on the first production deployment; add distributed tracing alongside metrics.
 5. Add CDC engines for additional data stores and replay from a chosen position.
 6. Add additional warehouse destinations beyond Postgres, MySQL, BigQuery, S3, and GCS.
 7. Add independent transform schedules, an isolated external transform runtime, declarative

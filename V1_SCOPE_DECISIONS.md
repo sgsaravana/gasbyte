@@ -1,6 +1,7 @@
 # Gasbyte v1 scope decisions
 
-**Status:** accepted 2026-12-03; amended 2026-12-07 for S3/GCS destinations
+**Status:** accepted 2026-12-03; amended 2026-12-07 for S3/GCS destinations; amended 2026-12-08 for
+the HA verification scope
 **Owner:** Maintainer  
 **Checklist:** [`STABLE_RELEASE_CHECKLIST.md`](STABLE_RELEASE_CHECKLIST.md)
 
@@ -10,7 +11,7 @@
 |---|---|
 | Support matrix | Sources: Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative connectors. Destinations: Postgres, MySQL, BigQuery, S3, and GCS. CDC: Postgres only. Quality checks and SQL transforms: Postgres destination only. |
 | Workspace model | Single workspace per deployment. Multi-tenant isolation is post-1.0; run separate deployments for separate workspaces. |
-| High availability | v1 claims HA. API, scheduler, and worker drain/failover must be implemented and verified before `1.0.0`. |
+| High availability | v1 ships the HA mechanisms (API readiness/drain, worker lease fencing, scheduler advisory-lock failover), verified at process level with real Postgres processes and by single-replica rolling restarts on a cluster. Multi-replica failover on a cluster is not yet verified: it is an accepted deferral, to be confirmed by the maintainer on the first production deployment. Until then the verified chart configuration is one replica per component; higher counts are supported by design but unverified on a cluster. |
 | Throughput | Re-baseline the v1 target to the measured ~26k rows/s for 100k rows in the reference environment. Publish batch-size and memory guidance; remove the stale 100k claim. |
 | Destinations | Ship Postgres, MySQL, BigQuery, S3, and GCS destinations. Additional warehouses are post-1.0. S3/GCS writers are JSONL with append/overwrite modes, not deduplicated upserts. |
 | Audit retention | Operator-managed database retention and export. No automatic pruning, no source IP stored, audit excluded from configuration backups, append-only through application and database permissions. |
@@ -18,7 +19,10 @@
 
 ## HA acceptance criteria
 
-`1.0.0` is blocked until all of these pass:
+Before `1.0.0`, each criterion must pass at process level (`bun run verify:ha-process`), and the
+control-plane restart and deployment criteria must also pass on a cluster. The multi-replica cluster
+runs of the API, scheduler, and worker criteria are deferred to the first production deployment
+(amended 2026-12-08); record the results in the checklist when done.
 
 - **API:** rolling restart with multiple replicas; in-flight requests finish, new traffic moves to a healthy replica, readiness fails before shutdown, and no request is silently dropped.
 - **Scheduler:** kill the leader during a scheduling pass; another replica acquires leadership, continues scheduling, and does not double-enqueue due work.

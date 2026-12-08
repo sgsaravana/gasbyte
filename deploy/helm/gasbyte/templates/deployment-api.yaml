@@ -74,8 +74,8 @@ spec:
           livenessProbe:
             exec:
               command: ["bun", "-e", "fetch('http://127.0.0.1:{{ .Values.api.port }}/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
-            initialDelaySeconds: 15
-            periodSeconds: 15
+            initialDelaySeconds: 20
+            periodSeconds: 20
             timeoutSeconds: 5
           resources:
             {{- toYaml (.Values.api.resources | default .Values.resources) | nindent 12 }}
