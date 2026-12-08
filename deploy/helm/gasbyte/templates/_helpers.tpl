@@ -21,3 +21,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/name: {{ include "gasbyte.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+
+{{- define "gasbyte.secretName" -}}
+{{- .Values.existingSecret | default (include "gasbyte.fullname" .) -}}
+{{- end -}}

@@ -86,7 +86,24 @@ jobs:
             --set secretKey=0123456789abcdef0123456789abcdef \
             --set auth.mode=proxy \
             --set auth.trustedProxies=10.0.0.0/8 > /tmp/chart-proxy.yaml
+          helm template gasbyte deploy/helm/gasbyte \
+            --set existingSecret=gasbyte-env \
+            --set auth.mode=proxy \
+            --set auth.trustedProxies=10.0.0.0/8 > /tmp/chart-existing-secret.yaml
+          if grep -q '^kind: Secret' /tmp/chart-existing-secret.yaml; then
+            echo "existingSecret rendered a chart Secret" >&2
+            exit 1
+          fi
+          if helm template gasbyte deploy/helm/gasbyte \
+            --set databaseUrl=postgres://user:pass@localhost:5432/gasbyte \
+            --set secretKey=0123456789abcdef0123456789abcdef \
+            --set apiToken=test-token \
+            --set worker.replicas=2 >/dev/null 2>&1; then
+            echo "worker.replicas=2 rendered without a ReadWriteMany volume" >&2
+            exit 1
+          fi
           bun scripts/verify-manifests.ts /tmp/chart-token.yaml /tmp/chart-proxy.yaml \
+            /tmp/chart-existing-secret.yaml \
             docker-compose.yml deploy/compose/docker-compose.yml \
             deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml
 

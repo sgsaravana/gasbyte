@@ -1,0 +1,21 @@
+{{- if and .Values.worker.persistence.enabled (not .Values.worker.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "gasbyte.fullname" . }}-worker-data
+  labels:
+    {{- include "gasbyte.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  annotations:
+    # Uninstalling must not delete offloaded sync state.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - {{ .Values.worker.persistence.accessMode }}
+  {{- with .Values.worker.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.worker.persistence.size }}
+{{- end }}

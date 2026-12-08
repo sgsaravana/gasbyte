@@ -5,9 +5,8 @@
 # with TLS terminated at the ingress and the oauth2-proxy auth subrequest.
 # Requires a CNI that enforces NetworkPolicy (Calico, Cilium, and similar).
 #
-# Adjust the namespace label if the ingress controller runs elsewhere. Some
-# CNIs also need a rule for kubelet readiness probes from the node CIDR; check
-# probe health after applying.
+# Adjust the namespace label if the ingress controller runs elsewhere. The
+# chart's API probes are exec, so this policy does not affect them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

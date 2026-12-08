@@ -18,17 +18,26 @@ spec:
         app.kubernetes.io/component: api
     spec:
       terminationGracePeriodSeconds: {{ .Values.api.terminationGraceSeconds }}
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: api
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           command: ["bun", "run", "src/api/main.ts"]
           ports:
             - name: http
               containerPort: {{ .Values.api.port }}
           envFrom:
             - secretRef:
-                name: {{ include "gasbyte.fullname" . }}
+                name: {{ include "gasbyte.secretName" . }}
           env:
             - name: GASBYTE_HOST
               value: "0.0.0.0"
@@ -54,23 +63,22 @@ spec:
               value: {{ .Values.auth.defaultRole | quote }}
             - name: GASBYTE_AUTH_SIGN_OUT_URL
               value: {{ .Values.auth.signOutUrl | quote }}
-            - name: GASBYTE_SCHEMA_CHECK_SECONDS
-              value: {{ .Values.schemaCheckSeconds | quote }}
+          # exec, not httpGet, so a NetworkPolicy that admits only the ingress cannot fail the probes.
           readinessProbe:
-            httpGet:
-              path: /api/ready
-              port: http
+            exec:
+              command: ["bun", "-e", "fetch('http://127.0.0.1:{{ .Values.api.port }}/api/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
             initialDelaySeconds: 5
             periodSeconds: 5
+            timeoutSeconds: 5
             failureThreshold: 1
           livenessProbe:
-            httpGet:
-              path: /api/health
-              port: http
+            exec:
+              command: ["bun", "-e", "fetch('http://127.0.0.1:{{ .Values.api.port }}/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
             initialDelaySeconds: 15
             periodSeconds: 15
+            timeoutSeconds: 5
           resources:
-            {{- toYaml .Values.resources | nindent 12 }}
+            {{- toYaml (.Values.api.resources | default .Values.resources) | nindent 12 }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
