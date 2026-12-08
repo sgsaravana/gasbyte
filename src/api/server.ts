@@ -55,6 +55,19 @@ import {
   type DeliveryContext,
   type TriggerRow,
 } from "../db/event-repo.ts";
+import {
+  countInboundRequestsSince,
+  createInboundTrigger,
+  deleteInboundTrigger,
+  findInboundByName,
+  findInboundRequest,
+  getInboundTrigger,
+  listInboundTriggers,
+  recordInboundRequest,
+  touchInboundTrigger,
+  updateInboundTrigger,
+  verifyInboundToken,
+} from "../db/inbound-repo.ts";
 import { eventTypes } from "../core/events.ts";
 import { deliverEvent } from "../runtime/event-delivery.ts";
 import {
@@ -321,6 +334,7 @@ const triggerBindingsBody = z.object({
       z.object({
         trigger_id: z.string().uuid(),
         events: z.array(z.string().min(1).max(120)).min(1).max(50),
+        filters: z.record(z.string(), z.unknown()).optional(),
         enabled: z.boolean().optional(),
       }),
     )
@@ -328,6 +342,20 @@ const triggerBindingsBody = z.object({
 });
 
 const deliveryStatusSchema = z.enum(["pending", "delivering", "delivered", "failed", "dead"]);
+
+const inboundCreateSchema = z.object({
+  name: z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+  rate_limit_per_minute: z.number().int().min(1).max(10_000).default(60),
+});
+
+const inboundUpdateSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    rate_limit_per_minute: z.number().int().min(1).max(10_000).optional(),
+  })
+  .refine((value) => value.enabled !== undefined || value.rate_limit_per_minute !== undefined, {
+    message: "nothing to update",
+  });
 
 function objectConfig(value: unknown, label: string): Record<string, unknown> {
   if (value === undefined) return {};
@@ -490,8 +518,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
     if (!request.url.startsWith("/api/")) return;
     const startedAt = performance.now();
-    const path = request.url.split("?")[0];
+    const path = request.url.split("?")[0] ?? "/api";
     if (path === "/api/health" || path === "/api/ready" || path === "/api/auth/config") return;
+    if (path.startsWith("/api/inbound/")) return;
 
     const header = request.headers.authorization;
     const bearerToken = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
@@ -1870,9 +1899,112 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       action: "connection.triggers.update",
       objectType: "connection",
       objectId: id,
-      detail: { bindings: body.bindings },
+      detail: {
+        bindings: body.bindings.map((binding) => ({
+          trigger_id: binding.trigger_id,
+          events: binding.events.join(","),
+          has_filters: Boolean(binding.filters && Object.keys(binding.filters).length > 0),
+        })),
+      },
     });
     return { bindings };
+  });
+
+  app.get("/api/connections/:id/inbound-triggers", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const connection = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!connection) return reply.code(404).send({ error: "connection not found" });
+    return { inbound: await listInboundTriggers(options.db, options.workspaceId, id) };
+  });
+
+  app.post("/api/connections/:id/inbound-triggers", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const connection = await getConnectionBundle(options.db, options.workspaceId, id);
+    if (!connection) return reply.code(404).send({ error: "connection not found" });
+    const body = inboundCreateSchema.parse(request.body);
+    const created = await createInboundTrigger(options.db, options.workspaceId, id, {
+      ...body,
+      created_by: request.auth?.actor ?? null,
+    }).catch((error: unknown) => {
+      throw new ConnectorError("config", error instanceof Error ? error.message : String(error));
+    });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "inbound.create",
+      objectType: "inbound",
+      objectId: created.inbound.id,
+      detail: {
+        name: created.inbound.name,
+        connection_id: id,
+        rate_limit_per_minute: created.inbound.rate_limit_per_minute,
+      },
+    });
+    await reply.code(201).send({ inbound: created.inbound, token: created.token });
+  });
+
+  app.patch("/api/inbound-triggers/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = inboundUpdateSchema.parse(request.body);
+    const updated = await updateInboundTrigger(options.db, options.workspaceId, id, body);
+    if (!updated) return reply.code(404).send({ error: "inbound trigger not found" });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: body.enabled === undefined ? "inbound.update" : body.enabled ? "inbound.enable" : "inbound.disable",
+      objectType: "inbound",
+      objectId: id,
+      detail: { fields: Object.keys(body), name: updated.name },
+    });
+    return { inbound: updated };
+  });
+
+  app.delete("/api/inbound-triggers/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const inbound = await getInboundTrigger(options.db, options.workspaceId, id);
+    if (!inbound) return reply.code(404).send({ error: "inbound trigger not found" });
+    await deleteInboundTrigger(options.db, options.workspaceId, id);
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "inbound.delete",
+      objectType: "inbound",
+      objectId: id,
+      detail: { name: inbound.name },
+    });
+    await reply.code(204).send();
+  });
+
+  app.post("/api/inbound/:name", async (request, reply) => {
+    const { name } = z.object({ name: z.string().min(1).max(120) }).parse(request.params);
+    const header = request.headers.authorization;
+    const token = header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : undefined;
+    if (!token) {
+      return reply.code(401).header("www-authenticate", "Bearer").send({ error: "token required" });
+    }
+    const inbound = await findInboundByName(options.db, options.workspaceId, name);
+    if (!inbound || !inbound.enabled) {
+      return reply.code(404).send({ error: "inbound trigger not found" });
+    }
+    if (!verifyInboundToken(token, inbound.token_hash)) {
+      return reply.code(401).header("www-authenticate", "Bearer").send({ error: "invalid token" });
+    }
+
+    const rawKey = request.headers["idempotency-key"];
+    const idempotencyKey =
+      typeof rawKey === "string" && rawKey.trim() ? rawKey.trim().slice(0, 200) : randomUUID();
+    const existing = await findInboundRequest(options.db, inbound.id, idempotencyKey);
+    if (existing?.job_id) {
+      return reply.code(200).send({ job_id: existing.job_id, existing: true });
+    }
+    if (existing) return reply.code(409).send({ error: "request in progress" });
+
+    const since = new Date(Date.now() - 60_000);
+    if ((await countInboundRequestsSince(options.db, inbound.id, since)) >= inbound.rate_limit_per_minute) {
+      return reply.code(429).header("retry-after", "60").send({ error: "rate limit exceeded" });
+    }
+
+    const queued = await enqueueJob(options.db, options.workspaceId, inbound.connection_id, "manual");
+    await recordInboundRequest(options.db, inbound.id, idempotencyKey, queued.job.id);
+    await touchInboundTrigger(options.db, inbound.id);
+    return reply.code(202).send({ job_id: queued.job.id, existing: queued.existing });
   });
 
   app.get("/api/audit", async (request) => {

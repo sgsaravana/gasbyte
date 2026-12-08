@@ -232,6 +232,17 @@ export const openApiDocument = {
       get: { summary: "List a connection's trigger bindings and available triggers", responses: { "200": { description: "bindings and triggers" } } },
       put: { summary: "Replace a connection's trigger bindings", responses: { "200": { description: "bindings" } } },
     },
+    "/connections/{id}/inbound-triggers": {
+      get: { summary: "List inbound webhooks for a connection", responses: { "200": { description: "inbound triggers" } } },
+      post: { summary: "Create an inbound webhook and return its token once", responses: { "201": { description: "created" } } },
+    },
+    "/inbound-triggers/{id}": {
+      patch: { summary: "Update an inbound webhook", responses: { "200": { description: "updated" } } },
+      delete: { summary: "Delete an inbound webhook", responses: { "204": { description: "deleted" } } },
+    },
+    "/inbound/{name}": {
+      post: { summary: "Start a sync from an inbound webhook token", responses: { "202": { description: "job queued" }, "401": { description: "invalid token" }, "429": { description: "rate limited" } } },
+    },
     "/audit": {
       get: {
         summary: "Filtered, paginated audit events (admin)",

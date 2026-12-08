@@ -1060,12 +1060,18 @@ Exit: production UI build passes; the new page is usable for the acceptance path
 
 Exit: each sink has a send/retry test against a local fake, and its configuration is documented.
 
-### Phase 5 — Filters and inbound triggers (deferred)
+### Phase 5 — Filters and inbound triggers (implemented)
 
-- Per-stream filters, error-class filters, and payload field filters.
-- Inbound webhook that enqueues a sync, with a per-token capability, idempotency key, rate limit, and
-  audit trail.
-- Strict per-connection ordering (only if a consumer use case requires it).
+- Connection bindings accept `filters` with `streams`, `error_classes`, and payload path/value
+  matching. Filters are evaluated in the same fan-out transaction as the event pattern.
+- Inbound webhooks enqueue a connection sync with a hashed bearer token, idempotency key, per-minute
+  rate limit, enabled state, last-used tracking, and audit rows.
+- Public endpoint: `POST /api/inbound/:name` with `Authorization: Bearer <token>` and optional
+  `Idempotency-Key`.
+- Management endpoints: `GET/POST /api/connections/:id/inbound-triggers`,
+  `PATCH/DELETE /api/inbound-triggers/:id`.
+- Connection UI exposes binding filters and inbound webhook creation with a one-time token.
+- Strict per-connection ordering remains deferred until a consumer use case requires it.
 
 ---
 

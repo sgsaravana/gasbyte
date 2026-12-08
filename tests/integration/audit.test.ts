@@ -327,6 +327,8 @@ describe("audit logging", () => {
     expect(routes.length).toBeGreaterThanOrEqual(60);
 
     for (const { method, path } of routes) {
+      // Public inbound webhooks authenticate with their own bearer token, not API roles.
+      if (path.startsWith("/api/inbound/")) continue;
       const adminRoute =
         path.startsWith("/api/tokens") || path.startsWith("/api/audit") || path.startsWith("/api/backup");
       const viewerResponse = await probe(method, path, viewerAuth);
