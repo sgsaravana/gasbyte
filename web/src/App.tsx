@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AuditPage,
   AuditRow,
@@ -27,6 +27,7 @@ import type {
 } from "./api.ts";
 import { Unauthorized, api, getToken, setToken } from "./api.ts";
 import { DELETE_MODES, READ_MODES, WRITE_MODES, modeLabel } from "./stream-modes.ts";
+import { splitFields, validateCatalogChoice, validateStreamSettings } from "./stream-validation.ts";
 import {
   SECRET_PREFIX,
   configFromForm,
@@ -1119,21 +1120,34 @@ function NewConnection(props: {
   };
 
   const selected = Object.values(choices).filter((choice) => choice.enabled).length;
+  const enabledStreams = (catalog?.streams ?? []).filter((stream) => choices[keyOf(stream)]?.enabled);
+  const formErrors = [
+    ...(catalog !== null && name.trim() === "" ? ["Name is required."] : []),
+    ...(catalog !== null && destinationId === "" ? ["Destination is required."] : []),
+    ...(catalog !== null && selected === 0 ? ["Select at least one stream."] : []),
+    ...enabledStreams.flatMap((stream) =>
+      validateCatalogChoice(stream, choices[keyOf(stream)]!).map((message) => `${keyOf(stream)}: ${message}`),
+    ),
+  ];
 
   const submit = async () => {
     setBusy(true);
     try {
+      if (formErrors.length > 0) {
+        throw new Error(formErrors.join(" "));
+      }
       const streams = (catalog?.streams ?? [])
         .filter((stream) => choices[keyOf(stream)]?.enabled)
         .map((stream) => {
           const choice = choices[keyOf(stream)]!;
+          const primaryKeys = splitFields(choice.pk);
           return {
             namespace: stream.namespace,
             stream: stream.name,
             read: choice.read,
             write: choice.write,
             ...(choice.read === "incremental" ? { cursor: choice.cursor || null } : {}),
-            ...(choice.pk.trim() ? { primaryKeys: choice.pk.split(",").map((field) => field.trim()).filter(Boolean) } : {}),
+            ...(primaryKeys.length > 0 ? { primaryKeys } : {}),
           };
         });
       if (!name || !sourceId || !destinationId || streams.length === 0) {
@@ -1214,8 +1228,22 @@ function NewConnection(props: {
       ) : (
         <p className="py-10 text-center text-muted-foreground">Choose a source, then discover its streams.</p>
       )}
+      {formErrors.length > 0 ? (
+        <div className="error small">
+          <p>Fix the following before creating the connection:</p>
+          <ul className="ml-4 list-disc">
+            {formErrors.map((message) => (
+              <li key={message}>{message}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="row">
-        <Button variant="default" disabled={busy || selected === 0} onClick={() => void submit()}>
+        <Button
+          variant="default"
+          disabled={busy || selected === 0 || formErrors.length > 0}
+          onClick={() => void submit()}
+        >
           Create connection ({selected} streams)
         </Button>
       </div>
@@ -1271,8 +1299,10 @@ function StreamPicker(props: {
             {props.streams.map((stream) => {
               const key = keyOf(stream);
               const choice = props.choices[key]!;
+              const errors = choice.enabled ? validateCatalogChoice(stream, choice) : [];
               return (
-                <TableRow key={key}>
+                <Fragment key={key}>
+                  <TableRow>
                   <TableCell>
                     <Checkbox checked={choice.enabled} onCheckedChange={(checked) => update(key, { enabled: checked === true })} />
                   </TableCell>
@@ -1309,6 +1339,14 @@ function StreamPicker(props: {
                     <Input value={choice.pk} onChange={(event) => update(key, { pk: event.target.value })} />
                   </TableCell>
                 </TableRow>
+                {errors.length > 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6}>
+                      <p className="error small">{errors.join(" ")}</p>
+                    </TableCell>
+                  </TableRow>
+                ) : null}
+                </Fragment>
               );
             })}
           </TableBody>
@@ -2526,23 +2564,30 @@ function AddStreamsPanel(props: {
   });
   const [busy, setBusy] = useState(false);
   const selected = Object.values(choices).filter((choice) => choice.enabled).length;
+  const enabledStreams = props.streams.filter((stream) => choices[keyOf(stream)]?.enabled);
+  const formErrors = [
+    ...(selected === 0 ? ["Select at least one stream."] : []),
+    ...enabledStreams.flatMap((stream) =>
+      validateCatalogChoice(stream, choices[keyOf(stream)]!).map((message) => `${keyOf(stream)}: ${message}`),
+    ),
+  ];
 
   const submit = async () => {
     setBusy(true);
     try {
+      if (formErrors.length > 0) throw new Error(formErrors.join(" "));
       const streams = props.streams
         .filter((stream) => choices[keyOf(stream)]?.enabled)
         .map((stream) => {
           const choice = choices[keyOf(stream)]!;
+          const primaryKeys = splitFields(choice.pk);
           return {
             namespace: stream.namespace,
             stream: stream.name,
             read: choice.read,
             write: choice.write,
             ...(choice.read === "incremental" ? { cursor: choice.cursor || null } : {}),
-            ...(choice.pk.trim()
-              ? { primaryKeys: choice.pk.split(",").map((field) => field.trim()).filter(Boolean) }
-              : {}),
+            ...(primaryKeys.length > 0 ? { primaryKeys } : {}),
             selected: true,
           };
         });
@@ -2575,8 +2620,18 @@ function AddStreamsPanel(props: {
             Select tables to add. The list is refreshed from the source when you open this panel.
           </p>
           <StreamPicker streams={props.streams} choices={choices} setChoices={setChoices} />
+          {formErrors.length > 0 ? (
+            <div className="error small">
+              <p>Fix the following before adding streams:</p>
+              <ul className="ml-4 list-disc">
+                {formErrors.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <div className="row">
-            <Button variant="default" disabled={busy || selected === 0} onClick={() => void submit()}>
+            <Button variant="default" disabled={busy || formErrors.length > 0} onClick={() => void submit()}>
               Add {selected} stream{selected === 1 ? "" : "s"}
             </Button>
           </div>
@@ -2590,6 +2645,7 @@ interface StreamDraft {
   namespace: string;
   stream: string;
   body: Record<string, unknown>;
+  errors: string[];
 }
 
 function streamDraftKey(namespace: string, stream: string): string {
@@ -2650,7 +2706,13 @@ function ConnectionDetail(props: {
         return next;
       }
       const existing = previous[key];
-      if (existing && JSON.stringify(existing.body) === JSON.stringify(draft.body)) return previous;
+      if (
+        existing &&
+        JSON.stringify(existing.body) === JSON.stringify(draft.body) &&
+        JSON.stringify(existing.errors) === JSON.stringify(draft.errors)
+      ) {
+        return previous;
+      }
       return { ...previous, [key]: draft };
     });
   }, []);
@@ -2658,6 +2720,10 @@ function ConnectionDetail(props: {
   const saveAllStreams = async () => {
     const pending = Object.values(drafts);
     if (pending.length === 0) return;
+    if (pending.some((draft) => draft.errors.length > 0)) {
+      fail("Fix the highlighted stream errors before saving.");
+      return;
+    }
     setSavingAll(true);
     try {
       for (const draft of pending) {
@@ -2680,6 +2746,7 @@ function ConnectionDetail(props: {
   };
 
   const dirtyCount = Object.keys(drafts).length;
+  const draftsInvalid = Object.values(drafts).some((draft) => draft.errors.length > 0);
 
   const saveSettings = async () => {
     setBusy(true);
@@ -2906,12 +2973,15 @@ function ConnectionDetail(props: {
         </p>
         <Button
           size="sm"
-          disabled={savingAll || dirtyCount === 0}
+          disabled={savingAll || dirtyCount === 0 || draftsInvalid}
           onClick={() => void saveAllStreams()}
         >
           {savingAll ? "Saving…" : dirtyCount > 0 ? `Save all (${dirtyCount})` : "Save all"}
         </Button>
       </div>
+      {draftsInvalid ? (
+        <p className="error small">Fix the highlighted stream errors before saving.</p>
+      ) : null}
 
       <Table>
         <TableHeader>
@@ -2929,21 +2999,28 @@ function ConnectionDetail(props: {
           </TableRow>
         </TableHeader>
         <TableBody>
-          {bundle.streams.map((row) => (
-            <StreamEditorRow
-              key={`${row.namespace}.${row.stream}`}
-              connectionId={id}
-              row={row}
-              canRemove={bundle.streams.length > 1}
-              savingAll={savingAll}
-              onDraftChange={reportDraft}
-              onSaved={async () => {
-                await load();
-                await onChanged();
-              }}
-              onError={onError}
-            />
-          ))}
+          {bundle.streams.map((row) => {
+            const discovered = bundle.connection.discovered_catalog?.streams.find(
+              (stream) => stream.namespace === row.namespace && stream.name === row.stream,
+            );
+            return (
+              <StreamEditorRow
+                key={`${row.namespace}.${row.stream}`}
+                connectionId={id}
+                row={row}
+                canRemove={bundle.streams.length > 1}
+                savingAll={savingAll}
+                supportedReadModes={discovered?.supportedReadModes ?? []}
+                discoveredPrimaryKey={discovered?.primaryKey ?? []}
+                onDraftChange={reportDraft}
+                onSaved={async () => {
+                  await load();
+                  await onChanged();
+                }}
+                onError={onError}
+              />
+            );
+          })}
         </TableBody>
       </Table>
       <ModeGuide includeDelete />
@@ -2956,22 +3033,40 @@ function StreamEditorRow(props: {
   row: StreamConfigRow;
   canRemove: boolean;
   savingAll: boolean;
+  supportedReadModes: string[];
+  discoveredPrimaryKey: string[][];
   onDraftChange: (key: string, draft: StreamDraft | null) => void;
   onSaved: () => Promise<void>;
   onError: (message: string) => void;
 }) {
   const { row } = props;
   const fields = Object.keys(row.schema.properties ?? {});
+  const initialPk = row.primary_keys.join(",") || flattenPk(props.discoveredPrimaryKey);
   const [selected, setSelected] = useState(row.selected);
   const [read, setRead] = useState(row.read_mode);
   const [write, setWrite] = useState(row.write_mode);
   const [cursor, setCursor] = useState(row.cursor_field ?? "");
-  const [pk, setPk] = useState(row.primary_keys.join(","));
+  const [pk, setPk] = useState(initialPk);
   const [fieldsSelected, setFieldsSelected] = useState(row.selected_fields?.join(",") ?? "");
   const [hashedFields, setHashedFields] = useState(row.hashed_fields.join(","));
   const [deleteMode, setDeleteMode] = useState(row.delete_mode);
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+
+  const readModes =
+    props.supportedReadModes.length > 0
+      ? props.supportedReadModes.includes(read)
+        ? props.supportedReadModes
+        : [read, ...props.supportedReadModes]
+      : READ_MODES.map((mode) => mode.value);
+  const errors = validateStreamSettings({
+    read,
+    write,
+    cursor,
+    pk,
+    supportedReadModes: props.supportedReadModes,
+    fields,
+  });
 
   const draftKey = streamDraftKey(row.namespace, row.stream);
   const body = useMemo(
@@ -2980,7 +3075,7 @@ function StreamEditorRow(props: {
       read,
       write,
       cursor: cursor || null,
-      primaryKeys: pk.split(",").map((field) => field.trim()).filter(Boolean),
+      primaryKeys: splitFields(pk),
       selectedFields: fieldsSelected.trim()
         ? fieldsSelected.split(",").map((field) => field.trim()).filter(Boolean)
         : null,
@@ -2999,17 +3094,21 @@ function StreamEditorRow(props: {
       read: row.read_mode,
       write: row.write_mode,
       cursor: row.cursor_field ?? null,
-      primaryKeys: row.primary_keys,
+      primaryKeys: row.primary_keys.length > 0 ? row.primary_keys : splitFields(initialPk),
       selectedFields: row.selected_fields ?? null,
       hashedFields: row.hashed_fields,
       deleteMode: row.delete_mode,
     });
 
   useEffect(() => {
-    props.onDraftChange(draftKey, dirty ? { namespace: row.namespace, stream: row.stream, body } : null);
-  }, [draftKey, dirty, body, row.namespace, row.stream, props.onDraftChange]);
+    props.onDraftChange(
+      draftKey,
+      dirty ? { namespace: row.namespace, stream: row.stream, body, errors } : null,
+    );
+  }, [draftKey, dirty, body, errors, row.namespace, row.stream, props.onDraftChange]);
 
   const save = async () => {
+    if (errors.length > 0) return;
     setBusy(true);
     try {
       await api(
@@ -3062,7 +3161,7 @@ function StreamEditorRow(props: {
           value={read}
           onValueChange={(value) => setRead(value as StreamConfigRow["read_mode"])}
           className="min-w-[140px]"
-          options={READ_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
+          options={readModes.map((mode) => ({ value: mode, label: modeLabel(READ_MODES, mode) }))}
         />
       </TableCell>
       <TableCell>
@@ -3109,7 +3208,7 @@ function StreamEditorRow(props: {
       </TableCell>
       <TableCell className="whitespace-nowrap">
         <div className="flex flex-nowrap items-center gap-1">
-          <Button size="sm" disabled={busy || props.savingAll || !dirty} onClick={() => void save()}>
+          <Button size="sm" disabled={busy || props.savingAll || !dirty || errors.length > 0} onClick={() => void save()}>
             Save
           </Button>
           <Button
@@ -3125,6 +3224,13 @@ function StreamEditorRow(props: {
         </div>
       </TableCell>
     </TableRow>
+    {errors.length > 0 ? (
+      <TableRow>
+        <TableCell colSpan={10}>
+          <p className="error small">{errors.join(" ")}</p>
+        </TableCell>
+      </TableRow>
+    ) : null}
     {confirmRemove ? (
       <TableRow>
         <TableCell colSpan={10}>

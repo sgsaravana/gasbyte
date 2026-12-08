@@ -1,0 +1,70 @@
+import { describe, expect, it } from "bun:test";
+import {
+  splitFields,
+  validateCatalogChoice,
+  validateStreamSettings,
+  type StreamValidationInput,
+} from "../../web/src/stream-validation.ts";
+
+function input(overrides: Partial<StreamValidationInput> = {}): StreamValidationInput {
+  return {
+    read: "full_refresh",
+    write: "append",
+    cursor: "",
+    pk: "id",
+    supportedReadModes: ["full_refresh", "incremental"],
+    fields: ["id", "name", "updated_at"],
+    ...overrides,
+  };
+}
+
+describe("stream validation", () => {
+  it("requires a cursor for incremental reads without waiting for save", () => {
+    const errors = validateStreamSettings(input({ read: "incremental" }));
+    expect(errors).toContain("Incremental read requires a cursor field.");
+    expect(validateStreamSettings(input({ read: "incremental", cursor: "updated_at" }))).toEqual([]);
+  });
+
+  it("requires a primary key for CDC and deduplicated writes", () => {
+    expect(validateStreamSettings(input({ read: "cdc", pk: "" }))).toContain("CDC requires a primary key.");
+    expect(
+      validateStreamSettings(input({ write: "append_deduped", pk: "" })),
+    ).toContain("Deduplicated writes require a primary key.");
+    expect(
+      validateStreamSettings(input({ read: "cdc", write: "append_deduped", pk: "id", supportedReadModes: ["cdc"] })),
+    ).toEqual([]);
+  });
+
+  it("rejects unsupported read modes and unknown fields", () => {
+    expect(
+      validateStreamSettings(input({ read: "cdc" })),
+    ).toContain('Read mode "cdc" is not supported by this source.');
+    expect(
+      validateStreamSettings(input({ read: "incremental", cursor: "missing" })),
+    ).toContain('Cursor "missing" is not in the stream schema.');
+    expect(validateStreamSettings(input({ pk: "id,missing" }))).toContain(
+      "Primary key field not in the stream schema: missing.",
+    );
+  });
+
+  it("validates discovered stream choices against their supported modes", () => {
+    const stream = {
+      name: "items",
+      namespace: "public",
+      jsonSchema: { properties: { id: { type: "integer" }, updated_at: { type: "string" } } },
+      primaryKey: [["id"]],
+      cursorFields: ["updated_at"],
+      supportedReadModes: ["full_refresh", "incremental"],
+    };
+    expect(validateCatalogChoice(stream, { read: "cdc", write: "append_deduped", cursor: "", pk: "id" })).toContain(
+      'Read mode "cdc" is not supported by this source.',
+    );
+    expect(
+      validateCatalogChoice(stream, { read: "incremental", write: "append", cursor: "updated_at", pk: "id" }),
+    ).toEqual([]);
+  });
+
+  it("splits comma-separated key fields", () => {
+    expect(splitFields(" id, tenant ,, ")).toEqual(["id", "tenant"]);
+  });
+});
