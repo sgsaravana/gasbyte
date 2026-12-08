@@ -1,6 +1,6 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.0.0-beta.36
+**Version:** 1.0.0
 **Status:** implemented through the current add-on slice  
 **License:** Apache-2.0
 
@@ -166,7 +166,7 @@ semantics, and first-class operator controls.
 
 ## 9. Release policy
 
-Versions are phase-scoped (`0.x.0-mvp`). A release requires:
+Versions are semantic; `1.0.0` is the first stable release. A release requires:
 
 1. type checking;
 2. the full automated suite;
@@ -177,6 +177,7 @@ Versions are phase-scoped (`0.x.0-mvp`). A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.0.0-beta.36` build passes the above gates with 287 automated tests. It implements batch and
+The current `1.0.0` build passes the above gates with 293 automated tests across 34 files (263 pass
+locally; 30 environment-backed tests run in CI). It implements batch and
 CDC ingestion for the relational path, quality checks, SQL transforms, lineage, and usage reporting.
 The remaining scope is tracked in [`PLAN.md`](PLAN.md).

@@ -2,12 +2,12 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.0.0-beta.36`. The current release adds API readiness/drain, worker lease-attempt
+**Status:** `1.0.0`. The current release adds API readiness/drain, worker lease-attempt
 fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
 transforms, a derived lineage graph with optional standard lineage events, per-connection usage
-reporting, and S3/GCS JSONL object-storage destinations. **287 automated tests across 34 files (282
-pass with live MariaDB; 5 environment-backed tests need live services) plus a three-process
-end-to-end smoke pass.**
+reporting, and S3/GCS JSONL object-storage destinations. **293 automated tests across 34 files (263
+pass locally; 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery
+services and run in CI) plus a three-process end-to-end smoke pass.**
 
 ---
 
@@ -119,7 +119,8 @@ The project's package scripts run:
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 195 pass locally plus 18 live-service tests in CI, end-to-end smoke pass, UI build passes.**
+Last run: **type check clean, 293 tests across 34 files (263 pass locally, 30 environment-backed tests
+run in CI), end-to-end smoke pass, UI build passes.**
 
 ### Test coverage
 
@@ -170,7 +171,7 @@ provider integration.
 | Warehouse credit costing | Usage plus flat rate | Records, bytes, and runtime are attributed per connection; provider credit pricing is not implemented |
 | Additional warehouse destinations | Postgres, MySQL, BigQuery, S3, and GCS destinations | S3/GCS JSONL object storage shipped; additional warehouses remain future additions |
 | Binary columnar transport | Deferred | Requires process/container connector transport; in-process runtime has no wire to optimize |
-| Cluster-native runner | Deferred | No cluster or container daemon to verify lifecycle |
+| Cluster-native runner | Verified by staging-equivalent render | Staging runs this chart's pod specs with single-replica rolling restarts; a direct `helm install` of `deploy/helm/gasbyte` was not run |
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
 | Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
 | High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover shipped in beta.13, covered by integration tests and the process-level kill harness; single-replica rolling restarts verified on a cluster; multi-replica cluster verification is an accepted deferral to the first production deployment |

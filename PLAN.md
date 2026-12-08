@@ -1,6 +1,6 @@
 # Gasbyte — Project Plan and Roadmap
 
-**Current version:** 1.0.0-beta.36
+**Current version:** 1.0.0
 **Current status:** Phase 6 add-on slice implemented  
 **Requirements:** [`PRD.md`](PRD.md)
 
@@ -31,7 +31,7 @@ The core invariants across all phases:
 | P5 | Change data capture and schema evolution | Partial | Native relational CDC for Postgres in 1.0; MySQL binlog CDC post-1.0; snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
 | P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting |
 
-## 3. Current release — 1.0.0-beta.36
+## 3. Current release — 1.0.0
 
 ### Delivered
 
@@ -61,11 +61,12 @@ The core invariants across all phases:
 | Gate | Result |
 |---|---|
 | Type check | clean |
-| Automated suite | 213 tests across 25 files; 18 need live database credentials |
+| Automated suite | 293 tests across 34 files; 263 pass locally, 30 need live database services and run in CI |
 | End-to-end smoke | pass |
 | Production UI build | pass |
 | Deployment manifest parse | pass |
 | Documentation links | pass |
+| Version references | pass (`node scripts/verify.mjs` at `1.0.0`) |
 
 The current validation environment has no browser, container daemon, cluster, external identity
 provider, or streaming service. Those surfaces are represented by builds, parsed manifests, and unit
