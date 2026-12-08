@@ -5,7 +5,7 @@ import type { JsonObject } from "../core/types.ts";
 import { CancelledError, publicError } from "../core/errors.ts";
 import { connectPg, qualified, quoteIdent } from "../connectors/postgres/common.ts";
 import { destinationTableName } from "../connectors/destination-postgres.ts";
-import { sendAlert } from "./alerts.ts";
+import { emitEventSafe } from "../db/event-repo.ts";
 
 export interface QualityRunSummary {
   checks: number;
@@ -210,15 +210,44 @@ export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput
       }
 
       const lastGoodAt = status === "passed" ? new Date() : previousGood;
-      const row = await insertQualityResult(deps.db, {
-        workspaceId: input.workspaceId,
-        checkId: check.id,
-        jobId: input.jobId,
-        status,
-        observed,
-        message,
-        sample,
-        lastGoodAt,
+      const row = await deps.db.transaction(async (client) => {
+        const inserted = await insertQualityResult(client, {
+          workspaceId: input.workspaceId,
+          checkId: check.id,
+          jobId: input.jobId,
+          status,
+          observed,
+          message,
+          sample,
+          lastGoodAt,
+        });
+        if (status !== "passed") {
+          await emitEventSafe(
+            client,
+            {
+              type: "quality.failed",
+              workspaceId: input.workspaceId,
+              connectionId: input.connectionId,
+              jobId: input.jobId,
+              data: {
+                connection: { id: input.connectionId },
+                check: {
+                  id: check.id,
+                  name: check.name,
+                  kind: check.kind,
+                  stream: check.stream,
+                  namespace: check.namespace,
+                },
+                status,
+                observed,
+                message,
+                last_good_at: lastGoodAt?.toISOString() ?? null,
+              },
+            },
+            { savepoint: true },
+          );
+        }
+        return inserted;
       });
       summary.results.push(row);
       if (status === "passed") summary.passed += 1;
@@ -228,23 +257,6 @@ export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput
         status === "passed" ? "INFO" : "WARN",
         `quality ${check.stream}.${check.name}: ${status}${message ? ` (${message})` : ""}`,
       );
-
-      if (status !== "passed") {
-        await sendAlert(deps.db, input.workspaceId, "quality_failed", {
-          check: {
-            id: check.id,
-            name: check.name,
-            kind: check.kind,
-            stream: check.stream,
-            namespace: check.namespace,
-          },
-          status,
-          observed,
-          message,
-          last_good_at: lastGoodAt,
-          sample,
-        });
-      }
     }
   } finally {
     await client.end().catch(() => undefined);

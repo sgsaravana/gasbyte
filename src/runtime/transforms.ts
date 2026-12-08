@@ -4,7 +4,7 @@ import { createTransformRun, listEnabledTransformModels } from "../db/transform-
 import type { JsonObject } from "../core/types.ts";
 import { CancelledError, publicError } from "../core/errors.ts";
 import { connectPg } from "../connectors/postgres/common.ts";
-import { sendAlert } from "./alerts.ts";
+import { emitEventSafe } from "../db/event-repo.ts";
 
 export interface TransformRunInput {
   workspaceId: string;
@@ -57,20 +57,33 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
     ordered = orderModels(models);
   } catch (error) {
     const message = publicError(error);
-    const run = await createTransformRun(deps.db, {
-      workspaceId: input.workspaceId,
-      connectionId: input.connectionId,
-      jobId: input.jobId,
-      status: "failed",
-      results: [],
-      errorMessage: message,
-      startedAt: new Date(),
-      durationMs: 0,
-    });
-    await sendAlert(deps.db, input.workspaceId, "transform_failed", {
-      connection: { id: input.connectionId },
-      run: { id: run.id, status: run.status },
-      error: message,
+    const run = await deps.db.transaction(async (client) => {
+      const created = await createTransformRun(client, {
+        workspaceId: input.workspaceId,
+        connectionId: input.connectionId,
+        jobId: input.jobId,
+        status: "failed",
+        results: [],
+        errorMessage: message,
+        startedAt: new Date(),
+        durationMs: 0,
+      });
+      await emitEventSafe(
+        client,
+        {
+          type: "transform.run_failed",
+          workspaceId: input.workspaceId,
+          connectionId: input.connectionId,
+          jobId: input.jobId,
+          data: {
+            connection: { id: input.connectionId },
+            run: { id: created.id, status: created.status },
+            error: message,
+          },
+        },
+        { savepoint: true },
+      );
+      return created;
     });
     return { models: models.length, succeeded: 0, failed: models.length, skipped: 0, run };
   }
@@ -126,22 +139,41 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
 
   const status: TransformRunRow["status"] =
     failed === 0 && skipped === 0 ? "succeeded" : succeeded > 0 ? "partial" : "failed";
-  const run = await createTransformRun(deps.db, {
-    workspaceId: input.workspaceId,
-    connectionId: input.connectionId,
-    jobId: input.jobId,
-    status,
-    results,
-    errorMessage: firstError,
-    startedAt,
-    durationMs: Date.now() - startedAt.getTime(),
-  });
-  if (status !== "succeeded") {
-    await sendAlert(deps.db, input.workspaceId, "transform_failed", {
-      connection: { id: input.connectionId },
-      run: { id: run.id, status },
-      failed: results.filter((result) => result.status !== "succeeded"),
+  const run = await deps.db.transaction(async (client) => {
+    const created = await createTransformRun(client, {
+      workspaceId: input.workspaceId,
+      connectionId: input.connectionId,
+      jobId: input.jobId,
+      status,
+      results,
+      errorMessage: firstError,
+      startedAt,
+      durationMs: Date.now() - startedAt.getTime(),
     });
-  }
+    if (status !== "succeeded") {
+      await emitEventSafe(
+        client,
+        {
+          type: "transform.run_failed",
+          workspaceId: input.workspaceId,
+          connectionId: input.connectionId,
+          jobId: input.jobId,
+          data: {
+            connection: { id: input.connectionId },
+            run: { id: created.id, status: created.status },
+            failed: results
+              .filter((result) => result.status !== "succeeded")
+              .map((result) => ({
+                name: result.name,
+                status: result.status,
+                error: result.error ?? null,
+              })),
+          },
+        },
+        { savepoint: true },
+      );
+    }
+    return created;
+  });
   return { models: models.length, succeeded, failed, skipped, run };
 }

@@ -80,6 +80,7 @@ export interface JobRow {
   priority: number;
   timeout_seconds: number;
   cancel_requested: boolean;
+  start_notified: boolean;
   error_class: string | null;
   error_message: string | null;
   created_at: Date;
@@ -966,51 +967,6 @@ export async function findTokenByHash(db: Db, tokenHash: string): Promise<ApiTok
 
 export async function touchApiToken(db: Db, id: string): Promise<void> {
   await db.query("update api_tokens set last_used_at = now() where id = $1", [id]);
-}
-
-export interface AlertChannelRow {
-  id: string;
-  workspace_id: string;
-  name: string;
-  url: string;
-  events: string[];
-  enabled: boolean;
-  created_at: Date;
-}
-
-export async function createAlertChannel(
-  db: Db,
-  workspaceId: string,
-  input: { name: string; url: string; events: string[]; enabled: boolean },
-): Promise<AlertChannelRow> {
-  const row = await db.query<AlertChannelRow>(
-    `insert into alert_channels (id, workspace_id, name, url, events, enabled)
-     values ($1, $2, $3, $4, $5, $6) returning *`,
-    [randomUUID(), workspaceId, input.name, input.url, input.events, input.enabled],
-  );
-  return row.rows[0]!;
-}
-
-export async function listAlertChannels(db: Db, workspaceId: string): Promise<AlertChannelRow[]> {
-  return (
-    await db.query<AlertChannelRow>("select * from alert_channels where workspace_id = $1 order by name", [
-      workspaceId,
-    ])
-  ).rows;
-}
-
-export async function listEnabledAlertChannels(db: Db, workspaceId: string): Promise<AlertChannelRow[]> {
-  return (
-    await db.query<AlertChannelRow>(
-      "select * from alert_channels where workspace_id = $1 and enabled order by name",
-      [workspaceId],
-    )
-  ).rows;
-}
-
-export async function deleteAlertChannel(db: Db, workspaceId: string, id: string): Promise<boolean> {
-  const result = await db.query("delete from alert_channels where workspace_id = $1 and id = $2", [workspaceId, id]);
-  return (result.rowCount ?? 0) > 0;
 }
 
 export interface AuditRow {

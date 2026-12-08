@@ -1,0 +1,110 @@
+import { describe, expect, it } from "bun:test";
+import {
+  buildCloudEvent,
+  eventPatternMatches,
+  legacyEventName,
+  validateEventPatterns,
+} from "../../src/core/events.ts";
+import { buildDeliveryBody } from "../../src/runtime/event-delivery.ts";
+import type { DeliveryContext } from "../../src/db/event-repo.ts";
+
+function context(overrides: Partial<DeliveryContext> = {}): DeliveryContext {
+  return {
+    id: "delivery-1",
+    workspace_id: "workspace-1",
+    trigger_id: "trigger-1",
+    event_id: "event-1",
+    status: "delivering",
+    attempts: 1,
+    next_attempt_at: new Date(),
+    locked_until: null,
+    last_status_code: null,
+    last_error: null,
+    duration_ms: null,
+    created_at: new Date(),
+    finished_at: null,
+    trigger_name: "ops",
+    trigger_kind: "http",
+    trigger_url: "https://example.test/hook",
+    trigger_config: {},
+    trigger_secret_name: null,
+    trigger_payload_format: "cloudevents",
+    trigger_timeout_ms: 10_000,
+    trigger_max_attempts: 8,
+    trigger_allow_private_network: false,
+    event_type: "sync.failed",
+    event_data: { connection: { id: "connection-1" }, error: { class: "source", message: "boom" } },
+    event_occurred_at: new Date("2026-01-01T00:00:00.000Z"),
+    event_connection_id: "connection-1",
+    event_job_id: "job-1",
+    event_workspace_id: "workspace-1",
+    ...overrides,
+  };
+}
+
+describe("event matching", () => {
+  it("matches exact, hierarchical, wildcard, and legacy patterns", () => {
+    expect(eventPatternMatches("sync.failed", "sync.failed")).toBe(true);
+    expect(eventPatternMatches("sync.*", "sync.failed")).toBe(true);
+    expect(eventPatternMatches("sync.*", "quality.failed")).toBe(false);
+    expect(eventPatternMatches("*", "quality.failed")).toBe(true);
+    expect(eventPatternMatches("job_failed", "sync.failed")).toBe(true);
+    expect(eventPatternMatches("schema_change", "schema.change_applied")).toBe(true);
+  });
+
+  it("rejects unknown patterns", () => {
+    expect(() => validateEventPatterns(["sync.unknown"])).toThrow(/unknown event pattern/);
+    expect(() => validateEventPatterns([])).toThrow(/at least one event/);
+    expect(() => validateEventPatterns(["sync.*", "job_failed", "*"])).not.toThrow();
+  });
+
+  it("maps canonical names to legacy names", () => {
+    expect(legacyEventName("sync.failed")).toBe("job_failed");
+    expect(legacyEventName("sync.succeeded")).toBe("sync_succeeded");
+    expect(legacyEventName("sync.started")).toBeUndefined();
+  });
+});
+
+describe("event payloads", () => {
+  it("builds a CloudEvents envelope", () => {
+    const event = buildCloudEvent({
+      id: "event-1",
+      type: "sync.failed",
+      workspaceId: "workspace-1",
+      connectionId: "connection-1",
+      occurredAt: new Date("2026-01-01T00:00:00.000Z"),
+      data: { connection: { id: "connection-1" } },
+    });
+    expect(event.specversion).toBe("1.0");
+    expect(event.type).toBe("sync.failed");
+    expect(event.source).toBe("urn:gasbyte:workspace:workspace-1");
+    expect(event.subject).toBe("connection/connection-1");
+    expect(event.time).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  it("builds a legacy alert body by default for legacy triggers", () => {
+    const body = JSON.parse(
+      buildDeliveryBody(context({ trigger_payload_format: "legacy_alert" })),
+    ) as Record<string, unknown>;
+    expect(body.event).toBe("job_failed");
+    expect(body.workspace_id).toBe("workspace-1");
+    expect((body.error as { message: string }).message).toBe("boom");
+  });
+
+  it("renders a JSON payload template with the event context", () => {
+    const body = JSON.parse(
+      buildDeliveryBody(
+        context({
+          trigger_config: {
+            severity_map: { "sync.failed": "error" },
+            payload: {
+              mode: "template",
+              template: { text: "{{connection.id}} {{event.type}} {{event.severity}}" },
+            },
+          },
+        }),
+      ),
+    ) as { text: string };
+    expect(body.text).toBe("connection-1 sync.failed error");
+  });
+});

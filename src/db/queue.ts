@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
 import type { AttemptRow, JobRow } from "./repo.ts";
+import { emitEventSafe, type Queryable } from "./event-repo.ts";
 
 export const LEASE_SECONDS = 90;
 export const MAX_ATTEMPTS = 10;
@@ -56,7 +57,22 @@ export async function enqueueJob(
        values ($1, $2, $3, $4, 'pending', $5, $6) returning *`,
       [randomUUID(), workspaceId, connectionId, trigger, MAX_ATTEMPTS, priority],
     );
-    return { job: job.rows[0]!, existing: false };
+    const created = job.rows[0]!;
+    await emitEventSafe(
+      client,
+      {
+        type: "sync.queued",
+        workspaceId,
+        connectionId,
+        jobId: created.id,
+        data: {
+          connection: { id: connectionId },
+          job: { id: created.id, trigger, priority },
+        },
+      },
+      { savepoint: true },
+    );
+    return { job: created, existing: false };
   });
 }
 
@@ -86,14 +102,40 @@ export async function claimJob(db: Db): Promise<JobRow | null> {
   }
 }
 
-export async function markRunning(db: Db, jobId: string, expectedAttempt?: number): Promise<boolean> {
-  const result = await db.query(
-    `update jobs set status = 'running'
-     where id = $1 and status = 'claimed'
-       and ($2::int is null or attempts = $2)`,
+export interface MarkRunningResult {
+  ok: boolean;
+  firstStart: boolean;
+}
+
+export async function markRunningWithStart(
+  db: Queryable,
+  jobId: string,
+  expectedAttempt?: number,
+): Promise<MarkRunningResult> {
+  const result = await db.query<JobRow & { was_start_notified: boolean }>(
+    `with target as (
+       select id, start_notified from jobs
+       where id = $1 and status = 'claimed'
+         and ($2::int is null or attempts = $2)
+       for update
+     )
+     update jobs
+     set status = 'running', start_notified = true
+     from target
+     where jobs.id = target.id
+     returning jobs.*, target.start_notified as was_start_notified`,
     [jobId, expectedAttempt ?? null],
   );
-  return (result.rowCount ?? 0) > 0;
+  const row = result.rows[0];
+  return { ok: row !== undefined, firstStart: row !== undefined && !row.was_start_notified };
+}
+
+export async function markRunning(
+  db: Queryable,
+  jobId: string,
+  expectedAttempt?: number,
+): Promise<boolean> {
+  return (await markRunningWithStart(db, jobId, expectedAttempt)).ok;
 }
 
 export async function heartbeat(db: Db, jobId: string, expectedAttempt?: number): Promise<boolean> {
@@ -122,7 +164,7 @@ export async function requestCancel(db: Db, workspaceId: string, jobId: string):
 }
 
 export async function finishJob(
-  db: Db,
+  db: Queryable,
   jobId: string,
   status: "succeeded" | "failed" | "cancelled",
   error?: { class: string; message: string },
@@ -140,7 +182,7 @@ export async function finishJob(
 }
 
 export async function scheduleRetry(
-  db: Db,
+  db: Queryable,
   jobId: string,
   error: { class: string; message: string },
   delaySeconds: number,
@@ -284,7 +326,7 @@ export async function startAttempt(db: Db, job: JobRow): Promise<AttemptRow> {
 }
 
 export async function finishAttempt(
-  db: Db,
+  db: Queryable,
   attemptId: string,
   status: "succeeded" | "failed" | "cancelled",
   stats: { records: number; bytes: number },
@@ -298,18 +340,32 @@ export async function finishAttempt(
   );
 }
 
-export async function reapExpiredLeases(db: Db): Promise<{ failed: number; requeued: number }> {
-  const failed = await db.query(
+export interface ReapedLeases {
+  failed: number;
+  requeued: number;
+  failedJobs: JobRow[];
+  requeuedJobs: JobRow[];
+}
+
+export async function reapExpiredLeases(db: Queryable): Promise<ReapedLeases> {
+  const failed = await db.query<JobRow>(
     `update jobs set status = 'failed', error_class = 'platform',
        error_message = 'lease expired after maximum attempts', finished_at = now(), lease_expires_at = null
-     where status in ('claimed', 'running') and lease_expires_at < now() and attempts >= max_attempts`,
+     where status in ('claimed', 'running') and lease_expires_at < now() and attempts >= max_attempts
+     returning *`,
   );
-  const requeued = await db.query(
+  const requeued = await db.query<JobRow>(
     `update jobs set status = 'pending', lease_expires_at = null,
        visible_at = now() + interval '5 seconds'
-     where status in ('claimed', 'running') and lease_expires_at < now() and attempts < max_attempts`,
+     where status in ('claimed', 'running') and lease_expires_at < now() and attempts < max_attempts
+     returning *`,
   );
-  return { failed: failed.rowCount ?? 0, requeued: requeued.rowCount ?? 0 };
+  return {
+    failed: failed.rows.length,
+    requeued: requeued.rows.length,
+    failedJobs: failed.rows,
+    requeuedJobs: requeued.rows,
+  };
 }
 
 export function errorCode(error: unknown): string | undefined {

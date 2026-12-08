@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
+import type { Queryable } from "./event-repo.ts";
 
 export interface TransformModelRow {
   id: string;
@@ -113,7 +114,7 @@ export async function deleteTransformModel(db: Db, workspaceId: string, id: stri
 }
 
 export async function createTransformRun(
-  db: Db,
+  db: Queryable,
   input: {
     workspaceId: string;
     connectionId: string;

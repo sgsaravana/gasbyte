@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
+import type { Queryable } from "./event-repo.ts";
 import type { JsonObject } from "../core/types.ts";
 
 export type QualityKind = "row_count" | "freshness" | "null_fraction" | "duplicate_count";
@@ -158,7 +159,7 @@ export async function deleteQualityCheck(db: Db, workspaceId: string, id: string
 }
 
 export async function insertQualityResult(
-  db: Db,
+  db: Queryable,
   input: {
     workspaceId: string;
     checkId: string;

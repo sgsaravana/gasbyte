@@ -7,7 +7,7 @@ import {
   finishJob,
   heartbeat,
   isCancelRequested,
-  markRunning,
+  markRunningWithStart,
   reapExpiredLeases,
   scheduleRetry,
   startAttempt,
@@ -16,7 +16,7 @@ import type { SecretBox } from "../core/crypto.ts";
 import type { BlobStore } from "./blob-store.ts";
 import { classifyError, publicError } from "../core/errors.ts";
 import { runSync, type AttemptResult } from "./engine.ts";
-import { sendAlert } from "./alerts.ts";
+import { emitEventSafe } from "../db/event-repo.ts";
 
 export interface WorkerDeps {
   db: Db;
@@ -44,7 +44,25 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   if (!job) return { processed: false };
 
   if (job.cancel_requested) {
-    await finishJob(deps.db, job.id, "cancelled", undefined, job.attempts);
+    await deps.db.transaction(async (client) => {
+      if (await finishJob(client, job.id, "cancelled", undefined, job.attempts)) {
+        await emitEventSafe(
+          client,
+          {
+            type: "sync.cancelled",
+            workspaceId: job.workspace_id,
+            connectionId: job.connection_id,
+            jobId: job.id,
+            data: {
+              connection: { id: job.connection_id },
+              job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
+              reason: "cancel_requested",
+            },
+          },
+          { savepoint: true },
+        );
+      }
+    });
     return { processed: true, jobId: job.id, status: "cancelled" };
   }
 
@@ -60,7 +78,33 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
       .catch(() => undefined);
   };
 
-  if (!(await markRunning(deps.db, job.id, job.attempts))) {
+  const started = await deps.db.transaction(async (client) => {
+    const result = await markRunningWithStart(client, job.id, job.attempts);
+    if (result.ok && result.firstStart) {
+      await emitEventSafe(
+        client,
+        {
+          type: "sync.started",
+          workspaceId: job.workspace_id,
+          connectionId: job.connection_id,
+          jobId: job.id,
+          data: {
+            connection: { id: job.connection_id },
+            job: {
+              id: job.id,
+              trigger: job.trigger,
+              attempts: job.attempts,
+              max_attempts: job.max_attempts,
+            },
+            attempt: { n: job.attempts },
+          },
+        },
+        { savepoint: true },
+      );
+    }
+    return result.ok;
+  });
+  if (!started) {
     log("WARN", "lease lost before the attempt started");
     await finishAttempt(deps.db, attempt.id, "failed", { records: 0, bytes: 0 }, {
       class: "platform",
@@ -130,39 +174,150 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
 
   const stats = { records: result.records, bytes: result.bytes };
 
+  const durationMs = job.started_at === null ? null : Date.now() - new Date(job.started_at).getTime();
+
   if (result.status === "succeeded") {
-    await finishAttempt(deps.db, attempt.id, "succeeded", stats);
-    if (await finishJob(deps.db, job.id, "succeeded", undefined, job.attempts)) {
+    const finished = await deps.db.transaction(async (client) => {
+      await finishAttempt(client, attempt.id, "succeeded", stats);
+      if (!(await finishJob(client, job.id, "succeeded", undefined, job.attempts))) return false;
+      await emitEventSafe(
+        client,
+        {
+          type: "sync.succeeded",
+          workspaceId: job.workspace_id,
+          connectionId: job.connection_id,
+          jobId: job.id,
+          data: {
+            connection: { id: job.connection_id },
+            job: {
+              id: job.id,
+              trigger: job.trigger,
+              attempts: job.attempts,
+              max_attempts: job.max_attempts,
+            },
+            sync: {
+              records: result.records,
+              bytes: result.bytes,
+              batches: result.batches,
+              ...(durationMs === null ? {} : { duration_ms: durationMs }),
+            },
+            ...(result.transformations
+              ? {
+                  transforms: {
+                    models: result.transformations.models,
+                    succeeded: result.transformations.succeeded,
+                    failed: result.transformations.failed,
+                    skipped: result.transformations.skipped,
+                  },
+                }
+              : {}),
+            ...(result.quality
+              ? {
+                  quality: {
+                    checks: result.quality.checks,
+                    passed: result.quality.passed,
+                    failed: result.quality.failed,
+                    errors: result.quality.errors,
+                  },
+                }
+              : {}),
+          },
+        },
+        { savepoint: true },
+      );
+      return true;
+    });
+    if (finished) {
       log("INFO", `attempt ${attempt.n} succeeded`);
-      await sendAlert(deps.db, job.workspace_id, "sync_succeeded", {
-        connection: { id: job.connection_id },
-        job: { id: job.id, records: result.records, bytes: result.bytes },
-      });
     } else {
       log("WARN", `attempt ${attempt.n} succeeded but the lease was lost; another worker owns the job`);
     }
   } else if (result.status === "cancelled") {
-    await finishAttempt(deps.db, attempt.id, "cancelled", stats, { class: "cancelled", message: "cancelled" });
-    if (await finishJob(deps.db, job.id, "cancelled", { class: "cancelled", message: "cancelled" }, job.attempts)) {
-      log("WARN", `attempt ${attempt.n} cancelled`);
-    }
+    const finished = await deps.db.transaction(async (client) => {
+      await finishAttempt(client, attempt.id, "cancelled", stats, { class: "cancelled", message: "cancelled" });
+      if (!(await finishJob(client, job.id, "cancelled", { class: "cancelled", message: "cancelled" }, job.attempts))) {
+        return false;
+      }
+      await emitEventSafe(
+        client,
+        {
+          type: "sync.cancelled",
+          workspaceId: job.workspace_id,
+          connectionId: job.connection_id,
+          jobId: job.id,
+          data: {
+            connection: { id: job.connection_id },
+            job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
+            sync: { records: result.records, bytes: result.bytes, batches: result.batches },
+            reason: "cancelled",
+          },
+        },
+        { savepoint: true },
+      );
+      return true;
+    });
+    if (finished) log("WARN", `attempt ${attempt.n} cancelled`);
   } else {
     const error = { class: result.errorClass ?? "platform", message: result.message ?? "unknown error" };
-    await finishAttempt(deps.db, attempt.id, "failed", stats, error);
-    if (result.retryable === true && job.attempts < job.max_attempts) {
-      const delay = backoffSeconds(job.attempts);
-      if (await scheduleRetry(deps.db, job.id, error, delay, job.attempts)) {
-        log("WARN", `attempt ${attempt.n} failed (${error.class}); retrying in ${delay}s`);
-      } else {
-        log("WARN", `attempt ${attempt.n} failed but the lease was lost; another worker owns the job`);
+    const retryable = result.retryable === true && job.attempts < job.max_attempts;
+    const delay = retryable ? backoffSeconds(job.attempts) : null;
+    const reason = timedOut
+      ? "timeout"
+      : result.retryable !== true
+        ? "non_retryable"
+        : "max_attempts";
+    const outcome = await deps.db.transaction(async (client) => {
+      await finishAttempt(client, attempt.id, "failed", stats, error);
+      if (retryable && delay !== null) {
+        if (!(await scheduleRetry(client, job.id, error, delay, job.attempts))) return "lost" as const;
+        await emitEventSafe(
+          client,
+          {
+            type: "sync.retrying",
+            workspaceId: job.workspace_id,
+            connectionId: job.connection_id,
+            jobId: job.id,
+            data: {
+              connection: { id: job.connection_id },
+              job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
+              attempt: { n: job.attempts },
+              error: { ...error, retryable: true },
+              delay_seconds: delay,
+              next_attempt_at: new Date(Date.now() + delay * 1_000).toISOString(),
+            },
+          },
+          { savepoint: true },
+        );
+        return "retry" as const;
       }
-    } else if (await finishJob(deps.db, job.id, "failed", error, job.attempts)) {
+      if (!(await finishJob(client, job.id, "failed", error, job.attempts))) return "lost" as const;
+      await emitEventSafe(
+        client,
+        {
+          type: "sync.failed",
+          workspaceId: job.workspace_id,
+          connectionId: job.connection_id,
+          jobId: job.id,
+          data: {
+            connection: { id: job.connection_id },
+            job: {
+              id: job.id,
+              trigger: job.trigger,
+              attempts: job.attempts,
+              max_attempts: job.max_attempts,
+            },
+            error: { ...error, reason, retryable: result.retryable === true },
+            reason,
+          },
+        },
+        { savepoint: true },
+      );
+      return "failed" as const;
+    });
+    if (outcome === "retry") {
+      log("WARN", `attempt ${attempt.n} failed (${error.class}); retrying in ${delay}s`);
+    } else if (outcome === "failed") {
       log("ERROR", `attempt ${attempt.n} failed permanently: ${error.message}`);
-      await sendAlert(deps.db, job.workspace_id, "job_failed", {
-        connection: { id: job.connection_id },
-        job: { id: job.id, attempts: job.attempts },
-        error,
-      });
     } else {
       log("WARN", `attempt ${attempt.n} failed but the lease was lost; another worker owns the job`);
     }
@@ -185,9 +340,72 @@ async function workerLoop(options: WorkerLoopOptions, maintenance: boolean): Pro
   while (!options.shouldStop?.()) {
     if (maintenance && Date.now() - lastReap > 30_000) {
       try {
-        const reaped = await reapExpiredLeases(options.db);
+        const reaped = await options.db.transaction(async (client) => {
+          const result = await reapExpiredLeases(client);
+          for (const job of result.failedJobs) {
+            await emitEventSafe(
+              client,
+              {
+                type: "sync.failed",
+                workspaceId: job.workspace_id,
+                connectionId: job.connection_id,
+                jobId: job.id,
+                data: {
+                  connection: { id: job.connection_id },
+                  job: {
+                    id: job.id,
+                    trigger: job.trigger,
+                    attempts: job.attempts,
+                    max_attempts: job.max_attempts,
+                  },
+                  error: {
+                    class: "platform",
+                    message: "lease expired after maximum attempts",
+                    reason: "lease_expired",
+                    retryable: false,
+                  },
+                  reason: "lease_expired",
+                },
+              },
+              { savepoint: true },
+            );
+          }
+          for (const job of result.requeuedJobs) {
+            await emitEventSafe(
+              client,
+              {
+                type: "sync.retrying",
+                workspaceId: job.workspace_id,
+                connectionId: job.connection_id,
+                jobId: job.id,
+                data: {
+                  connection: { id: job.connection_id },
+                  job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
+                  attempt: { n: job.attempts },
+                  error: {
+                    class: "platform",
+                    message: "lease expired",
+                    reason: "lease_expired",
+                    retryable: true,
+                  },
+                  delay_seconds: 5,
+                  next_attempt_at: new Date(Date.now() + 5_000).toISOString(),
+                },
+              },
+              { savepoint: true },
+            );
+          }
+          return result;
+        });
         if (reaped.failed > 0 || reaped.requeued > 0) {
-          console.log(JSON.stringify({ level: "INFO", msg: "reaped expired leases", ...reaped }));
+          console.log(
+            JSON.stringify({
+              level: "INFO",
+              msg: "reaped expired leases",
+              failed: reaped.failed,
+              requeued: reaped.requeued,
+            }),
+          );
         }
       } catch (error) {
         console.error(

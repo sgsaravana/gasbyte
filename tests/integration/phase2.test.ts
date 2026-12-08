@@ -11,8 +11,9 @@ import { enqueueJob } from "../../src/db/queue.ts";
 import type { ConnectionBundle } from "../../src/db/repo.ts";
 import { runSchedulerOnce } from "../../src/scheduler/scheduler.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
-import { deleteLogsBefore, createAlertChannel } from "../../src/db/repo.ts";
-import { sendAlert } from "../../src/runtime/alerts.ts";
+import { deleteLogsBefore } from "../../src/db/repo.ts";
+import { createTrigger, deleteTrigger, emitEvent } from "../../src/db/event-repo.ts";
+import { dispatchDueDeliveries } from "../../src/runtime/event-dispatcher.ts";
 import { runSync } from "../../src/runtime/engine.ts";
 
 let env: TestEnv;
@@ -295,7 +296,7 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
   }, 120_000);
 
   it("delivers webhook alerts", async () => {
-    const received: unknown[] = [];
+    const received: Array<Record<string, unknown>> = [];
     const server = Bun.serve({
       port: 0,
       async fetch(request) {
@@ -304,18 +305,25 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
       },
     });
     try {
-      const channel = await createAlertChannel(env.db, env.workspace.id, {
+      const channel = await createTrigger(env.db, env.workspace.id, {
         name: "test-hook",
         url: `http://127.0.0.1:${server.port}/hook`,
         events: ["job_failed"],
+        payload_format: "legacy_alert",
+        allow_private_network: true,
         enabled: true,
       });
-      const delivered = await sendAlert(env.db, env.workspace.id, "job_failed", { job: { id: "job-1" } });
-      expect(delivered).toBe(1);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const emitted = await emitEvent(env.db, {
+        type: "sync.failed",
+        workspaceId: env.workspace.id,
+        data: { job: { id: "job-1" } },
+      });
+      expect(emitted).toBe(1);
+      const dispatched = await dispatchDueDeliveries({ db: env.db, secretBox: env.secretBox });
+      expect(dispatched.delivered).toBe(1);
       expect(received.length).toBe(1);
-      expect((received[0] as { event: string }).event).toBe("job_failed");
-      await env.db.query("delete from alert_channels where id = $1", [channel.id]);
+      expect(received[0]?.event).toBe("job_failed");
+      await deleteTrigger(env.db, env.workspace.id, channel.id);
     } finally {
       server.stop(true);
     }
