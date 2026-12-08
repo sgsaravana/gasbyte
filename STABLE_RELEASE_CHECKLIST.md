@@ -42,10 +42,11 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
 timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storage destinations, the
 cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
-audit-restart, and staged observability checks are marked complete. The local typecheck and full
-suite pass on beta.33. Remaining stable-release work is real-cluster deployment and rolling-restart
-verification, the oauth2-proxy/Google Workspace gate, ingress/NetworkPolicy verification, and the
-`1.0.0` version, tag, and publish gates. Migrations are frozen at `016`.
+audit-restart, and staged observability checks are marked complete. Local typecheck, test, e2e,
+build, and verify pass on beta.33. Remaining stable-release work is real-cluster deployment and
+rolling-restart verification, the remaining oauth2-proxy/Google Workspace gates,
+ingress/NetworkPolicy verification, and the `1.0.0` version, tag, and publish gates. Migrations are
+frozen at `016`.
 
 - [x] Pull `main` at `1.0.0-beta.16`.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
@@ -317,8 +318,10 @@ The configurable-auth branch must be merged and validated before the stable rele
       “request did not arrive through a trusted authentication proxy”.
 - [ ] Verify a request through the ingress cannot override the injected header.
 - [ ] Verify admin, editor, and viewer permissions against the real ingress.
-- [ ] Verify session expiry returns the UI to the ingress login flow.
-- [ ] Verify sign-out clears the oauth2-proxy session and uses the configured sign-out URL.
+- [x] Verify session expiry returns the UI to the ingress login flow.
+      Operator-verified against the real oauth2-proxy deployment.
+- [x] Verify sign-out clears the oauth2-proxy session and uses the configured sign-out URL.
+      Operator-verified against the real oauth2-proxy deployment.
 - [x] Verify the token mode still works for CLI and API clients. API coverage passes in the suite
       and e2e; a live CLI run returned `{"sources":[]}` with a valid token and exited 1 with
       “invalid or missing API token” for a wrong one.
@@ -362,6 +365,10 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 | Full suite | `bun test` | Pass: 252 tests across 30 files; 232 pass, 20 skipped, 0 fail; 37.32s. |
 | Auth UI | Local WebKit against `none`, `token`, and a header-injecting `proxy` | Pass: no prompt in `none`/`proxy`, token prompt in `token`, proxy expiry and sign-out verified. |
 | Forged proxy header | Direct loopback request to a proxy-mode API with an untrusted peer | Pass: rejected with 401. |
+
+Release preflight on beta.33 also passed `bun run typecheck`, `bun test`,
+`bun run scripts/e2e.ts`, `bun run build`, and `bun run verify`. These are preflight results only;
+the section 5 gates remain open until they are rerun on the exact `1.0.0` release commit.
 
 These are local checks on the beta.33 release commit. The section 5 `1.0.0` gates remain open and
 must be rerun on the final stable-release commit.
