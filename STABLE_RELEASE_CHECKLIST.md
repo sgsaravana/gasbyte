@@ -1,28 +1,26 @@
 # Gasbyte 1.0 stable release checklist
 
-**Current version:** `1.0.0-beta.36` (release target: `1.0.0`)
+**Current version:** `1.0.0`
 
-**Status:** not satisfied — this document is the gate for a `1.0.0` stable release.  
-**Last cross-checked:** 2026-12-08 on `fix/chart-staging-rollout-evidence` (base `c369eb0`) (`1.0.0-beta.36`) against [`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md), including the HA scope amendment deferring multi-replica
-cluster verification to the first production deployment, the oauth2-proxy example rewritten to the
-staging shared-SSO layout and the SSO gates closed on staging evidence, Helm chart parity with the staging EKS deployment (persistent worker volume,
-`existingSecret`, non-root security defaults, exec API probes, per-component resources, worker
-schema-check setting), the post-1.0 MySQL binlog CDC branch, MySQL connection budgets, the primary-key picker, multi-stream CDC, the add-streams endpoint,
-its `connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
-`created_by` tracking, connection last-run, jobs pagination with range summaries,
-connection-navigation reset behavior, jobs-page spacing, stop-job UI/cancellation, stream removal,
-sticky stream-picker headers, per-stream record totals, secret last-updated timestamps,
-per-connector batch-size precedence for source pages and destination writes, the bounded prefetch
-pipeline, optional raw destination writes, set-based Postgres/MySQL/BigQuery writes, a default
-stream concurrency of 4, per-stream draft/Save All controls, color-matched active-navigation
-icons and labels, audit filter/table spacing, optional secret descriptions, value-only secret
-update timestamps, the S3/GCS JSONL object-storage destinations, the cron next-run preview with a
-grouped IANA timezone picker, secret value updater details in the Last updated column, and
-hash-based SPA routes with working back/forward navigation.
+**Status:** release commit prepared — every section 2 and 3 gate is checked, and the section 5
+local gates pass on `main` at `62c3683` with the `1.0.0` version applied. Open: CI on the release
+commit, the `v1.0.0` tag, the published image/chart smoke test, and publishing the release notes.
+**Last cross-checked:** 2026-12-08 on `main` (`62c3683`, version set to `1.0.0`) against
+[`PLAN.md`](PLAN.md), [`PRD.md`](PRD.md), and [`IMPLEMENTATION.md`](IMPLEMENTATION.md). The
+cross-check covers the HA scope amendment deferring multi-replica cluster verification to the first
+production deployment, the oauth2-proxy example rewritten to the staging shared-SSO layout and the
+SSO gates closed on staging evidence, Helm chart parity with the staging EKS deployment (persistent
+worker volume, `existingSecret`, non-root security defaults, exec API probes, per-component
+resources, worker schema-check setting), the post-1.0 MySQL binlog CDC branch, MySQL connection
+budgets, the primary-key picker, multi-stream CDC, the add-streams endpoint and its
+`connection.stream.add` audit action, BigQuery merge and insert size splitting, endpoint
+`created_by` tracking, jobs pagination, stop-job UI/cancellation, stream removal, per-stream record
+totals and secret timestamps/descriptions, per-connector batch-size precedence with the bounded
+prefetch pipeline and set-based writes, the S3/GCS JSONL object-storage destinations, the cron
+next-run preview, and hash-based SPA routes.
 
 MySQL binlog CDC is implemented on `feature/mysql-cdc` as a post-1.0 candidate. It is not part of
-the `1.0.0` release candidate or the frozen v1 scope below.
+the `1.0.0` release or the frozen v1 scope below.
 
 **Inputs:** [`PLAN.md`](PLAN.md) milestones and remaining work, [`PRD.md`](PRD.md) functional
 requirements and release policy, [`IMPLEMENTATION.md`](IMPLEMENTATION.md) known deviations.
@@ -39,24 +37,21 @@ Execute in waves. Do not start a later wave until the prior gate is met.
 
 | Wave | Starts when | Work | Gate |
 |---|---|---|---|
-| 0 Baseline | immediate | Pull the beta 16 release; re-check PLAN/PRD/IMPLEMENTATION; keep scope decisions current. | Checklist stamped for beta 16; scope decisions recorded. |
+| 0 Baseline | immediate | Pull the current release; re-check PLAN/PRD/IMPLEMENTATION; keep scope decisions current. | Checklist stamped for the base commit; scope decisions recorded. |
 | 1 Correctness | Wave 0 | Log-retention/slot/privilege preflight; type-mapping matrix; crash/retry, migration, rollback, and backup/restore tests. | Every section 2 correctness item checked; CI green. |
 | 2 Deployment and access | Wave 1 | HA implementation and drain/failover tests; audit coverage and Audit UI; cluster install; oauth2-proxy Google Workspace staging; throughput baseline; browser UI tests. | HA evidence plus staging evidence for every deployment, auth, audit, and scale gate. |
 | 3 Release candidate | Wave 2 | Version 1.0.0; full PLAN/PRD gate run; tag; published image/chart smoke test; release notes and accepted deferrals. | Section 6 exit criteria met. |
 
-**Current focus:** Beta.33 is released on `main` at `360b171`. It includes the tunable batch-size /
-prefetch / set-based-write work, per-stream Save All, secret descriptions and value-update audit
-timestamps, agent-audited secret updater details, the S3/GCS JSONL object-storage destinations, the
-cron next-run preview with a grouped IANA timezone picker, and hash-based SPA routes. Compose,
-audit-restart, and staged observability checks are marked complete. The `1.0.0` release candidate
-branch sets the version to `1.0.0`; local typecheck, test, e2e, build, and verify pass there.
-Google Workspace SSO, ingress header handling, the NetworkPolicy, and single-replica rolling
-restarts are verified on the staging EKS deployment (2026-12-08). Multi-replica cluster HA is an
-accepted deferral until the first production deployment. Remaining stable-release work is the
-`1.0.0` version, tag, and publish gates. Migrations are
-frozen at `016`.
+**Current focus:** `1.0.0` is prepared on `main` at `62c3683` with the version applied locally. The
+release commit passes typecheck, the full suite, the end-to-end smoke path, the production build,
+version/documentation verification, and manifest parsing. Google Workspace SSO, ingress header
+handling, the NetworkPolicy, and single-replica rolling restarts are verified on the staging EKS
+deployment (2026-12-08). Multi-replica cluster HA is an accepted deferral until the first production
+deployment. Remaining stable-release work is committing the `1.0.0` version, CI on that commit, the
+`v1.0.0` tag and release workflow, the published image/chart smoke test, and publishing the release
+notes draft in section 5. Migrations are frozen at `016`.
 
-- [x] Pull `main` at `1.0.0-beta.16`.
+- [x] Pull `main` at `62c3683` for the `1.0.0` release preparation.
 - [x] Re-check this checklist against PLAN, PRD, and IMPLEMENTATION.
 - [x] Merge the configurable-auth, CDC preflight, and audit PRs.
 - [x] Record the section 0 scope decisions.
@@ -402,6 +397,22 @@ Every deferred PLAN item must be listed here before tagging. A deferral is not a
 
 ## 5. Release gates from PLAN and PRD
 
+### 1.0.0 release-commit local verification evidence (2026-12-08)
+
+The `1.0.0` version was applied to `main` at `62c3683` (merge of PR #83) with
+`node scripts/set-version.mjs 1.0.0 ghcr.io/sgsaravana/gasbyte`. This tree is the release candidate;
+the gates below must also pass in CI on the commit that is tagged.
+
+| Check | Command | Result |
+|---|---|---|
+| Version references | `bun run verify` | Pass: `verify: 1.0.0 references and local documentation links are consistent` (package, Dockerfile, Compose, Helm, README, PLAN, PRD, IMPLEMENTATION). |
+| Type check | `bun run typecheck` | Pass. |
+| Full suite | `bun test` | Pass: 293 tests across 34 files; 263 pass, 30 skipped (no live MySQL/MariaDB/BigQuery), 0 fail; 42.20s. |
+| End-to-end smoke | `bun run scripts/e2e.ts` | Pass: connection created, sync succeeded, 30 destination rows verified, job history verified. |
+| Production build | `bun run build` | Pass: API and worker bundles plus the Vite UI build. |
+| Manifest parse | `bun scripts/verify-manifests.ts …` | Pass: 9 documents in 6 files (Compose includes and the oauth2-proxy NetworkPolicy, ingresses, and proxy). |
+| Helm render | `helm lint`; `helm template` | Not run locally: Helm is absent and `get.helm.sh` was unreachable. CI runs `helm lint`, the token/proxy/`existingSecret` renders, the replica-count rejection, and `verify-manifests` on the rendered chart. |
+
 ### Feature branch local verification evidence (2026-12-08)
 
 | Check | Evidence | Result |
@@ -553,21 +564,83 @@ and cluster HA verification limit. The stable gate remains unsatisfied.
 These are the non-negotiable gates from PLAN section 8 and PRD section 9. Run them on the exact
 release commit, then again on the tagged commit/image.
 
-- [ ] Set the version to `1.0.0` with `node scripts/set-version.mjs 1.0.0`, covering package metadata,
-      API health, API document, CLI, UI, Dockerfile, Compose, and Helm.
-- [ ] `bun run typecheck`
-- [ ] `bun test`
-- [ ] `bun run scripts/e2e.ts`
-- [ ] `bun run build`
-- [ ] `bun run verify`
-- [ ] CI green on the release commit.
+- [x] Set the version to `1.0.0` with `node scripts/set-version.mjs 1.0.0`, covering package metadata,
+      API health, API document, CLI, UI, Dockerfile, Compose, and Helm. Applied on `main` at
+      `62c3683`; `bun run verify` reports consistent `1.0.0` references.
+- [x] `bun run typecheck`
+- [x] `bun test` — 293 tests, 263 pass, 30 environment-backed skipped, 0 fail locally; CI runs the
+      live-service cases.
+- [x] `bun run scripts/e2e.ts`
+- [x] `bun run build`
+- [x] `bun run verify`
+- [ ] CI green on the release commit. Local gates pass; CI needs the version commit pushed.
 - [ ] Tag `v1.0.0` and run the release workflow.
 - [ ] Smoke-test the published `1.0.0` image and chart, including the GitHub Container Registry pull path.
 - [ ] Publish release notes with the support matrix, known limits, and accepted deferrals, including
       that multi-replica failover is verified at process level only and more than one worker needs
-      RWX storage.
+      RWX storage. Draft prepared below; publish it with the GitHub release.
 - [x] Confirm ignored local research documents remain outside version control. `.gitignore` excludes
       `/docs/`; `git ls-files docs` returns no tracked files.
+
+### 1.0.0 release notes draft (2026-12-08)
+
+Publish this text as the GitHub release body for `v1.0.0`; adjust the verification line once CI and
+the published-image smoke test are recorded above.
+
+````
+**Gasbyte 1.0.0 — first stable release**
+
+Gasbyte is a self-hosted data-movement control plane for batch and change-data-capture pipelines:
+a durable scheduler and queue, crash-safe checkpoints, schema policy, CDC, data quality checks,
+SQL transforms, lineage, usage, audit, encrypted secrets, and a web UI, API, and CLI.
+
+**Supported matrix**
+
+| Area | 1.0.0 |
+|---|---|
+| Sources | Postgres, MySQL, BigQuery, HTTP, Singer, and custom declarative connectors |
+| Destinations | Postgres, MySQL, BigQuery, S3, and GCS (JSONL; not deduplicated upserts) |
+| CDC | Postgres logical replication; MySQL binlog CDC is post-1.0 on `feature/mysql-cdc` |
+| Quality checks and SQL transforms | Postgres destinations |
+| Workspace | One workspace per deployment |
+| Deployment | Docker Compose or the Helm chart; multi-architecture image (`linux/amd64`, `linux/arm64`) |
+
+**Highlights**
+
+- Commit-ordered checkpoints, bounded prefetch, set-based writes, and per-connector batch sizes;
+  measured 26k–49k rows/s across batch 1k–10k on the 4 vCPU reference host.
+- Postgres CDC with snapshot handoff, delete policies, additive schema evolution, multi-stream CDC,
+  and retention/slot/privilege preflight.
+- API readiness/drain, worker lease fencing, and scheduler advisory-lock failover.
+- Token, proxy (oauth2-proxy/Google Workspace), and none auth modes with viewer/editor/admin roles
+  and request auditing.
+- Secrets encrypted at rest, `secret://` resolution, log redaction, and backup/restore of
+  configuration, checkpoints, quality results, and transforms.
+
+**Known limits**
+
+- Multi-replica cluster failover is not yet verified. HA is proven at process level and by
+  single-replica rolling restarts; one replica per component is the verified chart configuration,
+  and more than one worker requires ReadWriteMany blob storage.
+- MySQL binlog CDC, additional warehouses, multi-workspace isolation, arbitrary CDC replay,
+  drop/rename schema evolution, external transform runtimes, and container-isolated connectors are
+  post-1.0; see the deferral register.
+- Audit retention and export are operator-managed: no automatic pruning, no source IP stored, and
+  audit excluded from configuration backups.
+- Additive schema changes only; removed columns become null and renames require review.
+
+**Upgrade and rollback**
+
+Migrations are frozen at `016` and are forward-only and additive. Back up the metadata database and
+`GASBYTE_BLOB_DIR` before upgrading. Rolling back an applied schema requires a database restore; the
+image and configuration rollback paths are in `ROLLBACK.md`.
+
+**Verification**
+
+Local gates on the release candidate: typecheck, 293 automated tests (263 pass, 30 environment-backed
+skipped locally), end-to-end smoke, production build, version/documentation verification, and
+manifest parsing. CI runs the live-service suites and the Helm renders.
+````
 
 ## 6. Exit criteria
 
