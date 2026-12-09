@@ -200,6 +200,21 @@ describe("event payloads", () => {
     expect(pattern.text).toBe("sync.failed via pattern");
   });
 
+  it("uses the configured message key for binding message strings", () => {
+    const body = JSON.parse(
+      buildDeliveryBody(
+        context({
+          binding_payload: {
+            message_key: "message",
+            templates: { "sync.failed": "{{connection.name}} failed: {{error.message}}" },
+          },
+        }),
+      ),
+    ) as { message?: string; text?: string };
+    expect(body.message).toBe("Orders failed: boom");
+    expect(body.text).toBeUndefined();
+  });
+
   it("renders the trigger template with binding vars when no binding template matches", () => {
     const body = JSON.parse(
       buildDeliveryBody(

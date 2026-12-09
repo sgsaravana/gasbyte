@@ -176,8 +176,12 @@ function selectBindingTemplate(
   return payload?.template;
 }
 
-function renderBindingTemplate(template: JsonValue, context: JsonObject): JsonValue {
-  if (typeof template === "string") return { text: renderString(template, context) };
+function renderBindingTemplate(
+  template: JsonValue,
+  context: JsonObject,
+  messageKey: string,
+): JsonValue {
+  if (typeof template === "string") return { [messageKey]: renderString(template, context) };
   return renderTemplate(template, context);
 }
 
@@ -197,7 +201,8 @@ export function buildDeliveryBody(ctx: DeliveryContext): string {
 
   const bindingTemplate = selectBindingTemplate(ctx.binding_payload, ctx.event_type);
   if (bindingTemplate !== undefined) {
-    return JSON.stringify(renderBindingTemplate(bindingTemplate, context));
+    const messageKey = stringValue(objectValue(ctx.binding_payload).message_key).trim() || "text";
+    return JSON.stringify(renderBindingTemplate(bindingTemplate, context, messageKey));
   }
 
   if (ctx.trigger_payload_format === "legacy_alert") {

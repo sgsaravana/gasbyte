@@ -276,6 +276,7 @@ function parsePayloadTemplate(value: unknown, label: string): JsonValue {
 /**
  * Validate a per-connection payload override. `templates` maps an event type or
  * pattern (plus `default`) to either a message string or a JSON template.
+ * `message_key` selects the top-level JSON field used for message strings.
  */
 export function parseBindingPayload(value: unknown): JsonObject {
   if (value === undefined || value === null) return {};
@@ -284,6 +285,14 @@ export function parseBindingPayload(value: unknown): JsonObject {
   }
   const input = value as Record<string, unknown>;
   const parsed: JsonObject = {};
+
+  if (input.message_key !== undefined) {
+    const key = typeof input.message_key === "string" ? input.message_key.trim() : "";
+    if (!key || key.length > 120 || /\s/.test(key)) {
+      throw new Error("payload.message_key must be a non-empty key without whitespace (max 120)");
+    }
+    parsed.message_key = key;
+  }
 
   if (input.templates !== undefined) {
     if (input.templates === null || typeof input.templates !== "object" || Array.isArray(input.templates)) {
@@ -309,7 +318,7 @@ export function parseBindingPayload(value: unknown): JsonObject {
   }
 
   for (const key of Object.keys(input)) {
-    if (!["templates", "template", "vars"].includes(key)) {
+    if (!["message_key", "templates", "template", "vars"].includes(key)) {
       throw new Error(`unknown payload field "${key}"`);
     }
   }

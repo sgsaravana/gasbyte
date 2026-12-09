@@ -2734,6 +2734,7 @@ function EventTypeCheckboxes(props: {
 }
 
 interface BindingPayloadDraft {
+  messageKey: string;
   messages: Record<string, string>;
   varsText: string;
   advancedTemplates: Record<string, unknown>;
@@ -2741,7 +2742,13 @@ interface BindingPayloadDraft {
 }
 
 function emptyPayloadDraft(): BindingPayloadDraft {
-  return { messages: {}, varsText: "", advancedTemplates: {}, advancedTemplate: undefined };
+  return {
+    messageKey: "",
+    messages: {},
+    varsText: "",
+    advancedTemplates: {},
+    advancedTemplate: undefined,
+  };
 }
 
 function payloadDraftFromBinding(binding: TriggerBinding): BindingPayloadDraft {
@@ -2755,6 +2762,7 @@ function payloadDraftFromBinding(binding: TriggerBinding): BindingPayloadDraft {
   }
   const vars = asConfigRecord(payload.vars);
   return {
+    messageKey: typeof payload.message_key === "string" ? payload.message_key : "",
     messages,
     varsText: Object.keys(vars).length > 0 ? JSON.stringify(vars, null, 2) : "",
     advancedTemplates,
@@ -2773,10 +2781,17 @@ function payloadFromDraft(
   }
   const vars = parseObjectField(draft.varsText, "payload variables");
   const payload: NonNullable<TriggerBinding["payload"]> = {};
+  const messageKey = draft.messageKey.trim();
+  if (messageKey) payload.message_key = messageKey;
   if (Object.keys(templates).length > 0) payload.templates = templates;
   if (draft.advancedTemplate !== undefined) payload.template = draft.advancedTemplate;
   if (vars && Object.keys(vars).length > 0) payload.vars = vars;
-  if (payload.templates === undefined && payload.template === undefined && payload.vars === undefined) {
+  if (
+    payload.message_key === undefined &&
+    payload.templates === undefined &&
+    payload.template === undefined &&
+    payload.vars === undefined
+  ) {
     return undefined;
   }
   return payload;
@@ -2785,6 +2800,7 @@ function payloadFromDraft(
 function hasCustomPayload(binding: TriggerBinding): boolean {
   const payload = asConfigRecord(binding.payload);
   return (
+    payload.message_key !== undefined ||
     Object.keys(asConfigRecord(payload.templates)).length > 0 ||
     payload.template !== undefined ||
     Object.keys(asConfigRecord(payload.vars)).length > 0
@@ -2799,12 +2815,25 @@ function BindingPayloadFields(props: {
   const setMessage = (key: string, value: string) => {
     props.onChange({ ...props.draft, messages: { ...props.draft.messages, [key]: value } });
   };
+  const messageKey = props.draft.messageKey.trim() || "text";
   return (
     <div className="grid gap-3">
       <p className="text-xs text-muted-foreground">
-        Each message is sent as <code>{'{"text": "..."}'}</code>. Leave empty to use the trigger's
-        default payload.
+        Each message is sent as <code>{`{"${messageKey}": "..."}`}</code>. Leave empty to use the
+        trigger's default payload.
       </p>
+      <label className="config-field">
+        <span className="field-label">Message attribute</span>
+        <Input
+          value={props.draft.messageKey}
+          onChange={(input) => props.onChange({ ...props.draft, messageKey: input.target.value })}
+          placeholder="text"
+        />
+        <span className="field-hint">
+          Top-level JSON key used for each message, for example <code>text</code> or{" "}
+          <code>message</code>. Defaults to <code>text</code>.
+        </span>
+      </label>
       {props.events.map((event) => (
         <label className="config-field" key={event}>
           <span className="field-label font-mono text-xs">{event}</span>

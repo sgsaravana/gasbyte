@@ -25,6 +25,7 @@ interface BindingResponse {
     events: string[];
     filters?: Record<string, unknown>;
     payload?: {
+      message_key?: string;
       templates?: Record<string, unknown>;
       vars?: Record<string, unknown>;
     };
@@ -276,6 +277,7 @@ describe("event trigger API", () => {
             trigger_id: trigger.id,
             events: ["sync.started", "sync.failed"],
             payload: {
+              message_key: "message",
               templates: {
                 "sync.started": "{{connection.name}} started",
                 "sync.failed": "{{connection.name}} failed: {{error.message}}",
@@ -294,6 +296,7 @@ describe("event trigger API", () => {
       "{{connection.name}} failed: {{error.message}}",
     );
     expect(putBody.bindings[0]!.payload?.vars).toEqual({ env: "prod" });
+    expect(putBody.bindings[0]!.payload?.message_key).toBe("message");
 
     const listed = await api.inject({
       method: "GET",
@@ -342,6 +345,22 @@ describe("event trigger API", () => {
       },
     });
     expect(badPayload.statusCode).toBe(400);
+
+    const badMessageKey = await api.inject({
+      method: "PUT",
+      url: `/api/connections/${connectionId}/triggers`,
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        bindings: [
+          {
+            trigger_id: trigger.id,
+            events: ["sync.failed"],
+            payload: { message_key: "not a key" },
+          },
+        ],
+      },
+    });
+    expect(badMessageKey.statusCode).toBe(400);
 
     const deleted = await api.inject({
       method: "DELETE",

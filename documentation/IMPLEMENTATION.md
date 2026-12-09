@@ -110,7 +110,7 @@ CI) plus a three-process end-to-end smoke pass.**
 - **Event triggers.** Business transitions write an event and matching delivery rows in the same
   transaction, with a savepoint so trigger bookkeeping cannot roll back a sync. Bindings select
   events plus optional stream, error-class, and payload filters, and may override the payload with
-  per-event message templates and connection-scoped variables. Delivery is at least once with
+  per-event message templates, a configurable message attribute, and connection-scoped variables. Delivery is at least once with
   exponential retry, dead-letter state, signature headers, delivery history, and replay. Legacy
   alert channels remain workspace-wide until bound. Inbound webhooks authenticate with a hashed
   bearer token, deduplicate by idempotency key, and enforce a per-minute rate limit before enqueueing
