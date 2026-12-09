@@ -16,6 +16,11 @@ const streamConfigSchema = {
     cursor: { type: ["string", "null"] },
     primaryKeys: { type: ["array", "null"], items: { type: "string" } },
     selectedFields: { type: ["array", "null"], items: { type: "string" } },
+    columnRenames: {
+      type: "object",
+      additionalProperties: { type: "string" },
+      description: "Source column name to destination column name; omitted columns keep their name.",
+    },
     hashedFields: { type: "array", items: { type: "string" } },
     deleteMode: { type: "string", enum: ["soft", "hard", "ignore"] },
   },
@@ -250,7 +255,10 @@ export const openApiDocument = {
       },
     },
     "/connections/{id}/streams/{namespace}/{stream}": {
-      patch: { summary: "Update stream mode, cursor, keys, PII hashing or delete policy", responses: { "200": { description: "updated" } } },
+      patch: {
+        summary: "Update stream mode, cursor, keys, selected columns, column renames, PII hashing or delete policy",
+        responses: { "200": { description: "updated" } },
+      },
       delete: { summary: "Remove a stream, its checkpoint, CDC status, and quality checks", responses: { "204": { description: "removed" } } },
     },
     "/connections/{id}/streams/{namespace}/{stream}/refresh": {

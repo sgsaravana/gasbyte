@@ -227,7 +227,8 @@ export interface StreamConfigRow {
   cursor_field: string | null;
   primary_keys: string[];
   selected_fields: string[] | null;
-  schema: { properties?: Record<string, { type?: string; format?: string }> };
+  column_renames: Record<string, string>;
+  schema: { properties?: Record<string, { type?: string | string[]; format?: string }> };
   is_resumable: boolean;
 }
 

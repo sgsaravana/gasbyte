@@ -3,8 +3,11 @@ import { randomBytes } from "node:crypto";
 import { SecretBox, collectSecretValues, redact, resolveSecretRefs } from "../../src/core/crypto.ts";
 import {
   buildConfiguredStream,
+  destinationStream,
   diffCatalog,
   jsonSchemaToSqlType,
+  normalizeColumnRenames,
+  renameRecordData,
   sqlIdentifier,
   validateConfiguredStream,
 } from "../../src/core/catalog.ts";
@@ -102,6 +105,62 @@ describe("catalog validation", () => {
   it("quotes identifiers safely", () => {
     expect(sqlIdentifier('weird"name')).toBe('"weird""name"');
     expect(() => sqlIdentifier("nul\u0000")).toThrow();
+  });
+
+  it("normalizes column renames and derives the destination stream", () => {
+    const stream = buildConfiguredStream({
+      discovered: discovered(),
+      syncMode: { read: "incremental", write: "append" },
+      cursor: "updated_at",
+      primaryKeys: ["id"],
+      selectedFields: ["id", "email", "updated_at"],
+      columnRenames: { id: " user_id ", email: "email", updated_at: "synced_at" },
+    });
+    expect(stream.columnRenames).toEqual({ id: "user_id", updated_at: "synced_at" });
+    expect(normalizeColumnRenames({ id: "id" })).toEqual({});
+
+    const destination = destinationStream(stream);
+    expect(Object.keys(destination.jsonSchema.properties ?? {})).toEqual(["user_id", "email", "synced_at"]);
+    expect(destination.selectedFields).toEqual(["user_id", "email", "synced_at"]);
+    expect(destination.primaryKey).toEqual([["user_id"]]);
+    expect(destination.cursor).toBe("synced_at");
+    expect(destination.columnRenames).toEqual({});
+
+    const narrowed = destinationStream({
+      ...stream,
+      selectedFields: ["id"],
+      columnRenames: { id: "email" },
+    });
+    expect(Object.keys(narrowed.jsonSchema.properties ?? {})).toEqual(["email"]);
+    expect(narrowed.jsonSchema.properties?.email).toEqual({ type: "integer" });
+    expect(narrowed.selectedFields).toEqual(["email"]);
+  });
+
+  it("renames record keys without mutating or copying unchanged records", () => {
+    const renamed = renameRecordData({ id: 7, email: "a@example.com" }, { id: "user_id" });
+    expect(renamed).toEqual({ user_id: 7, email: "a@example.com" });
+
+    const unchanged = { id: 7, email: "a@example.com" };
+    expect(renameRecordData(unchanged, {})).toBe(unchanged);
+    expect(renameRecordData(unchanged, { missing: "other" })).toBe(unchanged);
+  });
+
+  it("rejects unsafe or conflicting destination column names", () => {
+    const build = (columnRenames: Record<string, string>, selectedFields: string[] | null = null) =>
+      buildConfiguredStream({
+        discovered: discovered(),
+        syncMode: { read: "full_refresh", write: "append" },
+        selectedFields,
+        columnRenames,
+      });
+
+    expect(() => build({ missing: "other" })).toThrow(/does not exist/);
+    expect(() => build({ id: "user-id" })).toThrow(/must start with a letter or underscore/);
+    expect(() => build({ id: "_meta" })).toThrow(/reserved/);
+    expect(() => build({ id: "_META" })).toThrow(/reserved/);
+    expect(() => build({ id: "email" })).toThrow(/both write destination column/);
+    expect(() => build({ id: "Email" })).toThrow(/both write destination column/);
+    expect(() => build({ email: "mail" }, ["id"])).toThrow(/must remain selected/);
   });
 });
 

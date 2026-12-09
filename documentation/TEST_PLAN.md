@@ -1,8 +1,8 @@
 # Cluster and authentication test plan
 
 > **Historical target:** This runbook was written for the 1.0 release and remains the manual
-> cluster/SSO procedure. Current 1.1.0 release gates are tracked in
-> [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md). Re-run these gates for 1.1.0 if deployment,
+> cluster/SSO procedure. Current 1.2.0 release gates are tracked in
+> [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md). Re-run these gates for 1.2.0 if deployment,
 > identity, or cluster behavior changed.
 
 This plan closes the deployment, high-availability, SSO, and staged-observability gates in the

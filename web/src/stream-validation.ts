@@ -16,6 +16,77 @@ export function splitFields(value: string): string[] {
     .filter(Boolean);
 }
 
+const DESTINATION_COLUMN_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const RESERVED_DESTINATION_COLUMNS: Record<string, true> = {
+  _extracted_at: true,
+  _meta: true,
+  _deleted: true,
+  _deleted_at: true,
+  _raw_id: true,
+  _data: true,
+};
+
+export interface ColumnMappingInput {
+  /** Stream schema fields, in source order. */
+  fields: string[];
+  /** Fields selected for sync, in source order. */
+  selected: string[];
+  /** Source column -> destination column for every field; identity when unchanged. */
+  names: Record<string, string>;
+  /** Cursor and primary-key columns that must stay selected. */
+  required: string[];
+}
+
+/** Mirror server-side destination-column rules so mapping errors appear before Save. */
+export function validateColumnMapping(input: ColumnMappingInput): string[] {
+  const errors: string[] = [];
+  if (input.selected.length === 0) errors.push("Select at least one column to sync.");
+  const missingRequired = input.required.filter((field) => !input.selected.includes(field));
+  if (missingRequired.length > 0) {
+    errors.push(`Required column${missingRequired.length === 1 ? "" : "s"} must stay selected: ${missingRequired.join(", ")}.`);
+  }
+
+  const used = new Map<string, string>();
+  for (const field of input.selected) {
+    const name = (input.names[field] ?? field).trim();
+    if (!DESTINATION_COLUMN_PATTERN.test(name)) {
+      errors.push(
+        `Destination column for "${field}" must start with a letter or underscore and use only letters, numbers, and underscores.`,
+      );
+    } else if (RESERVED_DESTINATION_COLUMNS[name.toLowerCase()] === true) {
+      errors.push(`Destination column "${name}" is reserved.`);
+    }
+    const key = name.toLowerCase();
+    const previous = used.get(key);
+    if (previous !== undefined && previous !== field) {
+      errors.push(`"${previous}" and "${field}" would both write destination column "${name}".`);
+    }
+    used.set(key, field);
+  }
+  return errors;
+}
+
+/** All selected fields collapse to `null`, the server's "sync every field" form. */
+export function normalizeSelectedFields(selected: string[] | null, fields: string[]): string[] | null {
+  const filtered = selected === null ? fields : fields.filter((field) => selected.includes(field));
+  return filtered.length === fields.length ? null : filtered;
+}
+
+/** Persist only real renames for columns that are actually synced, in schema order. */
+export function columnRenamesForSelection(
+  fields: string[],
+  selected: string[],
+  names: Record<string, string>,
+): Record<string, string> {
+  const renames: Record<string, string> = {};
+  for (const field of fields) {
+    if (!selected.includes(field)) continue;
+    const name = (names[field] ?? field).trim();
+    if (name !== "" && name !== field) renames[field] = name;
+  }
+  return renames;
+}
+
 export function togglePrimaryKeyField(current: string, field: string): string {
   const selected = splitFields(current);
   return selected.includes(field)

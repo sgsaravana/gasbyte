@@ -60,6 +60,7 @@ export interface StreamConfigRow {
   cursor_field: string | null;
   primary_keys: string[];
   selected_fields: string[] | null;
+  column_renames: Record<string, string>;
   schema: JsonSchema;
   is_resumable: boolean;
   hashed_fields: string[];
@@ -285,6 +286,7 @@ export interface NewStreamConfig {
   cursorField: string | null;
   primaryKeys: string[];
   selectedFields: string[] | null;
+  columnRenames?: Record<string, string>;
   schema: JsonSchema;
   isResumable: boolean;
   hashedFields?: string[];
@@ -334,8 +336,8 @@ export async function createConnection(
       await client.query(
         `insert into stream_configs
            (connection_id, namespace, stream, selected, read_mode, write_mode, cursor_field,
-            primary_keys, selected_fields, schema, is_resumable, hashed_fields, delete_mode)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+            primary_keys, selected_fields, column_renames, schema, is_resumable, hashed_fields, delete_mode)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
           id,
           stream.namespace,
@@ -346,6 +348,7 @@ export async function createConnection(
           stream.cursorField,
           stream.primaryKeys,
           stream.selectedFields,
+          stream.columnRenames ?? {},
           stream.schema,
           stream.isResumable,
           stream.hashedFields ?? [],
@@ -842,8 +845,8 @@ export async function insertStreamConfigIfMissing(
   await db.query(
     `insert into stream_configs
        (connection_id, namespace, stream, selected, read_mode, write_mode, cursor_field,
-        primary_keys, selected_fields, schema, is_resumable, hashed_fields, delete_mode)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        primary_keys, selected_fields, column_renames, schema, is_resumable, hashed_fields, delete_mode)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      on conflict (connection_id, namespace, stream) do update set
        schema = excluded.schema, is_resumable = excluded.is_resumable, updated_at = now()`,
     [
@@ -856,6 +859,7 @@ export async function insertStreamConfigIfMissing(
       stream.cursorField,
       stream.primaryKeys,
       stream.selectedFields,
+      stream.columnRenames ?? {},
       stream.schema,
       stream.isResumable,
       stream.hashedFields ?? [],
@@ -885,6 +889,7 @@ export interface StreamConfigPatch {
   cursorField?: string | null;
   primaryKeys?: string[];
   selectedFields?: string[] | null;
+  columnRenames?: Record<string, string>;
   hashedFields?: string[];
   deleteMode?: DeleteMode;
 }
@@ -908,6 +913,7 @@ export async function updateStreamConfigRow(
   if (patch.cursorField !== undefined) add("cursor_field", patch.cursorField);
   if (patch.primaryKeys !== undefined) add("primary_keys", patch.primaryKeys);
   if (patch.selectedFields !== undefined) add("selected_fields", patch.selectedFields);
+  if (patch.columnRenames !== undefined) add("column_renames", patch.columnRenames);
   if (patch.hashedFields !== undefined) add("hashed_fields", patch.hashedFields);
   if (patch.deleteMode !== undefined) add("delete_mode", patch.deleteMode);
   if (sets.length === 0) {

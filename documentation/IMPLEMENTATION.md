@@ -2,14 +2,18 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.1.3`. The current release adds event triggers (durable outbox, connection bindings,
+**Status:** `1.2.0`. The current release adds advanced per-stream column configuration: the web UI
+lists every source column with all columns selected by default, lets operators deselect columns and
+rename selected columns for the destination, and the engine applies the mapping to destination DDL,
+records, and primary keys. It builds on event triggers (durable outbox, connection bindings,
 filters, signed/retried HTTP and chat/incident delivery, object-storage archives, delivery replay,
 and authenticated inbound webhooks) alongside API readiness/drain, worker lease-attempt fencing,
 scheduler advisory-lock failover, data quality checks, dependency-ordered SQL transforms, a derived
 lineage graph with optional standard lineage events, per-connection usage reporting, and S3/GCS
-JSONL object-storage destinations. **325 automated tests across 38 files (295 pass locally; 30
+JSONL object-storage destinations. **335 automated tests across 38 files (305 pass locally; 30
 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in
-CI) plus a three-process end-to-end smoke pass.**
+CI) plus a three-process end-to-end smoke pass and a browser check of the column-configuration
+modal.**
 
 ---
 
@@ -18,7 +22,7 @@ CI) plus a three-process end-to-end smoke pass.**
 | Area | What works | Key locations |
 |---|---|---|
 | Protocol | Versioned record/state messages, line-delimited codec, conformance tests | `src/protocol/` |
-| Domain | Catalogs, stream configuration, mode validation, primary keys, cursors | `src/core/` |
+| Domain | Catalogs, stream configuration, mode validation, primary keys, cursors, selected columns, destination column renames | `src/core/` |
 | Schedules | Manual, interval, and calendar schedules; timezones; missed-run policy | `src/core/schedule.ts` |
 | Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms, event triggers, bindings, deliveries, and inbound webhooks | `src/db/migrations/` |
 | Sync engine | Batch commit, prefetch pipeline, checkpointing, overwrite restart, parallel streams, fail-fast abort, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
@@ -84,6 +88,13 @@ CI) plus a three-process end-to-end smoke pass.**
 - **Schema evolution.** A Postgres relation message or MySQL table map whose column set adds fields
   triggers discovery and a schema batch before the transaction records; the engine updates stream
   schema and applies additive destination columns in the same run.
+- **Column selection and renaming.** Each stream stores its selected source columns and a
+  source-to-destination rename map. All columns are selected with identity names unless changed.
+  Sources read only selected fields; the engine derives a destination-facing stream with renamed
+  schema keys, selected fields, primary key, and cursor, renames record keys before the destination
+  write (after PII hashing), and keeps destination DDL additive. Destination names must be unique
+  among selected columns, use portable identifier characters, and avoid reserved metadata columns;
+  cursor and primary-key columns must remain selected.
 - **Deletes and PII.** Deletes emit metadata consumed by the destination's soft, hard, or ignore
   policy. Configured fields are HMAC-SHA256 hashed before raw and typed writes.
 - **CDC limits.** Only row events are captured. MySQL `TRUNCATE` is DDL without row events and is not

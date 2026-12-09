@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.1.3`. The automated suite has 325 tests across 38 files; 295 pass locally and the 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.2.0`. The automated suite has 335 tests across 38 files; 305 pass locally and the 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -32,6 +32,9 @@ and event triggers.
   `wal_level=logical` plus a publication/slot; MySQL requires `log_bin`, `binlog_format=ROW`,
   `binlog_row_image=FULL`, and replication privileges. Preflight reports missing prerequisites with
   remediation text.
+- Per-stream advanced column configuration: select which source columns to sync and rename any
+  selected column for the destination. Defaults stay all-columns with identity names; renamed
+  primary keys work with deduplicated writes and deletes, and destination DDL remains additive.
 - Optional field hashing before raw and typed writes.
 - Per-stream refresh: clear destination data, reset state, and re-snapshot.
 
@@ -85,9 +88,9 @@ and event triggers.
 - REST API with configurable authentication (bearer token, trusted ingress identity, or disabled) and
   role checks.
 - Web UI for connections, schema-driven connector forms, secret management, stream editing and
-  removal, schedules, schema review, jobs (including stopping an active job), logs, quality,
-  transforms, usage, and the admin audit log, with hash-based routes and working back/forward
-  navigation.
+  removal, advanced column selection and destination renaming, schedules, schema review, jobs
+  (including stopping an active job), logs, quality, transforms, usage, and the admin audit log,
+  with hash-based routes and working back/forward navigation.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.
@@ -480,8 +483,9 @@ will be triaged and addressed as soon as possible.
 
 - [`PRD.md`](documentation/PRD.md) — product requirements and acceptance criteria.
 - [`PLAN.md`](documentation/PLAN.md) — phase status, remaining roadmap, and risks.
-- [`RELEASE_CHECKLIST.md`](documentation/RELEASE_CHECKLIST.md) — active 1.1.0 release gates and evidence.
-- [`releases/1.1.0.md`](documentation/releases/1.1.0.md) — draft 1.1.0 release notes.
+- [`RELEASE_CHECKLIST.md`](documentation/RELEASE_CHECKLIST.md) — active 1.2.0 release gates and evidence.
+- [`releases/1.2.0.md`](documentation/releases/1.2.0.md) — draft 1.2.0 release notes.
+- [`releases/1.1.0.md`](documentation/releases/1.1.0.md) — previous event-trigger release notes.
 - [`STABLE_RELEASE_CHECKLIST.md`](documentation/archive/STABLE_RELEASE_CHECKLIST.md) — archived
   release evidence and gates for the 1.0 release.
 - [`EVENT_TRIGGERS.md`](documentation/EVENT_TRIGGERS.md) — event-trigger design, delivery semantics,

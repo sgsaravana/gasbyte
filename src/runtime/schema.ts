@@ -40,6 +40,7 @@ function configuredFromRow(row: StreamConfigRow): ConfiguredStream {
     primaryKey: row.primary_keys.length > 0 ? [row.primary_keys] : [],
     cursor: row.cursor_field,
     selectedFields: row.selected_fields,
+    columnRenames: row.column_renames,
     isResumable: row.is_resumable,
     hashedFields: row.hashed_fields,
     deleteMode: row.delete_mode,
