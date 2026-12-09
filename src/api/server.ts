@@ -335,6 +335,7 @@ const triggerBindingsBody = z.object({
         trigger_id: z.string().uuid(),
         events: z.array(z.string().min(1).max(120)).min(1).max(50),
         filters: z.record(z.string(), z.unknown()).optional(),
+        payload: z.record(z.string(), z.unknown()).optional(),
         enabled: z.boolean().optional(),
       }),
     )
@@ -490,14 +491,16 @@ function testDeliveryContext(workspaceId: string, trigger: TriggerRow): Delivery
     trigger_timeout_ms: trigger.timeout_ms,
     trigger_max_attempts: trigger.max_attempts,
     trigger_allow_private_network: trigger.allow_private_network,
+    binding_payload: null,
     event_type: "sync.failed",
     event_data: {
-      connection: { id: "test-connection" },
+      connection: { id: "test-connection", name: "Test connection" },
       job: { id: "test-job" },
       error: { class: "test", message: "Test delivery from Gasbyte" },
     },
     event_occurred_at: now,
     event_connection_id: null,
+    event_connection_name: "Test connection",
     event_job_id: null,
     event_workspace_id: workspaceId,
   };

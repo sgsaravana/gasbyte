@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { gzipSync } from "node:zlib";
 import type { Db } from "../db/client.ts";
 import type { DeliveryContext } from "../db/event-repo.ts";
-import { buildCloudEvent, legacyEventName, type PendingEvent } from "../core/events.ts";
+import { buildCloudEvent, eventPatternMatches, legacyEventName, type PendingEvent } from "../core/events.ts";
 import type { JsonObject, JsonValue } from "../core/types.ts";
 import type { EncryptedValue, SecretBox } from "../core/crypto.ts";
 import { VERSION } from "../core/version.ts";
@@ -137,10 +137,19 @@ function renderTemplate(template: JsonValue, context: JsonObject): JsonValue {
 
 function templateContext(ctx: DeliveryContext): JsonObject {
   const config = ctx.trigger_config ?? {};
+  const data = ctx.event_data ?? {};
   const actionMap = objectValue(config.action_map);
   const severityMap = objectValue(config.severity_map);
+  const connection = objectValue(data.connection);
+  const bindingPayload = objectValue(ctx.binding_payload);
   return {
-    ...(ctx.event_data ?? {}),
+    ...data,
+    connection: {
+      ...connection,
+      id: stringValue(connection.id) || ctx.event_connection_id || "",
+      name: stringValue(connection.name) || ctx.event_connection_name || "",
+    },
+    vars: objectValue(bindingPayload.vars),
     event: {
       type: ctx.event_type,
       action: stringValue(actionMap[ctx.event_type]),
@@ -148,6 +157,28 @@ function templateContext(ctx: DeliveryContext): JsonObject {
     },
     trigger: { id: ctx.trigger_id, name: ctx.trigger_name },
   };
+}
+
+/**
+ * Pick the binding-level payload for this event. Exact event names win over
+ * pattern keys, then `default`, then a single-template fallback.
+ */
+function selectBindingTemplate(
+  payload: JsonObject | null,
+  eventType: DeliveryContext["event_type"],
+): JsonValue | undefined {
+  const templates = objectValue(payload?.templates);
+  if (Object.prototype.hasOwnProperty.call(templates, eventType)) return templates[eventType];
+  for (const [pattern, template] of Object.entries(templates)) {
+    if (pattern !== "default" && eventPatternMatches(pattern, eventType)) return template;
+  }
+  if (Object.prototype.hasOwnProperty.call(templates, "default")) return templates.default;
+  return payload?.template;
+}
+
+function renderBindingTemplate(template: JsonValue, context: JsonObject): JsonValue {
+  if (typeof template === "string") return { text: renderString(template, context) };
+  return renderTemplate(template, context);
 }
 
 export function buildDeliveryBody(ctx: DeliveryContext): string {
@@ -162,6 +193,12 @@ export function buildDeliveryBody(ctx: DeliveryContext): string {
   };
   const config = ctx.trigger_config ?? {};
   const payload = objectValue(config.payload);
+  const context = templateContext(ctx);
+
+  const bindingTemplate = selectBindingTemplate(ctx.binding_payload, ctx.event_type);
+  if (bindingTemplate !== undefined) {
+    return JSON.stringify(renderBindingTemplate(bindingTemplate, context));
+  }
 
   if (ctx.trigger_payload_format === "legacy_alert") {
     return JSON.stringify({
@@ -175,7 +212,7 @@ export function buildDeliveryBody(ctx: DeliveryContext): string {
   const envelope = buildCloudEvent(pending);
   if (stringValue(payload.mode) === "template") {
     const template = payload.template ?? {};
-    return JSON.stringify(renderTemplate(template, templateContext(ctx)));
+    return JSON.stringify(renderTemplate(template, context));
   }
 
   const connection = objectValue((ctx.event_data ?? {}).connection);
