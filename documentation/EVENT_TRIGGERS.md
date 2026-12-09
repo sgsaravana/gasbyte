@@ -442,6 +442,7 @@ content-type: application/json
       "trigger_id": "trg_ops",
       "events": ["sync.started", "sync.failed"],
       "payload": {
+        "message_key": "message",
         "templates": {
           "sync.started": "{{connection.name}} started in {{vars.env}}",
           "sync.failed": "{{connection.name}} failed: {{error.message}}"
@@ -457,10 +458,12 @@ content-type: application/json
 
 A binding `payload` overrides the trigger definition's payload for that connection only. `templates`
 maps an event type or pattern (plus `default`) to either a message string or a full JSON template.
-Message strings are sent as `{"text": "..."}`; full templates support the placeholders below.
-`vars` is an arbitrary JSON object exposed to templates as `{{vars.<name>}}`. Resolution order:
-binding template for the event, binding pattern, binding `default`, binding `template`, trigger
-`config.payload.template`, then the kind default or CloudEvent envelope.
+`message_key` selects the top-level JSON attribute used for message strings (default `text`); set it
+to `message`, `content`, or whatever the receiver expects. Full templates support the placeholders
+below, so a binding may also send arbitrary structures. `vars` is an arbitrary JSON object exposed to
+templates as `{{vars.<name>}}`. Resolution order: binding template for the event, binding pattern,
+binding `default`, binding `template`, trigger `config.payload.template`, then the kind default or
+CloudEvent envelope.
 
 Chat trigger definition, where the URL itself is a secret reference and the body is a JSON template:
 
@@ -518,7 +521,8 @@ Template rules:
   data, or samples.
 - Per-connection binding templates have the same restrictions and enable different messages for
   `sync.started`, `sync.succeeded`, `sync.failed`, and any other event without duplicating trigger
-  definitions.
+  definitions. String messages use the binding's `message_key` (default `text`); use a JSON template
+  when the receiver needs more than one field.
 - Missing variables render as an empty string; tests cover that. A template that is not valid JSON
   fails validation at create/update time.
 
@@ -996,10 +1000,10 @@ There is no alert UI today, so this is a new page rather than a migration:
 - **Legacy scope badge**: a channel with a non-empty `events` array and no bindings is marked
   "All connections (legacy)" with an action to bind it to specific connections.
 - **Connection detail → Event notifications**: an advanced section with a trigger binding list and
-  per-binding payload messages. Each binding selects canonical events, an optional filter, and an
-  optional message/template per event plus connection-scoped `vars`; a trigger selected in two
-  groups is one binding with two events. **Create trigger** opens the same drawer inline and
-  attaches the result to the current group.
+  per-binding payload messages. Each binding selects canonical events, an optional filter, an
+  optional message/template per event plus connection-scoped `vars`, and a message attribute such as
+  `text` or `message`; a trigger selected in two groups is one binding with two events. **Create
+  trigger** opens the same drawer inline and attaches the result to the current group.
 - **Connection save**: the card has its own save action or is included in the existing settings save;
   the API replaces the connection's bindings in one transaction.
 - **Delivery log**: filter by status/event, expand payload (redacted), response code, error, replay
@@ -1069,7 +1073,8 @@ Exit: an operator can configure, test, inspect, replay, and disable a trigger wi
 1. Settings → Event Triggers list and create/edit drawer, including token, query, headers, and
    payload mode/template.
 2. Connection detail → Event notifications advanced section with event selection, optional filters,
-   per-event payload messages/templates, and variables; inline create and save.
+   per-event payload messages/templates, configurable message attribute, and variables; inline create
+   and save.
 3. Delivery log with filters and replay.
 4. Test delivery result panel.
 5. Empty, disabled, failing, and dead states; private-network warning for legacy channels.

@@ -310,6 +310,7 @@ export interface TriggerBinding {
   events: string[];
   filters?: Record<string, unknown>;
   payload?: {
+    message_key?: string;
     templates?: Record<string, unknown>;
     template?: unknown;
     vars?: Record<string, unknown>;
