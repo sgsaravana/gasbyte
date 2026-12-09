@@ -309,6 +309,11 @@ export interface TriggerBinding {
   trigger_id: string;
   events: string[];
   filters?: Record<string, unknown>;
+  payload?: {
+    templates?: Record<string, unknown>;
+    template?: unknown;
+    vars?: Record<string, unknown>;
+  };
   enabled: boolean;
 }
 

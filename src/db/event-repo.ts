@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db, QueryResult, QueryResultRow } from "./client.ts";
-import type { JsonObject } from "../core/types.ts";
+import type { JsonObject, JsonValue } from "../core/types.ts";
 import {
   eventMatchesFilters,
   eventPatternMatches,
@@ -46,6 +46,7 @@ export interface ConnectionTriggerRow {
   trigger_id: string;
   events: string[];
   filters: EventFilters;
+  payload: JsonObject;
   enabled: boolean;
   created_at: Date;
   updated_at: Date;
@@ -91,10 +92,12 @@ export interface DeliveryContext extends DeliveryRow {
   trigger_timeout_ms: number;
   trigger_max_attempts: number;
   trigger_allow_private_network: boolean;
+  binding_payload: JsonObject | null;
   event_type: EventType;
   event_data: JsonObject;
   event_occurred_at: Date;
   event_connection_id: string | null;
+  event_connection_name: string | null;
   event_job_id: string | null;
   event_workspace_id: string;
 }
@@ -264,6 +267,55 @@ export async function disableTrigger(
   });
 }
 
+function parsePayloadTemplate(value: unknown, label: string): JsonValue {
+  if (typeof value === "string") return value;
+  if (value !== null && typeof value === "object") return value as JsonValue;
+  throw new Error(`${label} must be a string or JSON object`);
+}
+
+/**
+ * Validate a per-connection payload override. `templates` maps an event type or
+ * pattern (plus `default`) to either a message string or a JSON template.
+ */
+export function parseBindingPayload(value: unknown): JsonObject {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("payload must be an object");
+  }
+  const input = value as Record<string, unknown>;
+  const parsed: JsonObject = {};
+
+  if (input.templates !== undefined) {
+    if (input.templates === null || typeof input.templates !== "object" || Array.isArray(input.templates)) {
+      throw new Error("payload.templates must be an object");
+    }
+    const templates: JsonObject = {};
+    for (const [key, template] of Object.entries(input.templates as Record<string, unknown>)) {
+      if (key !== "default") validateEventPatterns([key]);
+      templates[key] = parsePayloadTemplate(template, `payload.templates.${key}`);
+    }
+    parsed.templates = templates;
+  }
+
+  if (input.template !== undefined) {
+    parsed.template = parsePayloadTemplate(input.template, "payload.template");
+  }
+
+  if (input.vars !== undefined) {
+    if (input.vars === null || typeof input.vars !== "object" || Array.isArray(input.vars)) {
+      throw new Error("payload.vars must be an object");
+    }
+    parsed.vars = input.vars as JsonObject;
+  }
+
+  for (const key of Object.keys(input)) {
+    if (!["templates", "template", "vars"].includes(key)) {
+      throw new Error(`unknown payload field "${key}"`);
+    }
+  }
+  return parsed;
+}
+
 export async function listConnectionBindings(
   db: Db,
   workspaceId: string,
@@ -287,6 +339,7 @@ export async function replaceConnectionBindings(
     trigger_id: string;
     events: string[];
     filters?: unknown;
+    payload?: unknown;
     enabled?: boolean;
   }>,
 ): Promise<ConnectionTriggerRow[]> {
@@ -312,6 +365,7 @@ export async function replaceConnectionBindings(
       seen.add(binding.trigger_id);
       validateEventPatterns(binding.events);
       parseEventFilters(binding.filters);
+      parseBindingPayload(binding.payload);
     }
 
     await client.query(
@@ -322,14 +376,15 @@ export async function replaceConnectionBindings(
     for (const binding of bindings) {
       await client.query(
         `insert into connection_triggers
-           (workspace_id, connection_id, trigger_id, events, filters, enabled)
-         values ($1, $2, $3, $4, $5, $6)`,
+           (workspace_id, connection_id, trigger_id, events, filters, payload, enabled)
+         values ($1, $2, $3, $4, $5, $6, $7)`,
         [
           workspaceId,
           connectionId,
           binding.trigger_id,
           binding.events,
           parseEventFilters(binding.filters),
+          parseBindingPayload(binding.payload),
           binding.enabled ?? true,
         ],
       );
@@ -521,15 +576,22 @@ export async function claimDueDeliveries(db: Db, limit = 20): Promise<DeliveryCo
             t.timeout_ms as trigger_timeout_ms,
             t.max_attempts as trigger_max_attempts,
             t.allow_private_network as trigger_allow_private_network,
+            ct.payload as binding_payload,
             e.type as event_type,
             e.data as event_data,
             e.occurred_at as event_occurred_at,
             e.connection_id as event_connection_id,
+            conn.name as event_connection_name,
             e.job_id as event_job_id,
             e.workspace_id as event_workspace_id
      from claimed c
      join alert_channels t on t.id = c.trigger_id
      join event_log e on e.id = c.event_id
+     left join connection_triggers ct
+       on ct.trigger_id = c.trigger_id
+      and ct.connection_id = e.connection_id
+      and ct.workspace_id = e.workspace_id
+     left join connections conn on conn.id = e.connection_id
      order by c.next_attempt_at, c.id`,
     [limit],
   );

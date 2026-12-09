@@ -40,9 +40,10 @@ delivery contract, and a phased implementation plan. It recommends:
    incident-management event APIs, automation platforms, and internal services through a JSON payload
    template. First-class object-storage, email, and broker sinks follow.
 6. **Separate reusable sinks from connection subscriptions.** A trigger definition owns the URL,
-   token, params, headers, and payload template. A per-connection binding selects which events use
-   that trigger. Connection settings can create a trigger inline, but the definition still lives on
-   the trigger page and can be reused by other connections.
+   token, params, headers, and default payload template. A per-connection binding selects which
+   events use that trigger and may override the payload with per-event messages and variables.
+   Connection settings can create a trigger inline, but the definition still lives on the trigger
+   page and can be reused by other connections.
 
 Outbound delivery is in scope. **Inbound event triggers** (an external event starts a sync) are a
 separate feature and are deferred; see §14.
@@ -364,6 +365,8 @@ selects whether that envelope is sent whole or rendered through a custom JSON te
 | `connection_id` | uuid | Owning connection |
 | `trigger_id` | uuid | Reusable trigger definition |
 | `events` | text[] | Non-empty exact, prefix, or `*` patterns for this connection |
+| `filters` | jsonb | Optional stream, error-class, and payload filters |
+| `payload` | jsonb | Optional per-event message/template overrides and `vars` |
 | `enabled` | boolean | Per-binding mute; the trigger's own `enabled` still applies |
 | `created_at` / `updated_at` | timestamptz | Audit fields |
 
@@ -435,12 +438,29 @@ content-type: application/json
 
 {
   "bindings": [
-    { "trigger_id": "trg_ops", "events": ["sync.started", "sync.failed"] },
+    {
+      "trigger_id": "trg_ops",
+      "events": ["sync.started", "sync.failed"],
+      "payload": {
+        "templates": {
+          "sync.started": "{{connection.name}} started in {{vars.env}}",
+          "sync.failed": "{{connection.name}} failed: {{error.message}}"
+        },
+        "vars": { "env": "prod" }
+      }
+    },
     { "trigger_id": "trg_chat", "events": ["sync.failed", "quality.failed"] },
     { "trigger_id": "trg_archive", "events": ["*"], "enabled": false }
   ]
 }
 ```
+
+A binding `payload` overrides the trigger definition's payload for that connection only. `templates`
+maps an event type or pattern (plus `default`) to either a message string or a full JSON template.
+Message strings are sent as `{"text": "..."}`; full templates support the placeholders below.
+`vars` is an arbitrary JSON object exposed to templates as `{{vars.<name>}}`. Resolution order:
+binding template for the event, binding pattern, binding `default`, binding `template`, trigger
+`config.payload.template`, then the kind default or CloudEvent envelope.
 
 Chat trigger definition, where the URL itself is a secret reference and the body is a JSON template:
 
@@ -494,7 +514,11 @@ Template rules:
 - Only a whitelisted variable set is available: `event.type`, `event.action` and `event.severity`
   (derived from `config.action_map` and `config.severity_map`), `connection.id/name`, `job.id`,
   `attempt.n`, `error.class/message/reason`, `sync.*` counters, `quality.*` summary fields,
-  `transform.*` summary fields, `trigger.id/name`. No raw config, secrets, row data, or samples.
+  `transform.*` summary fields, `trigger.id/name`, and binding `vars.*`. No raw config, secrets, row
+  data, or samples.
+- Per-connection binding templates have the same restrictions and enable different messages for
+  `sync.started`, `sync.succeeded`, `sync.failed`, and any other event without duplicating trigger
+  definitions.
 - Missing variables render as an empty string; tests cover that. A template that is not valid JSON
   fails validation at create/update time.
 
@@ -971,9 +995,10 @@ There is no alert UI today, so this is a new page rather than a migration:
   shows those connections first.
 - **Legacy scope badge**: a channel with a non-empty `events` array and no bindings is marked
   "All connections (legacy)" with an action to bind it to specific connections.
-- **Connection detail → Event notifications**: a card with On start, On success, On failure, and an
-  advanced-events disclosure. Each group is a multi-select of trigger definitions. A trigger selected
-  in two groups is one binding with two events. **Create trigger** opens the same drawer inline and
+- **Connection detail → Event notifications**: an advanced section with a trigger binding list and
+  per-binding payload messages. Each binding selects canonical events, an optional filter, and an
+  optional message/template per event plus connection-scoped `vars`; a trigger selected in two
+  groups is one binding with two events. **Create trigger** opens the same drawer inline and
   attaches the result to the current group.
 - **Connection save**: the card has its own save action or is included in the existing settings save;
   the API replaces the connection's bindings in one transaction.
@@ -1043,8 +1068,8 @@ Exit: an operator can configure, test, inspect, replay, and disable a trigger wi
 
 1. Settings → Event Triggers list and create/edit drawer, including token, query, headers, and
    payload mode/template.
-2. Connection detail → Event notifications card with On start / On success / On failure / advanced
-   groups, inline create, and save.
+2. Connection detail → Event notifications advanced section with event selection, optional filters,
+   per-event payload messages/templates, and variables; inline create and save.
 3. Delivery log with filters and replay.
 4. Test delivery result panel.
 5. Empty, disabled, failing, and dead states; private-network warning for legacy channels.

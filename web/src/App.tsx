@@ -2733,6 +2733,121 @@ function EventTypeCheckboxes(props: {
   );
 }
 
+interface BindingPayloadDraft {
+  messages: Record<string, string>;
+  varsText: string;
+  advancedTemplates: Record<string, unknown>;
+  advancedTemplate?: unknown;
+}
+
+function emptyPayloadDraft(): BindingPayloadDraft {
+  return { messages: {}, varsText: "", advancedTemplates: {}, advancedTemplate: undefined };
+}
+
+function payloadDraftFromBinding(binding: TriggerBinding): BindingPayloadDraft {
+  const payload = asConfigRecord(binding.payload);
+  const templates = asConfigRecord(payload.templates);
+  const messages: Record<string, string> = {};
+  const advancedTemplates: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(templates)) {
+    if (typeof value === "string") messages[key] = value;
+    else advancedTemplates[key] = value;
+  }
+  const vars = asConfigRecord(payload.vars);
+  return {
+    messages,
+    varsText: Object.keys(vars).length > 0 ? JSON.stringify(vars, null, 2) : "",
+    advancedTemplates,
+    advancedTemplate: payload.template,
+  };
+}
+
+function payloadFromDraft(
+  draft: BindingPayloadDraft,
+  events: string[],
+): TriggerBinding["payload"] | undefined {
+  const templates: Record<string, unknown> = { ...draft.advancedTemplates };
+  for (const key of [...events, "default"]) {
+    const message = draft.messages[key]?.trim();
+    if (message) templates[key] = message;
+  }
+  const vars = parseObjectField(draft.varsText, "payload variables");
+  const payload: NonNullable<TriggerBinding["payload"]> = {};
+  if (Object.keys(templates).length > 0) payload.templates = templates;
+  if (draft.advancedTemplate !== undefined) payload.template = draft.advancedTemplate;
+  if (vars && Object.keys(vars).length > 0) payload.vars = vars;
+  if (payload.templates === undefined && payload.template === undefined && payload.vars === undefined) {
+    return undefined;
+  }
+  return payload;
+}
+
+function hasCustomPayload(binding: TriggerBinding): boolean {
+  const payload = asConfigRecord(binding.payload);
+  return (
+    Object.keys(asConfigRecord(payload.templates)).length > 0 ||
+    payload.template !== undefined ||
+    Object.keys(asConfigRecord(payload.vars)).length > 0
+  );
+}
+
+function BindingPayloadFields(props: {
+  events: string[];
+  draft: BindingPayloadDraft;
+  onChange: (draft: BindingPayloadDraft) => void;
+}) {
+  const setMessage = (key: string, value: string) => {
+    props.onChange({ ...props.draft, messages: { ...props.draft.messages, [key]: value } });
+  };
+  return (
+    <div className="grid gap-3">
+      <p className="text-xs text-muted-foreground">
+        Each message is sent as <code>{'{"text": "..."}'}</code>. Leave empty to use the trigger's
+        default payload.
+      </p>
+      {props.events.map((event) => (
+        <label className="config-field" key={event}>
+          <span className="field-label font-mono text-xs">{event}</span>
+          <Textarea
+            rows={2}
+            value={props.draft.messages[event] ?? ""}
+            onChange={(input) => setMessage(event, input.target.value)}
+            placeholder="{{connection.name}} {{event.type}} (job {{job.id}})"
+          />
+        </label>
+      ))}
+      <label className="config-field">
+        <span className="field-label">Fallback message</span>
+        <Textarea
+          rows={2}
+          value={props.draft.messages.default ?? ""}
+          onChange={(input) => setMessage("default", input.target.value)}
+          placeholder="{{connection.name}} {{event.type}}"
+        />
+        <span className="field-hint">
+          Used when an event has no message of its own.
+        </span>
+      </label>
+      <label className="config-field">
+        <span className="field-label">Variables (JSON, optional)</span>
+        <Textarea
+          rows={3}
+          className="font-mono text-xs"
+          value={props.draft.varsText}
+          onChange={(input) => props.onChange({ ...props.draft, varsText: input.target.value })}
+          placeholder={'{"env":"prod","team":"data-ops"}'}
+        />
+        <span className="field-hint">
+          Available: <code>{"{{connection.name}}"}</code>, <code>{"{{connection.id}}"}</code>,{" "}
+          <code>{"{{event.type}}"}</code>, <code>{"{{job.id}}"}</code>,{" "}
+          <code>{"{{sync.records}}"}</code>, <code>{"{{error.message}}"}</code>,{" "}
+          <code>{"{{vars.env}}"}</code>.
+        </span>
+      </label>
+    </div>
+  );
+}
+
 function TriggerEditor(props: {
   trigger: TriggerSummary | null;
   secrets: SecretInfo[];
@@ -3385,6 +3500,9 @@ function ConnectionNotifications(props: {
   const [busy, setBusy] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
   const [openPanel, setOpenPanel] = useState<"notifications" | "inbound" | null>(null);
+  const [addPayloadDraft, setAddPayloadDraft] = useState<BindingPayloadDraft>(emptyPayloadDraft);
+  const [editingPayload, setEditingPayload] = useState<string | null>(null);
+  const [editPayloadDraft, setEditPayloadDraft] = useState<BindingPayloadDraft>(emptyPayloadDraft);
 
   const load = useCallback(async () => {
     try {
@@ -3426,8 +3544,10 @@ function ConnectionNotifications(props: {
   const addBinding = async () => {
     if (!selectedTrigger || selectedEvents.length === 0) return;
     let filters: Record<string, unknown> | undefined;
+    let payload: TriggerBinding["payload"];
     try {
       filters = parseObjectField(filterText, "filters");
+      payload = payloadFromDraft(addPayloadDraft, selectedEvents);
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
       return;
@@ -3440,6 +3560,7 @@ function ConnectionNotifications(props: {
                 ...binding,
                 events: [...new Set([...binding.events, ...selectedEvents])],
                 ...(filters ? { filters } : {}),
+                ...(payload ? { payload } : {}),
               }
             : binding,
         )
@@ -3450,12 +3571,33 @@ function ConnectionNotifications(props: {
             events: selectedEvents,
             enabled: true,
             ...(filters ? { filters } : {}),
+            ...(payload ? { payload } : {}),
           },
         ];
     await save(next);
     setSelectedTrigger("");
     setSelectedEvents(["sync.failed"]);
     setFilterText("");
+    setAddPayloadDraft(emptyPayloadDraft());
+  };
+
+  const startEditPayload = (binding: TriggerBinding) => {
+    setEditingPayload(binding.trigger_id);
+    setEditPayloadDraft(payloadDraftFromBinding(binding));
+  };
+
+  const saveBindingPayload = async (binding: TriggerBinding) => {
+    let payload: TriggerBinding["payload"];
+    try {
+      payload = payloadFromDraft(editPayloadDraft, binding.events);
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+      return;
+    }
+    await save(
+      bindings.map((item) => (item.trigger_id === binding.trigger_id ? { ...item, payload } : item)),
+    );
+    setEditingPayload(null);
   };
 
   const removeBinding = async (triggerId: string) => {
@@ -3613,8 +3755,22 @@ function ConnectionNotifications(props: {
                       filters: {JSON.stringify(binding.filters)}
                     </div>
                   ) : null}
+                  {hasCustomPayload(binding) ? (
+                    <div className="mt-2 text-[11px] text-muted-foreground">
+                      Custom payload messages configured
+                    </div>
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!props.canEdit}
+                    onClick={() => startEditPayload(binding)}
+                  >
+                    <Pencil className="h-4 w-4" />
+                    Messages
+                  </Button>
                   <Switch
                     checked={binding.enabled}
                     disabled={!props.canEdit || busy}
@@ -3631,6 +3787,23 @@ function ConnectionNotifications(props: {
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
+                {editingPayload === binding.trigger_id ? (
+                  <div className="w-full border-t pt-3">
+                    <BindingPayloadFields
+                      events={binding.events}
+                      draft={editPayloadDraft}
+                      onChange={setEditPayloadDraft}
+                    />
+                    <div className="row mt-3">
+                      <Button size="sm" disabled={busy} onClick={() => void saveBindingPayload(binding)}>
+                        Save messages
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setEditingPayload(null)}>
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ))}
             {bindings.length === 0 ? (
@@ -3683,6 +3856,18 @@ function ConnectionNotifications(props: {
                     Match by stream, error class, or payload path; empty matches every event.
                   </span>
                 </label>
+                <details className="mt-3 rounded-lg border bg-background p-3">
+                  <summary className="cursor-pointer select-none text-sm font-medium">
+                    Payload messages (optional)
+                  </summary>
+                  <div className="mt-3">
+                    <BindingPayloadFields
+                      events={selectedEvents}
+                      draft={addPayloadDraft}
+                      onChange={setAddPayloadDraft}
+                    />
+                  </div>
+                </details>
                 <div className="row mt-3">
                   <Button disabled={busy || !selectedTrigger || selectedEvents.length === 0} onClick={() => void addBinding()}>
                     <Plus className="h-4 w-4" />

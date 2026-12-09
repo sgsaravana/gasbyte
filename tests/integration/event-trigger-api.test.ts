@@ -24,6 +24,10 @@ interface BindingResponse {
     trigger_id: string;
     events: string[];
     filters?: Record<string, unknown>;
+    payload?: {
+      templates?: Record<string, unknown>;
+      vars?: Record<string, unknown>;
+    };
     enabled: boolean;
   }>;
 }
@@ -266,12 +270,30 @@ describe("event trigger API", () => {
       method: "PUT",
       url: `/api/connections/${connectionId}/triggers`,
       headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
-      payload: { bindings: [{ trigger_id: trigger.id, events: ["sync.started", "sync.failed"] }] },
+      payload: {
+        bindings: [
+          {
+            trigger_id: trigger.id,
+            events: ["sync.started", "sync.failed"],
+            payload: {
+              templates: {
+                "sync.started": "{{connection.name}} started",
+                "sync.failed": "{{connection.name}} failed: {{error.message}}",
+              },
+              vars: { env: "prod" },
+            },
+          },
+        ],
+      },
     });
     expect(put.statusCode).toBe(200);
     const putBody = json<BindingResponse>(put);
     expect(putBody.bindings).toHaveLength(1);
     expect(putBody.bindings[0]!.events).toEqual(["sync.started", "sync.failed"]);
+    expect(putBody.bindings[0]!.payload?.templates?.["sync.failed"]).toBe(
+      "{{connection.name}} failed: {{error.message}}",
+    );
+    expect(putBody.bindings[0]!.payload?.vars).toEqual({ env: "prod" });
 
     const listed = await api.inject({
       method: "GET",
@@ -304,6 +326,22 @@ describe("event trigger API", () => {
       payload: { bindings: [{ trigger_id: trigger.id, events: ["sync.nope"] }] },
     });
     expect(badPattern.statusCode).toBe(400);
+
+    const badPayload = await api.inject({
+      method: "PUT",
+      url: `/api/connections/${connectionId}/triggers`,
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        bindings: [
+          {
+            trigger_id: trigger.id,
+            events: ["sync.failed"],
+            payload: { templates: { "sync.nope": "not a real event" } },
+          },
+        ],
+      },
+    });
+    expect(badPayload.statusCode).toBe(400);
 
     const deleted = await api.inject({
       method: "DELETE",

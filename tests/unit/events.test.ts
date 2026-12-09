@@ -38,10 +38,12 @@ function context(overrides: Partial<DeliveryContext> = {}): DeliveryContext {
     trigger_timeout_ms: 10_000,
     trigger_max_attempts: 8,
     trigger_allow_private_network: false,
+    binding_payload: null,
     event_type: "sync.failed",
     event_data: { connection: { id: "connection-1" }, error: { class: "source", message: "boom" } },
     event_occurred_at: new Date("2026-01-01T00:00:00.000Z"),
     event_connection_id: "connection-1",
+    event_connection_name: "Orders",
     event_job_id: "job-1",
     event_workspace_id: "workspace-1",
     ...overrides,
@@ -152,6 +154,64 @@ describe("event payloads", () => {
       ),
     ) as { text: string };
     expect(body.text).toBe("connection-1 sync.failed error");
+  });
+
+  it("prefers a binding message for the matching event and exposes connection name and vars", () => {
+    const body = JSON.parse(
+      buildDeliveryBody(
+        context({
+          trigger_config: {
+            payload: { mode: "template", template: { text: "trigger default" } },
+          },
+          binding_payload: {
+            vars: { env: "prod", team: "data-ops" },
+            templates: {
+              "sync.failed": "{{connection.name}} failed: {{error.message}} ({{vars.env}}/{{vars.team}})",
+              default: "fallback",
+            },
+          },
+        }),
+      ),
+    ) as { text: string };
+    expect(body.text).toBe("Orders failed: boom (prod/data-ops)");
+  });
+
+  it("falls back to the binding default message and pattern templates", () => {
+    const fallback = JSON.parse(
+      buildDeliveryBody(
+        context({
+          binding_payload: {
+            templates: { default: "{{connection.name}} {{event.type}}" },
+          },
+        }),
+      ),
+    ) as { text: string };
+    expect(fallback.text).toBe("Orders sync.failed");
+
+    const pattern = JSON.parse(
+      buildDeliveryBody(
+        context({
+          binding_payload: {
+            templates: { "sync.*": { text: "{{event.type}} via pattern" } },
+          },
+        }),
+      ),
+    ) as { text: string };
+    expect(pattern.text).toBe("sync.failed via pattern");
+  });
+
+  it("renders the trigger template with binding vars when no binding template matches", () => {
+    const body = JSON.parse(
+      buildDeliveryBody(
+        context({
+          trigger_config: {
+            payload: { mode: "template", template: { text: "{{vars.env}} {{connection.name}}" } },
+          },
+          binding_payload: { vars: { env: "prod" } },
+        }),
+      ),
+    ) as { text: string };
+    expect(body.text).toBe("prod Orders");
   });
 
   it("uses a default chat message", () => {
