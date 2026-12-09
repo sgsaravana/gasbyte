@@ -103,7 +103,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Dockerfile docker-compose.yml deploy/helm/gasbyte/Chart.yaml deploy/helm/gasbyte/values.yaml \
-            package.json README.md PLAN.md PRD.md IMPLEMENTATION.md
+            package.json README.md documentation/PLAN.md documentation/PRD.md documentation/IMPLEMENTATION.md
 
           if git diff --cached --quiet; then
             echo "Version references already point at ${VERSION}; nothing to commit."
@@ -135,7 +135,7 @@ jobs:
           release_body="Update package, documentation, Dockerfile, Compose, and Helm chart references to release version \`${VERSION}\`.
 
           - package.json: version and runtime/API/CLI version
-          - README.md, PLAN.md, PRD.md, IMPLEMENTATION.md: release version
+          - README.md, documentation/PLAN.md, documentation/PRD.md, documentation/IMPLEMENTATION.md: release version
           - Dockerfile: ARG GASBYTE_VERSION
           - docker-compose.yml: service image tags
           - deploy/helm/gasbyte/Chart.yaml: version and appVersion
