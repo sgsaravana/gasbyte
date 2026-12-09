@@ -20,7 +20,12 @@ interface TriggerResponse {
 }
 
 interface BindingResponse {
-  bindings: Array<{ trigger_id: string; events: string[]; enabled: boolean }>;
+  bindings: Array<{
+    trigger_id: string;
+    events: string[];
+    filters?: Record<string, unknown>;
+    enabled: boolean;
+  }>;
 }
 
 interface DeliveryResponse {
@@ -70,6 +75,10 @@ describe("event trigger API", () => {
     await env.db.query("delete from connection_triggers");
     await env.db.query("delete from event_log");
     await env.db.query("delete from alert_channels");
+    await env.db.query("delete from inbound_requests");
+    await env.db.query("delete from inbound_triggers");
+    await env.db.query("delete from attempts");
+    await env.db.query("delete from jobs");
   });
 
   afterAll(async () => {
@@ -323,6 +332,170 @@ describe("event trigger API", () => {
     );
     expect(bindingActions.rows.length).toBeGreaterThanOrEqual(1);
   });
+
+  it("filters bound events by stream, error class, and payload", async () => {
+    const trigger = await create();
+    const put = await api.inject({
+      method: "PUT",
+      url: `/api/connections/${connectionId}/triggers`,
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: {
+        bindings: [
+          {
+            trigger_id: trigger.id,
+            events: ["sync.failed"],
+            filters: {
+              streams: ["orders"],
+              error_classes: ["source"],
+              payload: { "error.retryable": true },
+            },
+          },
+        ],
+      },
+    });
+    expect(put.statusCode).toBe(200);
+    expect(json<BindingResponse>(put).bindings[0]?.filters).toEqual({
+      streams: ["orders"],
+      error_classes: ["source"],
+      payload: { "error.retryable": true },
+    });
+
+    expect(
+      await emitEvent(env.db, {
+        type: "sync.failed",
+        workspaceId: env.workspace.id,
+        connectionId,
+        data: {
+          streams: [{ namespace: "src", stream: "orders" }],
+          error: { class: "source", retryable: true },
+        },
+      }),
+    ).toBe(1);
+    expect(
+      await emitEvent(env.db, {
+        type: "sync.failed",
+        workspaceId: env.workspace.id,
+        connectionId,
+        data: {
+          streams: [{ namespace: "src", stream: "invoices" }],
+          error: { class: "source", retryable: true },
+        },
+      }),
+    ).toBe(0);
+    expect(
+      await emitEvent(env.db, {
+        type: "sync.failed",
+        workspaceId: env.workspace.id,
+        connectionId,
+        data: {
+          streams: [{ namespace: "src", stream: "orders" }],
+          error: { class: "destination", retryable: true },
+        },
+      }),
+    ).toBe(0);
+    expect(
+      await emitEvent(env.db, {
+        type: "sync.failed",
+        workspaceId: env.workspace.id,
+        connectionId,
+        data: {
+          streams: [{ namespace: "src", stream: "orders" }],
+          error: { class: "source", retryable: false },
+        },
+      }),
+    ).toBe(0);
+  });
+
+  it("creates and authenticates inbound webhooks with idempotency and rate limits", async () => {
+    const created = await api.inject({
+      method: "POST",
+      url: `/api/connections/${connectionId}/inbound-triggers`,
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: { name: "inbound-test", rate_limit_per_minute: 2 },
+    });
+    expect(created.statusCode).toBe(201);
+    const createdBody = json<{ inbound: { id: string; name: string }; token: string }>(created);
+    expect(createdBody.inbound.name).toBe("inbound-test");
+    expect(createdBody.token).toMatch(/^inb_/);
+
+    const first = await api.inject({
+      method: "POST",
+      url: "/api/inbound/inbound-test",
+      headers: {
+        authorization: `Bearer ${createdBody.token}`,
+        "idempotency-key": "phase5-key-1",
+      },
+    });
+    expect(first.statusCode).toBe(202);
+    const firstBody = json<{ job_id: string; existing: boolean }>(first);
+    expect(firstBody.job_id).toBeTruthy();
+
+    const repeated = await api.inject({
+      method: "POST",
+      url: "/api/inbound/inbound-test",
+      headers: {
+        authorization: `Bearer ${createdBody.token}`,
+        "idempotency-key": "phase5-key-1",
+      },
+    });
+    expect(repeated.statusCode).toBe(200);
+    expect(json<{ job_id: string; existing: boolean }>(repeated)).toEqual({
+      job_id: firstBody.job_id,
+      existing: true,
+    });
+
+    const second = await api.inject({
+      method: "POST",
+      url: "/api/inbound/inbound-test",
+      headers: { authorization: `Bearer ${createdBody.token}`, "idempotency-key": "phase5-key-2" },
+    });
+    expect(second.statusCode).toBe(202);
+    const limited = await api.inject({
+      method: "POST",
+      url: "/api/inbound/inbound-test",
+      headers: { authorization: `Bearer ${createdBody.token}`, "idempotency-key": "phase5-key-3" },
+    });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.headers["retry-after"]).toBe("60");
+
+    const invalid = await api.inject({
+      method: "POST",
+      url: "/api/inbound/inbound-test",
+      headers: { authorization: "Bearer wrong-token", "idempotency-key": "phase5-key-4" },
+    });
+    expect(invalid.statusCode).toBe(401);
+
+    const listed = await api.inject({
+      method: "GET",
+      url: `/api/connections/${connectionId}/inbound-triggers`,
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+    });
+    expect(json<{ inbound: unknown[] }>(listed).inbound).toHaveLength(1);
+
+    const disabled = await api.inject({
+      method: "PATCH",
+      url: `/api/inbound-triggers/${createdBody.inbound.id}`,
+      headers: { authorization: `Bearer ${ADMIN_TOKEN}` },
+      payload: { enabled: false },
+    });
+    expect(disabled.statusCode).toBe(200);
+    const afterDisable = await api.inject({
+      method: "POST",
+      url: "/api/inbound/inbound-test",
+      headers: { authorization: `Bearer ${createdBody.token}`, "idempotency-key": "phase5-key-5" },
+    });
+    expect(afterDisable.statusCode).toBe(404);
+
+    const actions = await env.db.query<{ action: string }>(
+      `select action from audit_log
+       where object_id = $1 or object_id = $2
+       order by id`,
+      [createdBody.inbound.id, "inbound-test"],
+    );
+    expect(actions.rows.map((row) => row.action)).toContain("inbound.create");
+    expect(actions.rows.map((row) => row.action)).toContain("inbound.trigger");
+    expect(actions.rows.map((row) => row.action)).toContain("inbound.disable");
+  }, 60_000);
 
   it("tests, lists, and replays deliveries", async () => {
     const received: string[] = [];

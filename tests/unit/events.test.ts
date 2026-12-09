@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
   buildCloudEvent,
+  eventMatchesFilters,
   eventPatternMatches,
   legacyEventName,
+  parseEventFilters,
   validateEventPatterns,
 } from "../../src/core/events.ts";
 import {
@@ -66,6 +68,46 @@ describe("event matching", () => {
     expect(legacyEventName("sync.failed")).toBe("job_failed");
     expect(legacyEventName("sync.succeeded")).toBe("sync_succeeded");
     expect(legacyEventName("sync.started")).toBeUndefined();
+  });
+});
+
+describe("event filters", () => {
+  it("rejects malformed filters", () => {
+    expect(() => parseEventFilters({ streams: "orders" })).toThrow(/array of strings/);
+    expect(() => parseEventFilters({ payload: { "error.class": ["source"] } })).toThrow(/string, number/);
+    expect(() => parseEventFilters({ typo: [] })).toThrow(/unknown filter/);
+  });
+
+  it("matches stream, error class, and payload filters", () => {
+    const filters = parseEventFilters({
+      streams: ["orders", "src.customers"],
+      error_classes: ["source"],
+      payload: { "error.retryable": true },
+    });
+    expect(
+      eventMatchesFilters(filters, {
+        streams: [{ namespace: "src", stream: "orders" }],
+        error: { class: "source", retryable: true, message: "boom" },
+      }),
+    ).toBe(true);
+    expect(
+      eventMatchesFilters(filters, {
+        streams: [{ namespace: "src", stream: "orders" }],
+        error: { class: "destination", retryable: true },
+      }),
+    ).toBe(false);
+    expect(
+      eventMatchesFilters(filters, {
+        streams: [{ namespace: "src", stream: "invoices" }],
+        error: { class: "source", retryable: true },
+      }),
+    ).toBe(false);
+    expect(
+      eventMatchesFilters(filters, {
+        streams: [{ namespace: "src", stream: "customers" }],
+        error: { class: "source", retryable: false },
+      }),
+    ).toBe(false);
   });
 });
 

@@ -2,9 +2,12 @@ import { randomUUID } from "node:crypto";
 import type { Db, QueryResult, QueryResultRow } from "./client.ts";
 import type { JsonObject } from "../core/types.ts";
 import {
+  eventMatchesFilters,
   eventPatternMatches,
   isEventType,
+  parseEventFilters,
   validateEventPatterns,
+  type EventFilters,
   type EventType,
   type PendingEvent,
 } from "../core/events.ts";
@@ -42,6 +45,7 @@ export interface ConnectionTriggerRow {
   connection_id: string;
   trigger_id: string;
   events: string[];
+  filters: EventFilters;
   enabled: boolean;
   created_at: Date;
   updated_at: Date;
@@ -279,7 +283,12 @@ export async function replaceConnectionBindings(
   db: Db,
   workspaceId: string,
   connectionId: string,
-  bindings: Array<{ trigger_id: string; events: string[]; enabled?: boolean }>,
+  bindings: Array<{
+    trigger_id: string;
+    events: string[];
+    filters?: unknown;
+    enabled?: boolean;
+  }>,
 ): Promise<ConnectionTriggerRow[]> {
   return db.transaction(async (client) => {
     const connection = await client.query<{ id: string }>(
@@ -302,6 +311,7 @@ export async function replaceConnectionBindings(
       if (seen.has(binding.trigger_id)) throw new Error("duplicate trigger binding");
       seen.add(binding.trigger_id);
       validateEventPatterns(binding.events);
+      parseEventFilters(binding.filters);
     }
 
     await client.query(
@@ -312,9 +322,16 @@ export async function replaceConnectionBindings(
     for (const binding of bindings) {
       await client.query(
         `insert into connection_triggers
-           (workspace_id, connection_id, trigger_id, events, enabled)
-         values ($1, $2, $3, $4, $5)`,
-        [workspaceId, connectionId, binding.trigger_id, binding.events, binding.enabled ?? true],
+           (workspace_id, connection_id, trigger_id, events, filters, enabled)
+         values ($1, $2, $3, $4, $5, $6)`,
+        [
+          workspaceId,
+          connectionId,
+          binding.trigger_id,
+          binding.events,
+          parseEventFilters(binding.filters),
+          binding.enabled ?? true,
+        ],
       );
     }
 
@@ -416,12 +433,15 @@ export async function emitEvent(executor: Queryable, event: PendingEvent): Promi
 
   let inserted = 0;
   for (const trigger of triggers.rows) {
-    const patterns = bound.has(trigger.id)
-      ? bindings
-          .filter((binding) => binding.trigger_id === trigger.id)
-          .flatMap((binding) => binding.events)
-      : trigger.events;
-    if (!patterns.some((pattern) => eventPatternMatches(pattern, event.type))) continue;
+    const matched = bound.has(trigger.id)
+      ? bindings.some(
+          (binding) =>
+            binding.trigger_id === trigger.id &&
+            binding.events.some((pattern) => eventPatternMatches(pattern, event.type)) &&
+            eventMatchesFilters(parseEventFilters(binding.filters), event.data ?? {}),
+        )
+      : trigger.events.some((pattern) => eventPatternMatches(pattern, event.type));
+    if (!matched) continue;
 
     const delivery = await executor.query(
       `insert into event_deliveries (id, workspace_id, trigger_id, event_id)

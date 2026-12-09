@@ -308,6 +308,7 @@ export interface TriggerSummary {
 export interface TriggerBinding {
   trigger_id: string;
   events: string[];
+  filters?: Record<string, unknown>;
   enabled: boolean;
 }
 
@@ -316,6 +317,19 @@ export interface TriggerUsage {
   connection_name: string;
   events: string[];
   enabled: boolean;
+}
+
+export interface InboundTrigger {
+  id: string;
+  workspace_id: string;
+  connection_id: string;
+  name: string;
+  enabled: boolean;
+  rate_limit_per_minute: number;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+  connection_name?: string;
 }
 
 export interface EventTypeInfo {

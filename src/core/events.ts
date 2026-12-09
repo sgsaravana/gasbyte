@@ -1,4 +1,4 @@
-import type { JsonObject } from "./types.ts";
+import type { JsonObject, JsonValue } from "./types.ts";
 
 /**
  * Canonical control-plane event names. These are part of the webhook contract:
@@ -79,6 +79,118 @@ export interface PendingEvent {
   jobId?: string | null;
   occurredAt?: Date;
   data?: JsonObject;
+}
+
+export interface EventFilters {
+  streams?: string[];
+  error_classes?: string[];
+  payload?: Record<string, string | number | boolean | null>;
+}
+
+function lookupPath(root: JsonValue, path: string): JsonValue | undefined {
+  let current: JsonValue | undefined = root;
+  for (const part of path.split(".")) {
+    if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
+    current = (current as JsonObject)[part];
+  }
+  return current;
+}
+
+function stringList(value: unknown, label: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new Error(`${label} must be an array of strings`);
+  }
+  return value.map((item) => item.trim()).filter(Boolean);
+}
+
+export function parseEventFilters(value: unknown): EventFilters {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("filters must be an object");
+  }
+  const input = value as Record<string, unknown>;
+  const filters: EventFilters = {};
+  const streams = stringList(input.streams, "filters.streams");
+  if (streams) filters.streams = streams;
+  const errorClasses = stringList(input.error_classes, "filters.error_classes");
+  if (errorClasses) filters.error_classes = errorClasses;
+  if (input.payload !== undefined) {
+    if (input.payload === null || typeof input.payload !== "object" || Array.isArray(input.payload)) {
+      throw new Error("filters.payload must be an object");
+    }
+    const payload: Record<string, string | number | boolean | null> = {};
+    for (const [key, item] of Object.entries(input.payload as Record<string, unknown>)) {
+      if (
+        item !== null &&
+        typeof item !== "string" &&
+        typeof item !== "number" &&
+        typeof item !== "boolean"
+      ) {
+        throw new Error(`filters.payload.${key} must be a string, number, boolean, or null`);
+      }
+      payload[key] = item;
+    }
+    filters.payload = payload;
+  }
+  for (const key of Object.keys(input)) {
+    if (!["streams", "error_classes", "payload"].includes(key)) {
+      throw new Error(`unknown filter "${key}"`);
+    }
+  }
+  return filters;
+}
+
+function eventStreams(data: JsonObject): string[] {
+  const streams = new Set<string>();
+  const add = (namespace: string | undefined, stream: string | undefined): void => {
+    if (!stream) return;
+    streams.add(namespace ? `${namespace}.${stream}` : stream);
+  };
+  if (typeof data.stream === "string") add(undefined, data.stream);
+  if (Array.isArray(data.streams)) {
+    for (const item of data.streams) {
+      if (typeof item === "string") add(undefined, item);
+      else if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+        const stream = (item as JsonObject).stream;
+        const namespace = (item as JsonObject).namespace;
+        add(typeof namespace === "string" ? namespace : undefined, typeof stream === "string" ? stream : undefined);
+      }
+    }
+  }
+  const check = data.check;
+  if (check !== null && typeof check === "object" && !Array.isArray(check)) {
+    const record = check as JsonObject;
+    add(
+      typeof record.namespace === "string" ? record.namespace : undefined,
+      typeof record.stream === "string" ? record.stream : undefined,
+    );
+  }
+  return [...streams];
+}
+
+export function eventMatchesFilters(filters: EventFilters, data: JsonObject): boolean {
+  if (filters.streams && filters.streams.length > 0) {
+    const streams = eventStreams(data);
+    const matched = filters.streams.some((filter) =>
+      streams.some((stream) => stream === filter || stream.split(".").pop() === filter),
+    );
+    if (!matched) return false;
+  }
+  if (filters.error_classes && filters.error_classes.length > 0) {
+    const error = data.error;
+    const errorClass =
+      error !== null && typeof error === "object" && !Array.isArray(error)
+        ? (error as JsonObject).class
+        : undefined;
+    if (typeof errorClass !== "string" || !filters.error_classes.includes(errorClass)) return false;
+  }
+  if (filters.payload) {
+    for (const [path, expected] of Object.entries(filters.payload)) {
+      if (lookupPath(data, path) !== expected) return false;
+    }
+  }
+  return true;
 }
 
 export function isEventType(value: string): value is EventType {

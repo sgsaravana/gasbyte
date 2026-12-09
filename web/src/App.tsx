@@ -9,6 +9,7 @@ import type {
   ConnectionDetailRow,
   ConnectionSummary,
   EventTypeInfo,
+  InboundTrigger,
   Schedule,
   TriggerBinding,
   TriggerDelivery,
@@ -3374,22 +3375,29 @@ function ConnectionNotifications(props: {
   const [bindings, setBindings] = useState<TriggerBinding[]>([]);
   const [triggers, setTriggers] = useState<TriggerSummary[]>([]);
   const [events, setEvents] = useState<EventTypeInfo[]>([]);
+  const [inbound, setInbound] = useState<InboundTrigger[]>([]);
+  const [inboundName, setInboundName] = useState("");
+  const [inboundRate, setInboundRate] = useState("60");
+  const [inboundToken, setInboundToken] = useState<{ name: string; token: string } | null>(null);
   const [selectedTrigger, setSelectedTrigger] = useState("");
   const [selectedEvents, setSelectedEvents] = useState<string[]>(["sync.failed"]);
+  const [filterText, setFilterText] = useState("");
   const [busy, setBusy] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [bindingResponse, eventResponse] = await Promise.all([
+      const [bindingResponse, eventResponse, inboundResponse] = await Promise.all([
         api<{ bindings: TriggerBinding[]; triggers: TriggerSummary[] }>(
           `/connections/${props.connectionId}/triggers`,
         ),
         api<{ events: EventTypeInfo[] }>("/event-types"),
+        api<{ inbound: InboundTrigger[] }>(`/connections/${props.connectionId}/inbound-triggers`),
       ]);
       setBindings(bindingResponse.bindings);
       setTriggers(bindingResponse.triggers);
       setEvents(eventResponse.events);
+      setInbound(inboundResponse.inbound);
     } catch (caught) {
       props.onError(caught instanceof Error ? caught.message : String(caught));
     }
@@ -3416,17 +3424,37 @@ function ConnectionNotifications(props: {
 
   const addBinding = async () => {
     if (!selectedTrigger || selectedEvents.length === 0) return;
+    let filters: Record<string, unknown> | undefined;
+    try {
+      filters = parseObjectField(filterText, "filters");
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+      return;
+    }
     const existing = bindings.find((binding) => binding.trigger_id === selectedTrigger);
     const next = existing
       ? bindings.map((binding) =>
           binding.trigger_id === selectedTrigger
-            ? { ...binding, events: [...new Set([...binding.events, ...selectedEvents])] }
+            ? {
+                ...binding,
+                events: [...new Set([...binding.events, ...selectedEvents])],
+                ...(filters ? { filters } : {}),
+              }
             : binding,
         )
-      : [...bindings, { trigger_id: selectedTrigger, events: selectedEvents, enabled: true }];
+      : [
+          ...bindings,
+          {
+            trigger_id: selectedTrigger,
+            events: selectedEvents,
+            enabled: true,
+            ...(filters ? { filters } : {}),
+          },
+        ];
     await save(next);
     setSelectedTrigger("");
     setSelectedEvents(["sync.failed"]);
+    setFilterText("");
   };
 
   const removeBinding = async (triggerId: string) => {
@@ -3435,6 +3463,58 @@ function ConnectionNotifications(props: {
 
   const toggleBinding = async (triggerId: string, enabled: boolean) => {
     await save(bindings.map((binding) => (binding.trigger_id === triggerId ? { ...binding, enabled } : binding)));
+  };
+
+  const createInbound = async () => {
+    if (!inboundName.trim()) return;
+    setBusy(true);
+    try {
+      const response = await api<{ inbound: InboundTrigger; token: string }>(
+        `/connections/${props.connectionId}/inbound-triggers`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: inboundName.trim(),
+            rate_limit_per_minute: Number(inboundRate),
+          }),
+        },
+      );
+      setInboundToken({ name: response.inbound.name, token: response.token });
+      setInboundName("");
+      await load();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleInbound = async (item: InboundTrigger, enabled: boolean) => {
+    setBusy(true);
+    try {
+      await api(`/inbound-triggers/${item.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled }),
+      });
+      await load();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeInbound = async (item: InboundTrigger) => {
+    if (!window.confirm(`Delete inbound webhook "${item.name}"?`)) return;
+    setBusy(true);
+    try {
+      await api(`/inbound-triggers/${item.id}`, { method: "DELETE" });
+      await load();
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const triggerName = (id: string): string => triggers.find((trigger) => trigger.id === id)?.name ?? id;
@@ -3482,6 +3562,14 @@ function ConnectionNotifications(props: {
                     </UiBadge>
                   ))}
                 </div>
+                {binding.filters && Object.keys(binding.filters).length > 0 ? (
+                  <div
+                    className="mt-1 max-w-[320px] truncate font-mono text-[10px] text-muted-foreground"
+                    title={JSON.stringify(binding.filters)}
+                  >
+                    filters: {JSON.stringify(binding.filters)}
+                  </div>
+                ) : null}
               </TableCell>
               <TableCell>
                 <Switch
@@ -3542,6 +3630,19 @@ function ConnectionNotifications(props: {
               </label>
             </div>
             <EventTypeCheckboxes events={events} value={selectedEvents} onChange={setSelectedEvents} />
+            <label className="config-field mt-3">
+              <span className="field-label">Filters (JSON, optional)</span>
+              <Textarea
+                value={filterText}
+                onChange={(event) => setFilterText(event.target.value)}
+                rows={3}
+                className="font-mono text-xs"
+                placeholder={'{"streams":["src.orders"],"error_classes":["source"]}'}
+              />
+              <span className="field-hint">
+                Match by stream, error class, or payload path; empty matches every event.
+              </span>
+            </label>
             <div className="row mt-3">
               <Button disabled={busy || !selectedTrigger || selectedEvents.length === 0} onClick={() => void addBinding()}>
                 <Plus className="h-4 w-4" />
@@ -3551,6 +3652,122 @@ function ConnectionNotifications(props: {
           </div>
         )
       ) : null}
+
+      <div className="border-t pt-5">
+        <div className="section-head">
+          <div>
+            <h3>Inbound webhooks</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Start this connection's sync from an authenticated POST request.
+            </p>
+          </div>
+        </div>
+
+        {inboundToken ? (
+          <div className="mb-4 rounded-xl border border-warning/40 bg-warning/10 p-3">
+            <div className="text-sm font-medium">Token for “{inboundToken.name}” (shown once)</div>
+            <code className="mt-1 block break-all text-xs">{inboundToken.token}</code>
+            <div className="mt-2 text-xs text-muted-foreground">
+              POST /api/inbound/{inboundToken.name} with Authorization: Bearer &lt;token&gt;.
+            </div>
+            <div className="row mt-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void navigator.clipboard?.writeText(inboundToken.token)}
+              >
+                Copy token
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setInboundToken(null)}>
+                Dismiss
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Name</TableHead>
+              <TableHead>Rate limit</TableHead>
+              <TableHead>Last used</TableHead>
+              <TableHead>Enabled</TableHead>
+              <TableHead />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {inbound.map((item) => (
+              <TableRow key={item.id}>
+                <TableCell>
+                  <div className="font-medium">{item.name}</div>
+                  <div className="font-mono text-[10px] text-muted-foreground">/api/inbound/{item.name}</div>
+                </TableCell>
+                <TableCell className="tabular-nums">{item.rate_limit_per_minute}/min</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {item.last_used_at ? new Date(item.last_used_at).toLocaleString() : "Never"}
+                </TableCell>
+                <TableCell>
+                  <Switch
+                    checked={item.enabled}
+                    disabled={!props.canEdit || busy}
+                    onCheckedChange={(checked) => void toggleInbound(item, checked === true)}
+                  />
+                </TableCell>
+                <TableCell>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    title="Delete"
+                    aria-label={`Delete inbound webhook ${item.name}`}
+                    disabled={!props.canEdit || busy}
+                    onClick={() => void removeInbound(item)}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </TableCell>
+              </TableRow>
+            ))}
+            {inbound.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={5} className="py-8 text-center text-muted-foreground">
+                  No inbound webhooks yet.
+                </TableCell>
+              </TableRow>
+            ) : null}
+          </TableBody>
+        </Table>
+
+        {props.canEdit ? (
+          <div className="mt-3 rounded-xl border bg-background p-4">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="config-field sm:col-span-2">
+                <span className="field-label">Name</span>
+                <Input
+                  value={inboundName}
+                  onChange={(event) => setInboundName(event.target.value)}
+                  placeholder="nightly-orders"
+                />
+              </label>
+              <label className="config-field">
+                <span className="field-label">Rate limit / minute</span>
+                <Input
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={inboundRate}
+                  onChange={(event) => setInboundRate(event.target.value)}
+                />
+              </label>
+            </div>
+            <div className="row mt-3">
+              <Button disabled={busy || !inboundName.trim()} onClick={() => void createInbound()}>
+                <Plus className="h-4 w-4" />
+                Create inbound webhook
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
 
       {editorOpen ? (
         <TriggerEditor
