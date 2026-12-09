@@ -267,7 +267,7 @@ GASBYTE_AUTH_MODE=proxy
 GASBYTE_AUTH_HEADER=X-Goog-Authenticated-User-Email
 GASBYTE_AUTH_TRUSTED_PROXIES=10.0.0.0/8
 GASBYTE_AUTH_ADMIN_EMAILS=alice@example.com
-GASBYTE_AUTH_EDITOR_EMAILS=*@example.com
+GASBYTE_AUTH_EDITOR_EMAILS=bob@example.com,carol@example.com
 GASBYTE_AUTH_DEFAULT_ROLE=viewer
 GASBYTE_AUTH_ALLOW_TOKEN=false
 GASBYTE_AUTH_SIGN_OUT_URL=https://sso.example.com/oauth2/sign_out
@@ -279,7 +279,9 @@ GASBYTE_AUTH_SIGN_OUT_URL=https://sso.example.com/oauth2/sign_out
 - Configure the ingress to strip client-supplied copies of the identity header before adding its
   own.
 - `GASBYTE_AUTH_ADMIN_EMAILS` and `GASBYTE_AUTH_EDITOR_EMAILS` accept exact addresses or globs such
-  as `*@example.com`; the default role handles everyone else.
+  as `*@example.com`. Admin takes precedence over editor; authenticated users in neither list get
+  `GASBYTE_AUTH_DEFAULT_ROLE`. To grant one person editor while everyone else stays viewer, list
+  that address under `GASBYTE_AUTH_EDITOR_EMAILS` and keep `GASBYTE_AUTH_DEFAULT_ROLE=viewer`.
 - Set `GASBYTE_AUTH_ALLOW_TOKEN=true` to keep using the CLI and API tokens alongside proxy
   identities. When false, bearer tokens are ignored in `proxy` mode.
 - `GASBYTE_AUTH_SIGN_OUT_URL` points the web UI sign-out button at the ingress logout endpoint.

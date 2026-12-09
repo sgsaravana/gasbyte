@@ -84,7 +84,10 @@ Edit `values-proxy.yaml`:
 - Set `auth.trustedProxies` to the pod network the ingress controllers run in
   (for example the cluster VPC CIDR).
 - Set `auth.adminEmails`, `auth.editorEmails`, and the sign-out URL for your
-  domain.
+  domain. Both lists accept exact addresses or globs. Admin takes precedence over
+  editor; users in neither list get `auth.defaultRole`. To keep everyone else a
+  viewer, list only the editor addresses, for example
+  `editorEmails: "bob@example.com,carol@example.com"`.
 
 Then install:
 

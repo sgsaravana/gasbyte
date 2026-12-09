@@ -18,8 +18,10 @@ auth:
   # The pod network the ingress controllers run in (for example the cluster VPC CIDR).
   # networkpolicy.yaml then narrows API access to the ingress controller namespaces.
   trustedProxies: "10.0.0.0/8"
+  # Exact emails or globs. Admin takes precedence over editor; users in neither list
+  # get defaultRole. Listing "*@example.com" would make the whole domain editors.
   adminEmails: "alice@example.com"
-  editorEmails: "*@example.com"
+  editorEmails: "bob@example.com,carol@example.com"
   defaultRole: viewer
   # CLI access via kubectl port-forward: set true and configure apiToken.
   allowToken: false

@@ -52,8 +52,8 @@ the evidence is attached.
 - Client ID and client secret.
 - Three test identities:
   - admin: an exact email configured in `auth.adminEmails`
-  - editor: an email matching `auth.editorEmails` (for example `*@example.com`)
-  - viewer: any other account in the Workspace domain
+  - editor: an email configured in `auth.editorEmails`
+  - viewer: an authenticated email in neither list (the `auth.defaultRole`)
 
 ### Tools used below
 
@@ -504,7 +504,7 @@ auth:
   # Use the ingress-nginx pod CIDR, for example 10.42.0.0/16 on k3s.
   trustedProxies: "10.42.0.0/16"
   adminEmails: "${ADMIN_EMAIL}"
-  editorEmails: "*@${DOMAIN}"
+  editorEmails: "${EDITOR_EMAIL}"
   defaultRole: viewer
   allowToken: false
   allowUnsafe: false
