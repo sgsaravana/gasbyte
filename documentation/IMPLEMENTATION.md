@@ -2,7 +2,7 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.1.0`. The current release adds event triggers (durable outbox, connection bindings,
+**Status:** `1.1.1`. The current release adds event triggers (durable outbox, connection bindings,
 filters, signed/retried HTTP and chat/incident delivery, object-storage archives, delivery replay,
 and authenticated inbound webhooks) alongside API readiness/drain, worker lease-attempt fencing,
 scheduler advisory-lock failover, data quality checks, dependency-ordered SQL transforms, a derived
