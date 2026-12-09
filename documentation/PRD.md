@@ -1,6 +1,6 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.1.2
+**Version:** 1.1.3
 **Status:** implemented through the current add-on slice
 **License:** Apache-2.0
 
@@ -195,7 +195,7 @@ backward-compatible feature release. A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.1.2` build passes the above gates with 325 automated tests across 38 files (295 pass
+The current `1.1.3` build passes the above gates with 325 automated tests across 38 files (295 pass
 locally; 30 environment-backed tests run in CI). It implements batch and CDC ingestion for the
 relational path, quality checks, SQL transforms, lineage, usage reporting, and event triggers with
 inbound webhooks. The remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
