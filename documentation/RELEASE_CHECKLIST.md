@@ -1,54 +1,53 @@
-# Gasbyte 1.1.0 release checklist
+# Gasbyte 1.2.0 release checklist
 
 - **Status:** Local release gates pass; tag and publish pending
-- **Release:** `1.1.0`
-- **Base:** `main` at `e85ad84` (merge of event-trigger phase 5) plus this close-out branch
+- **Release:** `1.2.0`
+- **Base:** `main` at `beec6e0` plus the stream-column configuration branch
 - **Last reviewed:** 2026-12-09
-- **Previous release:** [`archive/STABLE_RELEASE_CHECKLIST.md`](archive/STABLE_RELEASE_CHECKLIST.md)
-  (archived 1.0 evidence)
+- **Previous release:** `1.1.0` — event triggers
 
 ## 1. Release scope
 
 ### Delivered
 
-- Event triggers with a durable outbox and at-least-once dispatcher.
-- Sync lifecycle events: queued, started, retrying, succeeded, failed, cancelled, and lease expiry.
-- Post-load quality, transform, schema, connection, and CDC events.
-- Reusable trigger definitions and connection-scoped bindings.
-- Binding filters for streams, error classes, and payload paths.
-- HTTP webhooks, generic chat and incident payload profiles, and S3/GCS JSONL archives.
-- HMAC signatures, optional bearer/header tokens, query parameters, headers, templates, retries,
-  dead-letter visibility, delivery history, replay, retention pruning, and delivery metrics.
-- Authenticated inbound webhooks with hashed tokens, idempotency keys, per-minute rate limits,
-  enable/disable, last-used tracking, and audit.
-- Additive migrations `017_event_triggers.sql` and `018_event_filters_inbound.sql`.
-- MySQL/MariaDB row-based binlog CDC, merged on `main` after 1.0.0.
+- Advanced per-stream column configuration in the web UI, API, and persisted stream settings.
+- An advanced column modal lists every source column with all columns selected by default, supports
+  selecting the columns to sync, and supports renaming each selected column for the destination.
+- Destination names default to the source names and can be reset from the same modal.
+- Rename mappings persist in `stream_configs.column_renames` through `020_stream_column_renames.sql`.
+- The engine applies renames to destination schema keys, selected fields, records, history, raw
+  payloads, tombstone primary keys, and deduplicated writes.
+- Validation rejects unknown or unselected renamed fields, reserved metadata targets, duplicate
+  destination names, and non-portable identifiers.
+- API create, add-stream, and patch paths accept `columnRenames`; generated OpenAPI documents the
+  field.
+- Browser-verified modal workflow containing selection, rename, required-column locking, duplicate
+  target errors, save, and reload.
+- Additive migration `020_stream_column_renames.sql`.
 
 ### Deferred and not claimed
 
-- Email/SMTP and message-broker trigger sinks.
-- Provider-specific chat rate-limit/threading adapters.
-- Strict per-connection delivery ordering.
-- Workspace-wide bindings for newly created triggers.
-- Per-binding URL/token/payload overrides.
-- Custom CA, mutual TLS, or fixed egress addresses.
+- Automatic renaming or dropping of existing destination columns; DDL remains additive.
+- Data backfill or migration for columns renamed after a previous sync.
+- CLI flags for column selection or renaming; the API and web UI expose them.
+- Automatic remapping of quality-check, transform, or lineage SQL that references source names.
+- Type conversion controls per selected column.
 - Multi-workspace isolation.
-- Inbound CLI commands, token rotation, filter editing/clearing, and record payloads on inbound
-  requests.
+- Cluster, SSO, and provider-service gates that require live external environments.
 
 ## 2. Pre-tag gates
 
 | Gate | Command | Result |
 |---|---|---|
-| Version references | `bun run verify` | Pass: all references at `1.1.0`; local documentation links pass |
+| Version references | `bun run verify` | Pass: all references at `1.2.0`; local documentation links pass |
 | Type check | `bun run typecheck` | Pass |
-| Full automated suite | `bun test` | Pass: 325 tests across 38 files; 295 pass, 30 live-service tests skipped, 0 fail |
-| End-to-end smoke | `bun run scripts/e2e.ts` | Pass: API, source/destination, connection, sync, 30 destination rows, job history |
-| Process HA | `bun run verify:ha-process` | Pass: API drain, worker lease recovery, scheduler failover |
+| Full automated suite | `bun test` | Pass: 335 tests across 38 files; 305 pass, 30 live-service tests skipped, 0 fail |
+| End-to-end smoke | `bun run scripts/e2e.ts` | Pass |
+| Process HA | `bun run verify:ha-process` | Pass |
 | Production UI build | `bun run web:build` | Pass |
-| Static manifest parse | `bun scripts/verify-manifests.ts docker-compose.yml deploy/compose/docker-compose.yml deploy/helm/gasbyte/examples/oauth2-proxy/*.yaml` | Pass: 9 documents in 6 files |
+| Static manifest parse | `bun scripts/verify-manifests.ts docker-compose.yml deploy/compose/docker-compose.yml deploy/helm/gasbyte/examples/oauth2-proxy/*.yaml` | Pass |
 | Helm chart render | `helm lint` + `helm template` matrix in CI | Pending CI; Helm is not installed in this environment |
-| Browser UI check | Demo app | Pass: trigger CRUD, bindings, filters, inbound token, delivery drawer, object-storage form |
+| Browser UI check | Demo app | Pass: open advanced modal, deselect a column, rename a column, reject duplicate names, save, reload, run sync, inspect renamed destination columns |
 | Cluster / SSO manual gates | [`TEST_PLAN.md`](TEST_PLAN.md) | Pending; requires Kubernetes and identity-provider access. Re-run if deployment, identity, or cluster behavior changed. |
 | Git whitespace | `git diff --check` | Pass |
 
@@ -58,44 +57,41 @@ services are configured.
 ## 3. Upgrade and migration notes
 
 - Migrations are forward-only and additive.
-- `017_event_triggers.sql` adds trigger columns, connection bindings, event log, and delivery tables.
-- `018_event_filters_inbound.sql` adds binding filters, inbound triggers, and inbound request
-  idempotency/rate-limit records.
-- Existing alert channels keep their URL, events, and legacy payload behavior. They remain
-  workspace-wide until a binding is created.
-- New trigger definitions store no legacy event subscription and are inert until bound.
-- `/api/alerts` and `gb alert` remain available for one minor release.
-- Workspace backups include trigger definitions and connection bindings. Event/delivery history and
-  inbound request history are operational data and are excluded.
-- Inbound tokens are stored only as SHA-256 hashes and shown once at creation.
+- `020_stream_column_renames.sql` adds `column_renames jsonb not null default '{}'`.
+- Existing streams have no renames and continue to sync identity column names.
+- Existing destination tables are not renamed or dropped. A newly renamed column is added
+  additively; the old column remains until an operator removes it.
+- Renamed primary keys continue to work for deduplicated writes and deletes because the engine maps
+  the destination primary key.
+- Workspace backups use table row copies, so the new column is included automatically.
 
 ## 4. Rollback notes
 
-- The older image runs on the new schema and ignores the new tables and columns.
-- Event delivery and inbound webhooks stop when rolling back to 1.0.x.
-- Legacy alert channels continue through the old code path.
+- The 1.1.x image runs on the new schema and ignores `stream_configs.column_renames`.
+- Rolling back stops applying configured renames while leaving previously written renamed
+  destination columns in place. Syncs resume using source column names.
 - Full schema rollback has no down migration; restore the metadata database from a pre-upgrade
   snapshot. See [`ROLLBACK.md`](ROLLBACK.md).
 
 ## 5. Release steps
 
-- [ ] Merge the close-out branch to `main`.
-- [ ] Confirm `bun run verify` reports `1.1.0` on the release commit.
-- [ ] Tag `v1.1.0`.
+- [ ] Merge the feature branch to `main`.
+- [ ] Confirm `bun run verify` reports `1.2.0` on the release commit.
+- [ ] Tag `v1.2.0`.
 - [ ] Run the release workflow and verify `verify` and `publish` jobs.
 - [ ] Smoke-test the published image and chart, including amd64/arm64 indexes.
 - [ ] Publish release notes with scope, upgrade/rollback notes, and deferrals. Draft:
-      [`releases/1.1.0.md`](releases/1.1.0.md).
-- [ ] Announce the 1.1.0 release.
+      [`releases/1.2.0.md`](releases/1.2.0.md).
+- [ ] Announce the 1.2.0 release.
 
 ## 6. Release notes outline
 
-**Gasbyte 1.1.0 — event triggers**
+**Gasbyte 1.2.0 — advanced column configuration**
 
-- Durable event delivery with connection-scoped bindings and filters.
-- Signed HTTP/chat/incident delivery, object-storage archives, retries, replay, and delivery history.
-- Authenticated inbound webhooks for starting syncs with idempotency and rate limits.
-- MySQL/MariaDB row-based binlog CDC included on `main`.
-- Additive upgrade from 1.0.x; legacy alerts remain compatible.
-- Known limits: at-least-once delivery, no strict ordering, no email/broker sinks, and no record
-  payloads on inbound webhooks.
+- Per-stream advanced column selection with every source column checked by default.
+- Optional per-column destination renaming, including renamed primary keys and deduped writes.
+- Modal workflow with required-column locking, reset, validation, and save.
+- API field `columnRenames` and additive migration `020_stream_column_renames.sql`.
+- Additive upgrade from 1.1.x; existing streams keep identity column configuration.
+- Known limits: destination columns are not renamed in place, and quality/transform SQL must use
+  destination names after a rename.

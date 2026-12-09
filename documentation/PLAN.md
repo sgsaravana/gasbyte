@@ -1,8 +1,8 @@
 # Gasbyte — Project Plan and Roadmap
 
-**Current version:** 1.1.3
+**Current version:** 1.2.0
 
-**Current status:** 1.1.0 event-trigger release close-out; final tag and publish pending
+**Current status:** 1.2.0 advanced stream-column configuration release; final tag and publish pending
 
 **Requirements:** [`PRD.md`](PRD.md)
 
@@ -33,9 +33,14 @@ The core invariants across all phases:
 | P5 | Change data capture and schema evolution | Partial | Postgres logical replication and MySQL/MariaDB binlog CDC delivered; snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
 | P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting, event triggers |
 
-## 3. Current release — 1.1.3
+## 3. Current release — 1.2.0
 
 ### Delivered
+
+- Advanced per-stream column configuration: an advanced UI modal lists every source column with all
+  columns selected by default, lets operators deselect columns to skip, and lets them rename any
+  selected column for the destination. The API persists the same selection and rename map for
+  API- and CLI-created connections; the engine writes renamed destination columns and primary keys.
 
 - Event triggers: durable event outbox, connection-scoped bindings, lifecycle and post-load events,
   filters, signed/retried HTTP and chat/incident delivery, object-storage JSONL archives, delivery
@@ -66,12 +71,12 @@ The core invariants across all phases:
 | Gate | Result |
 |---|---|
 | Type check | clean |
-| Automated suite | 325 tests across 38 files; 295 pass locally, 30 need live database services and run in CI |
+| Automated suite | 335 tests across 38 files; 305 pass locally, 30 need live database services and run in CI |
 | End-to-end smoke | pass |
 | Production UI build | pass |
 | Deployment manifest parse | pass |
 | Documentation links | pass |
-| Version references | pass (`node scripts/verify.mjs` at `1.1.0`) |
+| Version references | pass (`node scripts/verify.mjs` at `1.2.0`) |
 
 The current validation environment has no container daemon, cluster, external identity provider, or
 streaming service. Browser checks use the local demo app. Cluster, SSO, and published-image surfaces

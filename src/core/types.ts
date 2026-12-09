@@ -50,6 +50,8 @@ export interface ConfiguredStream {
   primaryKey: string[][];
   cursor: string | null;
   selectedFields: string[] | null;
+  /** Source column name -> destination column name. Unlisted columns keep their name. */
+  columnRenames?: Record<string, string>;
   isResumable: boolean;
   hashedFields?: string[];
   deleteMode?: DeleteMode;

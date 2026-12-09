@@ -1,6 +1,6 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.1.3
+**Version:** 1.2.0
 **Status:** implemented through the current add-on slice
 **License:** Apache-2.0
 
@@ -68,7 +68,9 @@ semantics, and first-class operator controls.
   modes.
 - Require a primary key for deduplicated and CDC modes.
 - Persist per-stream state independently.
-- Allow field selection, cursor selection, primary-key selection, and stream enable/disable.
+- Allow field selection, per-column destination renaming, cursor selection, primary-key selection,
+  and stream enable/disable. All columns stay selected with identity names unless the operator
+  changes them.
 - Validate mode combinations before writing configuration or starting a run.
 
 ### 6.2 Runtime
@@ -183,7 +185,7 @@ semantics, and first-class operator controls.
 
 ## 9. Release policy
 
-Versions are semantic; `1.0.0` is the first stable release and `1.1.0` is the current
+Versions are semantic; `1.0.0` is the first stable release and `1.2.0` is the current
 backward-compatible feature release. A release requires:
 
 1. type checking;
@@ -195,8 +197,9 @@ backward-compatible feature release. A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.1.3` build passes the above gates with 325 automated tests across 38 files (295 pass
+The current `1.2.0` build passes the above gates with 335 automated tests across 38 files (305 pass
 locally; 30 environment-backed tests run in CI). It implements batch and CDC ingestion for the
-relational path, quality checks, SQL transforms, lineage, usage reporting, and event triggers with
-inbound webhooks. The remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
+relational path, per-stream column selection and destination renaming, quality checks, SQL
+transforms, lineage, usage reporting, and event triggers with inbound webhooks. The remaining scope
+is tracked in [`PLAN.md`](PLAN.md) and the active gates in
 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

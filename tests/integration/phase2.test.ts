@@ -27,6 +27,7 @@ async function connect(
     schemaPolicy?: "propagate_fields" | "propagate_all" | "manual" | "pause";
     schedule?: unknown;
     cursor?: string | null;
+    columnRenames?: Record<string, string>;
   } = {},
 ): Promise<{ bundle: ConnectionBundle; schema: string }> {
   const schema = `dest_${name.replaceAll("-", "_")}`;
@@ -48,6 +49,7 @@ async function connect(
         write: "append_deduped",
         cursor: options.cursor === undefined ? "updated_at" : options.cursor,
         primaryKeys: ["id"],
+        ...(options.columnRenames ? { columnRenames: options.columnRenames } : {}),
       },
     ],
     ...(options.schemaPolicy ? { schemaPolicy: options.schemaPolicy } : {}),
@@ -369,5 +371,62 @@ describe("phase 2: scheduler, RBAC, schema policy, alerts", () => {
       payload: { selectedFields: ["name"] },
     });
     expect(tooFew.statusCode).toBe(400);
+
+    const renamed = await api.inject({
+      method: "PATCH",
+      url: "/api/connections/manual-drift/streams/src/drift",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { columnRenames: { id: "user_id", name: "display_name" } },
+    });
+    expect(renamed.statusCode).toBe(200);
+    expect((JSON.parse(renamed.body).stream as { column_renames: Record<string, string> }).column_renames).toEqual({
+      id: "user_id",
+      name: "display_name",
+    });
+
+    for (const columnRenames of [{ id: "name" }, { name: "_meta" }, { missing: "other" }]) {
+      const rejected = await api.inject({
+        method: "PATCH",
+        url: "/api/connections/manual-drift/streams/src/drift",
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { columnRenames },
+      });
+      expect(rejected.statusCode).toBe(400);
+    }
   }, 60_000);
+
+  it("writes renamed columns and primary keys to the destination", async () => {
+    await env.db.query("drop table if exists src.rename_drift");
+    await env.db.query(`create table src.rename_drift (
+      id bigint generated always as identity primary key,
+      full_name text,
+      updated_at timestamptz not null default now()
+    )`);
+    await env.db.query("insert into src.rename_drift (full_name) values ('alpha'), ('beta')");
+    const { bundle, schema } = await connect("rename-drift", "src.rename_drift", {
+      columnRenames: { id: "user_id", full_name: "name" },
+    });
+
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 100 },
+      fakeJob(bundle.connection.id, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+
+    const rows = await env.db.query<{ user_id: string; name: string }>(
+      `select user_id::text, name from ${schema}.rename_drift order by user_id`,
+    );
+    expect(rows.rows.map((row) => row.name)).toEqual(["alpha", "beta"]);
+    const columns = await env.db.query<{ column_name: string }>(
+      `select column_name from information_schema.columns
+       where table_schema = $1 and table_name = 'rename_drift'`,
+      [schema],
+    );
+    const names = columns.rows.map((row) => row.column_name);
+    expect(names).toContain("user_id");
+    expect(names).toContain("name");
+    expect(names).not.toContain("id");
+    expect(names).not.toContain("full_name");
+  }, 120_000);
 });

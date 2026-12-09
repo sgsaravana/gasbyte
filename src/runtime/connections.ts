@@ -51,6 +51,7 @@ export interface StreamSelection {
   cursor?: string | null;
   primaryKeys?: string[] | null;
   selectedFields?: string[] | null;
+  columnRenames?: Record<string, string>;
   hashedFields?: string[];
   deleteMode?: "soft" | "hard" | "ignore";
   selected?: boolean;
@@ -148,6 +149,7 @@ export async function refreshCatalog(
     primaryKey: row.primary_keys.length > 0 ? [row.primary_keys] : [],
     cursor: row.cursor_field,
     selectedFields: row.selected_fields,
+    columnRenames: row.column_renames,
     isResumable: row.is_resumable,
     syncMode: { read: row.read_mode, write: row.write_mode },
   }));
@@ -195,6 +197,7 @@ function buildStreamConfig(
       cursor,
       primaryKeys,
       selectedFields: selection.selectedFields ?? null,
+      columnRenames: selection.columnRenames ?? null,
     });
     assertModeSupported(discovered, syncMode);
   } catch (error) {
@@ -217,6 +220,7 @@ function buildStreamConfig(
     cursorField: configured.cursor,
     primaryKeys: configured.primaryKey[0] ?? [],
     selectedFields: configured.selectedFields,
+    columnRenames: configured.columnRenames,
     schema: configured.jsonSchema,
     isResumable: configured.isResumable,
     hashedFields: selection.hashedFields ?? [],

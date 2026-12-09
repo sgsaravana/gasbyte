@@ -1,6 +1,6 @@
 image:
   repository: ghcr.io/sgsaravana/gasbyte
-  tag: "1.1.3"
+  tag: "1.2.0"
   pullPolicy: IfNotPresent
 
 api:

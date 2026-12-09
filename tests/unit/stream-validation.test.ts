@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
+  normalizeSelectedFields,
   splitFields,
   togglePrimaryKeyField,
   validateCatalogChoice,
+  validateColumnMapping,
   validateStreamSettings,
   type StreamValidationInput,
 } from "../../web/src/stream-validation.ts";
@@ -73,5 +75,38 @@ describe("stream validation", () => {
     expect(togglePrimaryKeyField("", "id")).toBe("id");
     expect(togglePrimaryKeyField("id", "tenant")).toBe("id,tenant");
     expect(togglePrimaryKeyField("id,tenant", "id")).toBe("tenant");
+  });
+
+  it("validates destination column names and collisions", () => {
+    const base = {
+      fields: ["id", "name", "updated_at"],
+      selected: ["id", "name", "updated_at"],
+      names: { id: "id", name: "name", updated_at: "updated_at" },
+      required: ["id"],
+    };
+    expect(validateColumnMapping(base)).toEqual([]);
+    expect(validateColumnMapping({ ...base, selected: [] })).toContain("Select at least one column to sync.");
+    expect(validateColumnMapping({ ...base, selected: ["name"] })).toContain(
+      "Required column must stay selected: id.",
+    );
+    expect(validateColumnMapping({ ...base, names: { ...base.names, id: "user-id" } })[0]).toContain(
+      'Destination column for "id"',
+    );
+    expect(validateColumnMapping({ ...base, names: { ...base.names, id: "_meta" } })).toContain(
+      'Destination column "_meta" is reserved.',
+    );
+    expect(validateColumnMapping({ ...base, names: { ...base.names, name: "id" } })).toContain(
+      '"id" and "name" would both write destination column "id".',
+    );
+    expect(validateColumnMapping({ ...base, names: { ...base.names, name: "ID" } })[0]).toContain(
+      "would both write destination column",
+    );
+  });
+
+  it("normalizes an all-fields selection to null", () => {
+    expect(normalizeSelectedFields(null, ["id", "name"])).toBeNull();
+    expect(normalizeSelectedFields(["id", "name"], ["id", "name"])).toBeNull();
+    expect(normalizeSelectedFields(["id"], ["id", "name"])).toEqual(["id"]);
+    expect(normalizeSelectedFields(["removed"], ["id", "name"])).toEqual([]);
   });
 });

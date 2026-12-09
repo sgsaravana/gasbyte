@@ -11,9 +11,10 @@ import {
 import type { ConfiguredStream, ConnectorContext, JsonObject, JsonValue, ReadBatch, StreamState } from "../core/types.ts";
 import { ConnectorError, CancelledError, classifyError, isCancelled, publicError } from "../core/errors.ts";
 import {
-  buildConfiguredStream,
+  destinationStream,
   findStream,
   normalizeSchema,
+  renameRecordData,
   streamDisplayName,
   validateConfiguredStream,
 } from "../core/catalog.ts";
@@ -52,6 +53,10 @@ export interface EngineDeps {
 
 interface SyncTarget {
   stream: ConfiguredStream;
+  /** The same stream with selected keys, primary key and cursor renamed for the destination. */
+  destination: ConfiguredStream;
+  columnRenames: Record<string, string>;
+  hasColumnRenames: boolean;
   label: string;
   hashedFields: string[];
 }
@@ -105,6 +110,7 @@ export function streamFromRow(row: StreamConfigRow): ConfiguredStream {
     primaryKey: row.primary_keys.length > 0 ? [row.primary_keys] : [],
     cursor: row.cursor_field,
     selectedFields: row.selected_fields,
+    columnRenames: row.column_renames,
     isResumable: row.is_resumable,
     hashedFields: row.hashed_fields,
     deleteMode: row.delete_mode,
@@ -201,6 +207,9 @@ export async function runSync(
           }
           return {
             stream,
+            destination: destinationStream(stream),
+            columnRenames: stream.columnRenames ?? {},
+            hasColumnRenames: Object.keys(stream.columnRenames ?? {}).length > 0,
             label: streamKey(stream.namespace, stream.name),
             hashedFields: stream.hashedFields ?? [],
           };
@@ -249,7 +258,7 @@ export async function runSync(
             "INFO",
             `stream ${target.label}: starting ${target.stream.syncMode.read}/${target.stream.syncMode.write} (${totalText})`,
           );
-          await destination.beginStream(resolved.destinationConfig, target.stream, ctx);
+          await destination.beginStream(resolved.destinationConfig, target.destination, ctx);
           begun.push(target);
         }
 
@@ -292,7 +301,8 @@ export async function runSync(
               stream.isResumable,
             );
             // Re-run DDL so new columns exist before this transaction's records land.
-            await destination.beginStream(resolved.destinationConfig, stream, ctx);
+            target.destination = destinationStream(stream);
+            await destination.beginStream(resolved.destinationConfig, target.destination, ctx);
             send("INFO", `stream ${label}: schema evolved`);
           }
           if (batch.records.length > 0) {
@@ -301,7 +311,13 @@ export async function runSync(
                 hashRecordFields(record.data, hashedFields, piiSalt);
               }
             }
-            await destination.writeBatch(resolved.destinationConfig, stream, batch.records, ctx);
+            const destinationRecords = target.hasColumnRenames
+              ? batch.records.map((record) => ({
+                  ...record,
+                  data: renameRecordData(record.data, target.columnRenames),
+                }))
+              : batch.records;
+            await destination.writeBatch(resolved.destinationConfig, target.destination, destinationRecords, ctx);
             batches += 1;
             records += batch.records.length;
             for (const record of batch.records) bytes += jsonByteLength(record.data);
@@ -342,7 +358,7 @@ export async function runSync(
       } finally {
         for (const target of begun.reverse()) {
           try {
-            await destination.finishStream?.(resolved.destinationConfig, target.stream, ctx);
+            await destination.finishStream?.(resolved.destinationConfig, target.destination, ctx);
           } catch (error) {
             if (!failedError) {
               failedError = error;

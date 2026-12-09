@@ -133,7 +133,7 @@ import {
   type RequestAuditUpdate,
 } from "./audit.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
-import { validateConfiguredStream } from "../core/catalog.ts";
+import { normalizeColumnRenames, validateConfiguredStream } from "../core/catalog.ts";
 import { openApiDocument } from "./openapi.ts";
 
 export interface ServerOptions {
@@ -206,6 +206,7 @@ const streamSelectionBody = z.object({
   cursor: z.string().nullable().optional(),
   primaryKeys: z.array(z.string()).nullable().optional(),
   selectedFields: z.array(z.string()).nullable().optional(),
+  columnRenames: z.record(z.string(), z.string().min(1).max(128)).optional(),
   hashedFields: z.array(z.string()).optional(),
   deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
   selected: z.boolean().optional(),
@@ -1083,6 +1084,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         cursor: z.string().nullable().optional(),
         primaryKeys: z.array(z.string()).optional(),
         selectedFields: z.array(z.string()).nullable().optional(),
+        columnRenames: z.record(z.string(), z.string().min(1).max(128)).optional(),
         hashedFields: z.array(z.string()).optional(),
         deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
       })
@@ -1102,6 +1104,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       primaryKey: body.primaryKeys ? [body.primaryKeys] : row.primary_keys.length > 0 ? [row.primary_keys] : [],
       cursor: body.cursor !== undefined ? body.cursor : row.cursor_field,
       selectedFields: body.selectedFields !== undefined ? body.selectedFields : row.selected_fields,
+      columnRenames: body.columnRenames ?? row.column_renames,
       hashedFields: body.hashedFields ?? row.hashed_fields,
       deleteMode: body.deleteMode ?? row.delete_mode,
       isResumable: row.is_resumable,
@@ -1127,6 +1130,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       cursorField: merged.cursor,
       primaryKeys: merged.primaryKey[0] ?? [],
       selectedFields: merged.selectedFields,
+      columnRenames: normalizeColumnRenames(merged.columnRenames),
       hashedFields: merged.hashedFields,
       deleteMode: merged.deleteMode,
     });

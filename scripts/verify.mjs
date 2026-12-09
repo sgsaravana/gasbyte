@@ -62,6 +62,7 @@ for (const file of [
   "documentation/EVENT_TRIGGERS.md",
   "documentation/RELEASE_CHECKLIST.md",
   "documentation/releases/1.1.0.md",
+  "documentation/releases/1.2.0.md",
   "documentation/archive/STABLE_RELEASE_CHECKLIST.md",
 ]) {
   const text = readFileSync(file, "utf8");

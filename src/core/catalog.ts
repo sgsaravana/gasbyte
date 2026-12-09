@@ -16,6 +16,76 @@ const READ_MODES: ReadMode[] = ["full_refresh", "incremental", "cdc"];
 const DEFAULT_READ_MODES: ReadMode[] = ["full_refresh", "incremental"];
 const WRITE_MODES: WriteMode[] = ["append", "overwrite", "append_deduped", "overwrite_deduped"];
 
+/** Columns destinations add themselves; a renamed source column cannot take these names. */
+export const RESERVED_DESTINATION_COLUMNS: Record<string, true> = {
+  _extracted_at: true,
+  _meta: true,
+  _deleted: true,
+  _deleted_at: true,
+  _raw_id: true,
+  _data: true,
+};
+
+/** Portable destination identifier: works for quoted SQL and BigQuery column names. */
+const DESTINATION_COLUMN_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/** Trim targets and drop identity mappings so only real renames are persisted. */
+export function normalizeColumnRenames(
+  renames?: Record<string, string> | null,
+): Record<string, string> {
+  const normalized: Record<string, string> = {};
+  for (const [source, target] of Object.entries(renames ?? {})) {
+    const name = target.trim();
+    if (name === "" || name === source) continue;
+    normalized[source] = name;
+  }
+  return normalized;
+}
+
+/** The stream as destinations see it: selected fields, primary key, cursor and schema keys renamed. */
+export function destinationStream(stream: ConfiguredStream): ConfiguredStream {
+  const renames = stream.columnRenames;
+  if (!renames || Object.keys(renames).length === 0) return stream;
+  const nameFor = (column: string): string => renames[column] ?? column;
+  const selected = stream.selectedFields ? new Set(stream.selectedFields) : null;
+  const properties: Record<string, JsonSchema> = {};
+  for (const [column, schema] of Object.entries(stream.jsonSchema.properties ?? {})) {
+    if (selected && !selected.has(column)) continue;
+    properties[nameFor(column)] = schema;
+  }
+  return {
+    ...stream,
+    jsonSchema: {
+      ...stream.jsonSchema,
+      properties,
+      required: stream.jsonSchema.required
+        ?.filter((column) => !selected || selected.has(column))
+        .map(nameFor),
+    },
+    selectedFields: stream.selectedFields ? stream.selectedFields.map(nameFor) : null,
+    primaryKey: stream.primaryKey.map((set) => set.map(nameFor)),
+    cursor: stream.cursor ? nameFor(stream.cursor) : null,
+    hashedFields: stream.hashedFields?.map(nameFor),
+    columnRenames: {},
+  };
+}
+
+/** Rename record keys for the destination, reusing the input object when nothing changes. */
+export function renameRecordData(
+  data: JsonObject,
+  renames: Record<string, string> | undefined,
+): JsonObject {
+  if (!renames || Object.keys(renames).length === 0) return data;
+  let changed = false;
+  const output: JsonObject = {};
+  for (const [column, value] of Object.entries(data)) {
+    const target = renames[column];
+    if (target !== undefined && target !== column) changed = true;
+    output[target ?? column] = value;
+  }
+  return changed ? output : data;
+}
+
 export function isReadMode(value: string): value is ReadMode {
   return (READ_MODES as string[]).includes(value);
 }
@@ -55,6 +125,7 @@ export function buildConfiguredStream(input: {
   cursor?: string | null;
   primaryKeys?: string[] | null;
   selectedFields?: string[] | null;
+  columnRenames?: Record<string, string> | null;
 }): ConfiguredStream {
   const { discovered } = input;
   const primaryKey = input.primaryKeys ? [input.primaryKeys] : discovered.primaryKey;
@@ -65,6 +136,7 @@ export function buildConfiguredStream(input: {
     primaryKey: primaryKey.filter((set) => set.length > 0),
     cursor: input.cursor ?? null,
     selectedFields: input.selectedFields ?? null,
+    columnRenames: normalizeColumnRenames(input.columnRenames),
     isResumable: discovered.isResumable,
     syncMode: input.syncMode,
   };
@@ -122,6 +194,41 @@ export function validateConfiguredStream(stream: ConfiguredStream): void {
   }
   if (stream.selectedFields && stream.selectedFields.length === 0) {
     throw new ConnectorError("config", `stream ${stream.name}: select at least one field`);
+  }
+  if (stream.columnRenames) {
+    const known = new Set(fieldNames(stream.jsonSchema));
+    const selected = stream.selectedFields ? new Set(stream.selectedFields) : null;
+    for (const [source, target] of Object.entries(stream.columnRenames)) {
+      if (!known.has(source)) {
+        throw new ConnectorError("config", `stream ${stream.name}: renamed field "${source}" does not exist`);
+      }
+      if (selected && !selected.has(source)) {
+        throw new ConnectorError("config", `stream ${stream.name}: renamed field "${source}" must remain selected`);
+      }
+      const name = target.trim();
+      if (!DESTINATION_COLUMN_PATTERN.test(name)) {
+        throw new ConnectorError(
+          "config",
+          `stream ${stream.name}: destination column "${name}" must start with a letter or underscore and contain only letters, numbers, and underscores`,
+        );
+      }
+      if (RESERVED_DESTINATION_COLUMNS[name.toLowerCase()] === true) {
+        throw new ConnectorError("config", `stream ${stream.name}: destination column "${name}" is reserved`);
+      }
+    }
+    const destinationNames = new Map<string, string>();
+    for (const field of selected ?? known) {
+      const destination = stream.columnRenames[field] ?? field;
+      const key = destination.toLowerCase();
+      const previous = destinationNames.get(key);
+      if (previous !== undefined && previous !== field) {
+        throw new ConnectorError(
+          "config",
+          `stream ${stream.name}: fields "${previous}" and "${field}" would both write destination column "${destination}"`,
+        );
+      }
+      destinationNames.set(key, field);
+    }
   }
 }
 
