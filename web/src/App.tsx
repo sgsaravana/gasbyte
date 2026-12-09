@@ -59,7 +59,7 @@ import {
   TableHeader,
   TableRow,
 } from "./components/ui/table.tsx";
-import { ArrowLeft, Bell, ChevronDown, Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound, Webhook } from "lucide-react";
+import { ArrowLeft, Bell, ChevronDown, Eye, Pencil, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound, Webhook } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 import { hashFromRoute, routeFromHash, type Tab } from "./routing.ts";
@@ -2877,6 +2877,145 @@ function BindingPayloadFields(props: {
   );
 }
 
+function BindingDetails(props: {
+  binding: TriggerBinding;
+  trigger: TriggerSummary | undefined;
+}) {
+  const payload = asConfigRecord(props.binding.payload);
+  const templates = asConfigRecord(payload.templates);
+  const vars = asConfigRecord(payload.vars);
+  const messageKey =
+    typeof payload.message_key === "string" && payload.message_key.trim()
+      ? payload.message_key.trim()
+      : "text";
+  const customMessages = Object.keys(templates).length > 0 || payload.template !== undefined;
+  const extraKeys = Object.keys(templates).filter(
+    (key) => key !== "default" && !props.binding.events.includes(key),
+  );
+  const triggerPayload = asConfigRecord(props.trigger?.config.payload);
+  const triggerMode = typeof triggerPayload.mode === "string" ? triggerPayload.mode : "event";
+
+  const renderValue = (value: unknown) =>
+    typeof value === "string" ? (
+      <div className="mt-1 whitespace-pre-wrap break-words text-sm">{value}</div>
+    ) : (
+      <pre className="mt-1 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs">
+        {JSON.stringify(value, null, 2)}
+      </pre>
+    );
+
+  return (
+    <div className="grid gap-4 text-sm">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Trigger</div>
+          <div className="mt-1 font-medium">{props.trigger?.name ?? props.binding.trigger_id}</div>
+          {props.trigger ? (
+            <div className="text-xs text-muted-foreground">
+              {props.trigger.kind} · {props.trigger.enabled ? "enabled" : "disabled"}
+            </div>
+          ) : null}
+        </div>
+        <div>
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Binding</div>
+          <div className="mt-1 font-medium">{props.binding.enabled ? "Enabled" : "Disabled"}</div>
+          <div className="text-xs text-muted-foreground">
+            {customMessages ? "Custom payload messages" : "Using the trigger's default payload"}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Events</div>
+        <div className="mt-1 flex flex-wrap gap-1">
+          {props.binding.events.map((event) => (
+            <UiBadge key={event} variant="secondary" className="font-mono text-[10px]">
+              {event}
+            </UiBadge>
+          ))}
+        </div>
+      </div>
+
+      {props.binding.filters && Object.keys(props.binding.filters).length > 0 ? (
+        <div>
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Filters</div>
+          <pre className="mt-1 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs">
+            {JSON.stringify(props.binding.filters, null, 2)}
+          </pre>
+        </div>
+      ) : null}
+
+      <div>
+        <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          Message attribute
+        </div>
+        <div className="mt-1">
+          <code>{messageKey}</code>{" "}
+          <span className="text-xs text-muted-foreground">
+            top-level JSON field for message strings
+          </span>
+        </div>
+      </div>
+
+      <div>
+        <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Messages</div>
+        <div className="mt-2 grid gap-2">
+          {props.binding.events.map((event) => {
+            const value = templates[event];
+            return (
+              <div key={event} className="rounded-lg border bg-background p-3">
+                <div className="font-mono text-xs font-medium">{event}</div>
+                {value === undefined ? (
+                  <div className="mt-1 text-xs text-muted-foreground">
+                    No exact message; uses a pattern, fallback, or trigger default.
+                  </div>
+                ) : (
+                  renderValue(value)
+                )}
+              </div>
+            );
+          })}
+          {templates.default !== undefined ? (
+            <div className="rounded-lg border bg-background p-3">
+              <div className="font-mono text-xs font-medium">default (fallback)</div>
+              {renderValue(templates.default)}
+            </div>
+          ) : null}
+          {extraKeys.map((key) => (
+            <div key={key} className="rounded-lg border bg-background p-3">
+              <div className="font-mono text-xs font-medium">{key} (pattern)</div>
+              {renderValue(templates[key])}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {Object.keys(vars).length > 0 ? (
+        <div>
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Variables</div>
+          <pre className="mt-1 overflow-auto rounded-lg border bg-muted/40 p-3 font-mono text-xs">
+            {JSON.stringify(vars, null, 2)}
+          </pre>
+        </div>
+      ) : null}
+
+      {!customMessages ? (
+        <div className="rounded-lg border bg-muted/40 p-3">
+          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            Trigger default payload
+          </div>
+          <div className="mt-1 text-xs text-muted-foreground">
+            {triggerMode === "template" ? "JSON template" : "Canonical event envelope"}
+          </div>
+          {triggerMode === "template" && triggerPayload.template !== undefined
+            ? renderValue(triggerPayload.template)
+            : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function TriggerEditor(props: {
   trigger: TriggerSummary | null;
   secrets: SecretInfo[];
@@ -3532,6 +3671,7 @@ function ConnectionNotifications(props: {
   const [addPayloadDraft, setAddPayloadDraft] = useState<BindingPayloadDraft>(emptyPayloadDraft);
   const [editingPayload, setEditingPayload] = useState<string | null>(null);
   const [editPayloadDraft, setEditPayloadDraft] = useState<BindingPayloadDraft>(emptyPayloadDraft);
+  const [viewingDetails, setViewingDetails] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -3611,8 +3751,14 @@ function ConnectionNotifications(props: {
   };
 
   const startEditPayload = (binding: TriggerBinding) => {
+    setViewingDetails(null);
     setEditingPayload(binding.trigger_id);
     setEditPayloadDraft(payloadDraftFromBinding(binding));
+  };
+
+  const toggleDetails = (triggerId: string) => {
+    setEditingPayload(null);
+    setViewingDetails((current) => (current === triggerId ? null : triggerId));
   };
 
   const saveBindingPayload = async (binding: TriggerBinding) => {
@@ -3630,6 +3776,8 @@ function ConnectionNotifications(props: {
   };
 
   const removeBinding = async (triggerId: string) => {
+    const name = triggers.find((trigger) => trigger.id === triggerId)?.name ?? triggerId;
+    if (!window.confirm(`Remove the notification for "${name}" from this connection?`)) return;
     await save(bindings.filter((binding) => binding.trigger_id !== triggerId));
   };
 
@@ -3790,11 +3938,21 @@ function ConnectionNotifications(props: {
                     </div>
                   ) : null}
                 </div>
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-expanded={viewingDetails === binding.trigger_id}
+                    onClick={() => toggleDetails(binding.trigger_id)}
+                  >
+                    <Eye className="h-4 w-4" />
+                    View
+                  </Button>
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={!props.canEdit}
+                    aria-expanded={editingPayload === binding.trigger_id}
                     onClick={() => startEditPayload(binding)}
                   >
                     <Pencil className="h-4 w-4" />
@@ -3833,6 +3991,14 @@ function ConnectionNotifications(props: {
                     </div>
                   </div>
                 ) : null}
+                {viewingDetails === binding.trigger_id ? (
+                  <div className="w-full border-t pt-3">
+                    <BindingDetails
+                      binding={binding}
+                      trigger={triggers.find((trigger) => trigger.id === binding.trigger_id)}
+                    />
+                  </div>
+                ) : null}
               </div>
             ))}
             {bindings.length === 0 ? (
@@ -3854,7 +4020,7 @@ function ConnectionNotifications(props: {
               </div>
             ) : (
               <div className="mt-3 rounded-xl border bg-background p-4">
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="mb-3 grid gap-3 sm:grid-cols-2">
                   <label className="config-field">
                     <span className="field-label">Trigger</span>
                     <SelectField
