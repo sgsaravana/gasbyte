@@ -1,9 +1,13 @@
 # Cluster and authentication test plan
 
-This plan closes the deployment, high-availability, SSO, and staged-observability gates in
-[`STABLE_RELEASE_CHECKLIST.md`](archive/STABLE_RELEASE_CHECKLIST.md). It is written for a machine that can
-reach a Kubernetes cluster and a Google Workspace tenant; it does not require this repository's
-development environment.
+> **Historical target:** This runbook was written for the 1.0 release and remains the manual
+> cluster/SSO procedure. Current 1.1.0 release gates are tracked in
+> [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md). Re-run these gates for 1.1.0 if deployment,
+> identity, or cluster behavior changed.
+
+This plan closes the deployment, high-availability, SSO, and staged-observability gates in the
+archived 1.0 checklist. It is written for a machine that can reach a Kubernetes cluster and a Google
+Workspace tenant; it does not require this repository's development environment.
 
 **Target release:** `1.0.0-beta.14` (image `ghcr.io/sgsaravana/gasbyte:1.0.0-beta.14`)
 

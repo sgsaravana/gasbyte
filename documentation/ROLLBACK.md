@@ -32,6 +32,21 @@ database. New enum-like values (for example a new delete mode) may be unknown to
 new connections or schedules created by it may not be editable until the newer image is restored.
 Treat an image rollback as "stop the incident", then re-upgrade.
 
+### 1.1.0 event-trigger additions
+
+Migrations `017_event_triggers.sql` and `018_event_filters_inbound.sql` add event triggers,
+connection bindings, delivery history, filters, and inbound webhooks. They are additive:
+
+- an older image ignores the new tables and columns;
+- event delivery and inbound webhooks stop after the rollback;
+- legacy alert channels continue through the older code path;
+- trigger definitions and bindings remain in the database and work again after re-upgrade;
+- event, delivery, and inbound request history is operational data and is not part of configuration
+  backups.
+
+Use a database restore only when the new schema itself must be removed. The trigger additions do not
+require a restore for an image-only rollback.
+
 ## Roll back the application image
 
 1. Identify the last known-good tag and confirm it predates any migration you need to undo. A tag that

@@ -2,12 +2,14 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.0.0`. The current release adds API readiness/drain, worker lease-attempt
-fencing, and scheduler advisory-lock failover, alongside data quality checks, dependency-ordered SQL
-transforms, a derived lineage graph with optional standard lineage events, per-connection usage
-reporting, and S3/GCS JSONL object-storage destinations. **293 automated tests across 34 files (263
-pass locally; 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery
-services and run in CI) plus a three-process end-to-end smoke pass.**
+**Status:** `1.1.0`. The current release adds event triggers (durable outbox, connection bindings,
+filters, signed/retried HTTP and chat/incident delivery, object-storage archives, delivery replay,
+and authenticated inbound webhooks) alongside API readiness/drain, worker lease-attempt fencing,
+scheduler advisory-lock failover, data quality checks, dependency-ordered SQL transforms, a derived
+lineage graph with optional standard lineage events, per-connection usage reporting, and S3/GCS
+JSONL object-storage destinations. **325 automated tests across 38 files (295 pass locally; 30
+environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in
+CI) plus a three-process end-to-end smoke pass.**
 
 ---
 
@@ -18,7 +20,7 @@ services and run in CI) plus a three-process end-to-end smoke pass.**
 | Protocol | Versioned record/state messages, line-delimited codec, conformance tests | `src/protocol/` |
 | Domain | Catalogs, stream configuration, mode validation, primary keys, cursors | `src/core/` |
 | Schedules | Manual, interval, and calendar schedules; timezones; missed-run policy | `src/core/schedule.ts` |
-| Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms | `src/db/migrations/` |
+| Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms, event triggers, bindings, deliveries, and inbound webhooks | `src/db/migrations/` |
 | Sync engine | Batch commit, prefetch pipeline, checkpointing, overwrite restart, parallel streams, fail-fast abort, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
 | Queue | Leased jobs, retries, cancellation, priority ordering, depth limit, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
 | Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
@@ -36,7 +38,8 @@ services and run in CI) plus a three-process end-to-end smoke pass.**
 | Data quality | Row count, freshness, null fraction, and duplicate count; thresholds, samples, last-good time, alerts | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
 | SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
 | Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
-| API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
+| Event triggers | Durable outbox and dispatcher; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
+| API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
 | Deployment | Multi-process package and cluster manifests | `deploy/` |
 | Benchmark | Embedded-database throughput harness with peak memory sampling | `scripts/bench.ts` |
 
@@ -61,8 +64,8 @@ services and run in CI) plus a three-process end-to-end smoke pass.**
   deduplicated modes, so repeated append full refreshes remain legal.
 - **Metrics are metadata-derived**, so an API replica reports the whole fleet rather than only its
   own process.
-- **CDC scope.** Postgres logical replication ships in 1.0.0; MySQL/MariaDB binlog CDC is implemented
-  on `feature/mysql-cdc` as a post-1.0 candidate.
+- **CDC scope.** Postgres logical replication and MySQL/MariaDB row-based binlog replication ship in
+  1.1.0.
 - **CDC snapshot handoff.** With no stream checkpoint, the source records the current log position,
   opens a consistent read snapshot, pages each table by primary key, commits, then streams from the
   recorded position. Postgres uses a repeatable-read transaction and advances the logical slot;
@@ -104,6 +107,13 @@ services and run in CI) plus a three-process end-to-end smoke pass.**
   destination table names, and transform models; root transforms are inferred to read all connection
   datasets. Lineage event delivery is best-effort when configured. Usage aggregates jobs and attempts
   in a day window; cost is a flat per-gigabyte estimate when configured.
+- **Event triggers.** Business transitions write an event and matching delivery rows in the same
+  transaction, with a savepoint so trigger bookkeeping cannot roll back a sync. Bindings select
+  events plus optional stream, error-class, and payload filters. Delivery is at least once with
+  exponential retry, dead-letter state, signature headers, delivery history, and replay. Legacy
+  alert channels remain workspace-wide until bound. Inbound webhooks authenticate with a hashed
+  bearer token, deduplicate by idempotency key, and enforce a per-minute rate limit before enqueueing
+  a manual sync.
 
 ---
 
@@ -119,7 +129,7 @@ The project's package scripts run:
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 293 tests across 34 files (263 pass locally, 30 environment-backed tests
+Last run: **type check clean, 325 tests across 38 files (295 pass locally, 30 environment-backed tests
 run in CI), end-to-end smoke pass, UI build passes.**
 
 ### Test coverage
@@ -135,6 +145,11 @@ run in CI), end-to-end smoke pass, UI build passes.**
   soft delete, hard delete, schema evolution, PII hashing, lag metric, refresh, and re-snapshot.
 - Phase 6 tests cover post-sync transform DAG execution, dependent skipping after failure, quality
   samples, lineage graph, usage totals, and lineage event payloads.
+- Event-trigger tests cover the event registry and filters, signature vectors and retry
+  classification, outbox fan-out, connection isolation, legacy fallback, lifecycle and failure
+  events, HTTP retries/tokens/signatures, SSRF blocking, 410 disabling, delivery replay, trigger and
+  binding API validation, RBAC/audit matrices, object-storage target/key handling, inbound token,
+  idempotency, rate limits, and the UI route.
 
 Benchmark results on a 4 vCPU / 3.8 GiB host with an embedded Postgres:
 
@@ -149,8 +164,8 @@ writes and prefetch lift batch 5,000–10,000 to about 49k. The remaining bottle
 construction and destination insertion, not memory. Binary/columnar transport is the next
 optimization path. Capacity guidance is published in [`README.md`](../README.md).
 
-Not executed here: browser interaction, container orchestration, cluster rendering, and identity
-provider integration.
+Not executed here: container orchestration, cluster rendering, and identity-provider integration.
+The web UI was checked manually against the local demo app; there is no automated browser suite.
 
 ---
 
@@ -192,5 +207,5 @@ provider integration.
 7. Add independent transform schedules, an isolated external transform runtime, declarative
    reconciliation, agent integration, identity federation, and browser-driven UI tests.
 
-See [`PLAN.md`](PLAN.md) for sequencing, risks, and the release checklist. See [`PRD.md`](PRD.md) for
-requirements and acceptance criteria.
+See [`PLAN.md`](PLAN.md) for sequencing and risks, [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)
+for the active release gates, and [`PRD.md`](PRD.md) for requirements and acceptance criteria.

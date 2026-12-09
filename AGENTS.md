@@ -11,8 +11,8 @@
 ## Documentation sync
 
 - When a change alters scope, roadmap status, supported matrices, or release gates, update
-  `documentation/PLAN.md`, `documentation/PRD.md`, or `documentation/IMPLEMENTATION.md` in the same
-  change.
+  `documentation/PLAN.md`, `documentation/PRD.md`, `documentation/IMPLEMENTATION.md`, or
+  `documentation/RELEASE_CHECKLIST.md` in the same change.
 - Never present deferred or partially implemented work as stable-release ready.
 
 ## Branches

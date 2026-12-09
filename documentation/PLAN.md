@@ -1,7 +1,9 @@
 # Gasbyte — Project Plan and Roadmap
 
-**Current version:** 1.0.0
-**Current status:** Phase 6 add-on slice implemented  
+**Current version:** 1.1.0
+
+**Current status:** 1.1.0 event-trigger release close-out; final tag and publish pending
+
 **Requirements:** [`PRD.md`](PRD.md)
 
 ## 1. Delivery model
@@ -28,12 +30,16 @@ The core invariants across all phases:
 | P2 | Operational product | Delivered | Scheduler, retries, RBAC, schema policy, alerts, secrets, backup/restore, cluster package |
 | P3 | Connector ecosystem | Delivered | Declarative connector path, custom connector lifecycle, compatibility adapter, certification |
 | P4 | Scale and reliability | Partial | Parallel streams, resumable full refresh, state offload, queue fairness, metrics, benchmark |
-| P5 | Change data capture and schema evolution | Partial | Native relational CDC for Postgres in 1.0; MySQL binlog CDC post-1.0; snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
-| P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting |
+| P5 | Change data capture and schema evolution | Partial | Postgres logical replication and MySQL/MariaDB binlog CDC delivered; snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
+| P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting, event triggers |
 
-## 3. Current release — 1.0.0
+## 3. Current release — 1.1.0
 
 ### Delivered
+
+- Event triggers: durable event outbox, connection-scoped bindings, lifecycle and post-load events,
+  filters, signed/retried HTTP and chat/incident delivery, object-storage JSONL archives, delivery
+  visibility and replay, and authenticated inbound webhooks with idempotency and rate limits.
 
 - Durable queue, leases, retries, cancellation, timeouts, and job history.
 - API readiness/drain, worker lease-attempt fencing, and scheduler advisory-lock failover.
@@ -44,9 +50,8 @@ The core invariants across all phases:
 - Full-refresh and incremental reads; append, overwrite, and deduplicated writes.
 - Resumable full refresh for declarative sources; large-state offload.
 - CDC with snapshot handoff, commit-ordered log position advancement, delete policies, additive
-  schema evolution, and lag reporting for Postgres logical replication.
-- Post-1.0 candidate: MySQL/MariaDB binlog CDC is implemented on `feature/mysql-cdc`; it is not
-  part of the 1.0.0 release.
+  schema evolution, and lag reporting for Postgres logical replication and MySQL/MariaDB row-based
+  binlog replication.
 - CDC log-retention, slot/binlog, and privilege preflight with remediation text.
 - Source-to-destination type-mapping matrix for the supported pairs.
 - PII field hashing.
@@ -61,16 +66,17 @@ The core invariants across all phases:
 | Gate | Result |
 |---|---|
 | Type check | clean |
-| Automated suite | 293 tests across 34 files; 263 pass locally, 30 need live database services and run in CI |
+| Automated suite | 325 tests across 38 files; 295 pass locally, 30 need live database services and run in CI |
 | End-to-end smoke | pass |
 | Production UI build | pass |
 | Deployment manifest parse | pass |
 | Documentation links | pass |
-| Version references | pass (`node scripts/verify.mjs` at `1.0.0`) |
+| Version references | pass (`node scripts/verify.mjs` at `1.1.0`) |
 
-The current validation environment has no browser, container daemon, cluster, external identity
-provider, or streaming service. Those surfaces are represented by builds, parsed manifests, and unit
-or integration tests where possible; they are not claimed as visually or operationally verified.
+The current validation environment has no container daemon, cluster, external identity provider, or
+streaming service. Browser checks use the local demo app. Cluster, SSO, and published-image surfaces
+are represented by builds, parsed manifests, and unit or integration tests where possible; they are
+not claimed as operationally verified.
 
 ## 4. Remaining work
 
@@ -78,7 +84,6 @@ or integration tests where possible; they are not claimed as visually or operati
 
 | Work | Priority | Dependency | Acceptance |
 |---|---|---|---|
-| MySQL CDC engine | High | Binlog reader (`source-mysql-cdc`) | Implemented on `feature/mysql-cdc` post-1.0: row-based snapshot plus streaming changes, deletes, GTID or file/position resume, and additive schema changes |
 | Additional relational CDC engines | Medium | Engine-specific reader or runtime | Snapshot plus streaming changes, deletes, and schema changes for SQL Server/Oracle and other engines |
 | Additional document-store CDC engine | Medium | Engine-specific reader | Snapshot and change stream with resume |
 | Replay from a chosen position or timestamp | Medium | Historical diff surface | Replay reproduces deduplicated state; dry-run diff available |
@@ -104,7 +109,7 @@ or integration tests where possible; they are not claimed as visually or operati
 |---|---|---|---|
 | External transform runner | Medium | Isolated runtime | Project build runs after sync; failures reported separately |
 | Independent transform scheduling | Medium | Transform scheduler | Models run without a preceding sync |
-| Event triggers | High | Durable event outbox and delivery dispatcher | Sync lifecycle and post-load events delivered at least once to scoped webhook, chat, and incident sinks with signatures, retries, delivery visibility, and replay; see [`EVENT_TRIGGERS.md`](EVENT_TRIGGERS.md) |
+| Event triggers | High | Durable event outbox and delivery dispatcher | **Delivered in 1.1.0:** sync lifecycle and post-load events delivered at least once to scoped webhook, chat, incident, and object-storage sinks with signatures, retries, filters, delivery visibility, replay, and inbound webhooks; see [`EVENT_TRIGGERS.md`](EVENT_TRIGGERS.md) |
 | Data contracts | Low | Schema registry or local contract store | Violation blocks promotion |
 | Agent integration protocol | Medium | API capability surface | List failed runs, inspect schema, and trigger retry |
 | Reverse extract/load | Low | Destination-side reader | One destination adapter reused with field mapping |
@@ -122,7 +127,7 @@ or integration tests where possible; they are not claimed as visually or operati
 2. **Remove operational limits:** multi-workspace isolation, HA failover, and cluster runner.
 3. **Improve throughput:** binary transport and set-based destination writes against a controlled
    benchmark.
-4. **Ship add-ons by user pull:** event triggers, transform runtime, contracts, agent integration,
+4. **Ship remaining add-ons by user pull:** transform runtime, contracts, agent integration,
    reverse load, streaming destinations, declarative reconciliation, identity federation, edge
    packaging, additional destinations.
 5. **Only then** pursue low-priority billing-grade metering and credit estimation.
@@ -152,6 +157,8 @@ or integration tests where possible; they are not claimed as visually or operati
 - No tracked document names a third-party provider or competing tool.
 
 ## 8. Release checklist
+
+The active release gates and evidence live in [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).
 
 1. Update version across package metadata, API health, API document, CLI, UI, and cluster package.
 2. Run type check.
