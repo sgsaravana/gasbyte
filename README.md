@@ -2,10 +2,10 @@
 
 Self-hosted data-movement control plane for batch and change-data-capture pipelines. The project
 combines a durable scheduler and queue, a versioned connector protocol, crash-safe stream state,
-schema policy, change data capture, data quality checks, SQL transforms, lineage, and usage
-reporting.
+schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
+and event triggers.
 
-**Status:** `1.0.0`. The automated suite has 293 tests across 34 files; 263 pass locally and the 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.1.0`. The automated suite has 325 tests across 38 files; 295 pass locally and the 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -26,9 +26,9 @@ reporting.
   Deduplicated write modes are not supported.
 - Destination-committed checkpoints; interrupted full refreshes resume when safe, while overwrite
   runs restart from the beginning.
-- Change data capture: Postgres logical replication in 1.0; MySQL/MariaDB row-based binlog on
-  `feature/mysql-cdc` (post-1.0). Consistent snapshot handoff, bounded streaming runs, commit-ordered
-  cursor advancement, delete policies, additive schema changes, and lag reporting. Postgres requires
+- Change data capture: Postgres logical replication and MySQL/MariaDB row-based binlog replication.
+  Consistent snapshot handoff, bounded streaming runs, commit-ordered cursor advancement, delete
+  policies, additive schema changes, and lag reporting. Postgres requires
   `wal_level=logical` plus a publication/slot; MySQL requires `log_bin`, `binlog_format=ROW`,
   `binlog_row_image=FULL`, and replication privileges. Preflight reports missing prerequisites with
   remediation text.
@@ -41,8 +41,14 @@ reporting.
 - Manual, interval, and calendar schedules with leader election and stale-run policy; the cron
   editor previews the next five runs and uses a grouped IANA timezone picker.
 - Schema policy per connection: manual approval, additive propagation, or pause on change.
-- Alert delivery for failed jobs, schema changes, paused connections, successful syncs, quality
-  failures, and transform failures.
+- Event triggers for queued, started, retrying, succeeded, failed, and cancelled syncs plus quality,
+  transform, schema, connection, and CDC events. Reusable trigger definitions, connection bindings,
+  filters, signed HTTP/chat/incident delivery, object-storage JSONL archives, delivery history, and
+  replay.
+- Authenticated inbound webhooks that enqueue a sync with a hashed token, idempotency key, and
+  per-minute rate limit.
+- Legacy alert delivery for failed jobs, schema changes, paused connections, successful syncs,
+  quality failures, and transform failures.
 - Encrypted secrets with optional descriptions, value-updated-by/at details, reference resolution,
   and log redaction.
 - Backup and restore of configuration, secrets, checkpoints, quality checks, and transform models.
@@ -427,11 +433,10 @@ The repository's package scripts cover:
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **195 pass locally plus 18 live-service tests in CI**,
+Current results: type check clean, **295 pass locally; 30 live-service tests run in CI**,
 **end-to-end smoke pass**, **process-level HA kill/failover pass**, production UI build passes. The
-benchmark harness reports 26,975–29,343 rows/s for 100k rows on the 4 vCPU reference host, with
-roughly 135–136 MB peak process memory; see
-[Performance and capacity](#performance-and-capacity).
+benchmark harness reports 26k–49k rows/s for 100k rows on the 4 vCPU reference host, with roughly
+112–150 MB peak process memory; see [Performance and capacity](#performance-and-capacity).
 
 ---
 
@@ -444,6 +449,9 @@ roughly 135–136 MB peak process memory; see
   arbitrary position, and multiple active change streams per connection remain future work.
 - SQL transforms and quality checks currently target the Postgres destination and run after a sync or
   on demand; the MySQL and BigQuery destinations are sync-only for now.
+- Event-trigger email/SMTP and message-broker sinks are not implemented. Delivery is at least once
+  with no strict ordering guarantee; consumers should deduplicate by event ID. Inbound webhooks start
+  a sync but do not accept record payloads.
 - A transform or quality failure is recorded and alerted, but the data-load job remains successful.
 - Quality failure samples may contain source data; access is workspace-scoped, and field redaction is
   future work.
@@ -469,9 +477,13 @@ will be triaged and addressed as soon as possible.
 ## Documentation
 
 - [`PRD.md`](documentation/PRD.md) — product requirements and acceptance criteria.
-- [`PLAN.md`](documentation/PLAN.md) — phase status, remaining roadmap, risks, and release checklist.
+- [`PLAN.md`](documentation/PLAN.md) — phase status, remaining roadmap, and risks.
+- [`RELEASE_CHECKLIST.md`](documentation/RELEASE_CHECKLIST.md) — active 1.1.0 release gates and evidence.
+- [`releases/1.1.0.md`](documentation/releases/1.1.0.md) — draft 1.1.0 release notes.
 - [`STABLE_RELEASE_CHECKLIST.md`](documentation/archive/STABLE_RELEASE_CHECKLIST.md) — archived
   release evidence and gates for the 1.0 release.
+- [`EVENT_TRIGGERS.md`](documentation/EVENT_TRIGGERS.md) — event-trigger design, delivery semantics,
+  filters, and inbound webhooks.
 - [`ROLLBACK.md`](documentation/ROLLBACK.md) — image, configuration, and schema rollback behavior and limits.
 - [`TEST_PLAN.md`](documentation/TEST_PLAN.md) — cluster, HA, Google Workspace, and staged-observability runbook.
 

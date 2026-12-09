@@ -1,7 +1,7 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.0.0
-**Status:** implemented through the current add-on slice  
+**Version:** 1.1.0
+**Status:** implemented through the current add-on slice
 **License:** Apache-2.0
 
 ## 1. Product statement
@@ -97,7 +97,7 @@ semantics, and first-class operator controls.
 - Emit inserts, updates, and deletes with enough metadata to apply configurable delete behavior.
 - Detect relation/schema changes and update destination structure before records that need it.
 - Bound each run by a target position plus idle timeout so CDC fits the durable job model.
-- Support Postgres logical replication; MySQL/MariaDB row-based binlog CDC is post-1.0.
+- Support Postgres logical replication and MySQL/MariaDB row-based binlog CDC.
 - Support multiple active CDC streams per connection over one shared replication stream (a Postgres
   publication/slot or one MySQL binlog connection).
 
@@ -128,9 +128,9 @@ semantics, and first-class operator controls.
 
 - REST API with token authentication and role-based access.
 - Web UI for connections, stream editing, schedules, schema review, jobs, logs, quality, transforms,
-  and usage.
+  usage, event triggers, delivery history, and inbound webhooks.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
-  lineage, and administrative backup/restore.
+  lineage, event triggers, and administrative backup/restore.
 - Migration-based schema management.
 - Encrypted secrets with `secret://` references and redaction in logs.
 - Audit events for mutating operations.
@@ -141,6 +141,23 @@ semantics, and first-class operator controls.
 - A compose-style deployment for the control plane and workers.
 - A cluster package with separate API, worker, and scheduler workloads.
 - External relational database for platform metadata.
+
+### 6.10 Event triggers
+
+- Emit lifecycle events for queued, started, retrying, succeeded, failed, cancelled, and
+  lease-expired syncs, plus post-load quality, transform, schema, connection, and CDC events.
+- Store reusable trigger definitions separately from connection bindings. A connection selects which
+  events and filters use each trigger.
+- Deliver at least once with durable outbox records, exponential retry, dead-letter visibility, and
+  manual replay.
+- Support generic HTTP, chat incoming webhooks, incident event APIs, and object-storage JSONL
+  archives.
+- Support optional bearer/header tokens, query parameters, headers, payload templates, HMAC
+  signatures, SSRF policy, and encrypted secret references.
+- Filter bindings by stream, error class, or payload path/value.
+- Provide authenticated inbound webhooks that enqueue a sync with a hashed token, idempotency key,
+  per-minute rate limit, enabled state, and audit trail.
+- Preserve the legacy alerts API, CLI, and workspace-wide alert-channel behavior until migrated.
 
 ## 7. Non-functional requirements
 
@@ -166,7 +183,8 @@ semantics, and first-class operator controls.
 
 ## 9. Release policy
 
-Versions are semantic; `1.0.0` is the first stable release. A release requires:
+Versions are semantic; `1.0.0` is the first stable release and `1.1.0` is the current
+backward-compatible feature release. A release requires:
 
 1. type checking;
 2. the full automated suite;
@@ -177,7 +195,8 @@ Versions are semantic; `1.0.0` is the first stable release. A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.0.0` build passes the above gates with 293 automated tests across 34 files (263 pass
-locally; 30 environment-backed tests run in CI). It implements batch and
-CDC ingestion for the relational path, quality checks, SQL transforms, lineage, and usage reporting.
-The remaining scope is tracked in [`PLAN.md`](PLAN.md).
+The current `1.1.0` build passes the above gates with 325 automated tests across 38 files (295 pass
+locally; 30 environment-backed tests run in CI). It implements batch and CDC ingestion for the
+relational path, quality checks, SQL transforms, lineage, usage reporting, and event triggers with
+inbound webhooks. The remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
+[`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

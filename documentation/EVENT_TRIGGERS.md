@@ -1,9 +1,11 @@
 # Event Triggers — Research, Requirements, and Implementation Plan
 
-**Status:** Research proposal; not implemented  
-**Target:** post-1.0 minor release  
-**Related:** [`PRD.md`](PRD.md) §6.2, §6.5, §6.6, §6.7; [`PLAN.md`](PLAN.md) §4.3;
-[`IMPLEMENTATION.md`](IMPLEMENTATION.md) §1
+**Status:** Implemented in `1.1.0` (phases 1–5)
+
+**Target:** `1.1.0`
+
+**Related:** [`PRD.md`](PRD.md) §6.10; [`PLAN.md`](PLAN.md) §4.3;
+[`IMPLEMENTATION.md`](IMPLEMENTATION.md) §1; [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)
 
 ## 1. Summary
 
