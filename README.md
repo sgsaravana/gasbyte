@@ -33,8 +33,9 @@ and event triggers.
   `binlog_row_image=FULL`, and replication privileges. Preflight reports missing prerequisites with
   remediation text.
 - Per-stream advanced column configuration: select which source columns to sync and rename any
-  selected column for the destination. Defaults stay all-columns with identity names; renamed
-  primary keys work with deduplicated writes and deletes, and destination DDL remains additive.
+  selected column for the destination, while choosing streams or after configuration. Defaults stay
+  all-columns with identity names; renamed primary keys work with deduplicated writes and deletes,
+  and destination DDL remains additive.
 - Optional field hashing before raw and typed writes.
 - Per-stream refresh: clear destination data, reset state, and re-snapshot.
 

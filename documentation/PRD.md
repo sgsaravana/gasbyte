@@ -69,8 +69,9 @@ semantics, and first-class operator controls.
 - Require a primary key for deduplicated and CDC modes.
 - Persist per-stream state independently.
 - Allow field selection, per-column destination renaming, cursor selection, primary-key selection,
-  and stream enable/disable. All columns stay selected with identity names unless the operator
-  changes them.
+  and stream enable/disable. Column selection and renaming are available while choosing streams
+  during connection creation or addition, as well as after configuration. All columns stay selected
+  with identity names unless the operator changes them.
 - Validate mode combinations before writing configuration or starting a run.
 
 ### 6.2 Runtime

@@ -217,17 +217,34 @@ describe("REST API", () => {
       url: "/api/connections/api-sync/streams",
       headers: auth,
       payload: {
-        streams: [{ namespace: "src", stream: "api_extra", read: "full_refresh", write: "append" }],
+        streams: [
+          {
+            namespace: "src",
+            stream: "api_extra",
+            read: "full_refresh",
+            write: "append",
+            selectedFields: ["id", "label"],
+            columnRenames: { label: "title" },
+          },
+        ],
       },
     });
     expect(add.statusCode).toBe(201);
     expect((await json(add)).added).toEqual(["src.api_extra"]);
 
     const bundle = await app.inject({ method: "GET", url: "/api/connections/api-sync", headers: auth });
-    const streams = (await json(bundle)).streams as Array<{ namespace: string; stream: string; selected: boolean }>;
-    expect(streams.some((stream) => stream.namespace === "src" && stream.stream === "api_extra" && stream.selected)).toBe(
-      true,
+    const streams = (await json(bundle)).streams as Array<{
+      namespace: string;
+      stream: string;
+      selected: boolean;
+      selected_fields: string[] | null;
+      column_renames: Record<string, string>;
+    }>;
+    const added = streams.find(
+      (stream) => stream.namespace === "src" && stream.stream === "api_extra" && stream.selected,
     );
+    expect(added?.selected_fields).toEqual(["id", "label"]);
+    expect(added?.column_renames).toEqual({ label: "title" });
 
     const duplicate = await app.inject({
       method: "POST",

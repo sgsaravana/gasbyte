@@ -78,6 +78,13 @@ interface StreamChoice {
   write: string;
   cursor: string;
   pk: string;
+  selectedFields: string[] | null;
+  columnRenames: Record<string, string>;
+}
+
+interface ColumnSelection {
+  selectedFields: string[] | null;
+  columnRenames: Record<string, string>;
 }
 
 function keyOf(stream: { namespace: string; name: string }): string {
@@ -96,6 +103,57 @@ function defaultStreamChoice(stream: StreamSchema, enabled = false): StreamChoic
     write: read === "cdc" ? "append_deduped" : "append",
     cursor: stream.cursorFields[0] ?? "",
     pk: flattenPk(stream.primaryKey),
+    selectedFields: null,
+    columnRenames: {},
+  };
+}
+
+function requiredColumnsForChoice(choice: StreamChoice): string[] {
+  return [...new Set([...splitFields(choice.pk), choice.cursor.trim()].filter(Boolean))];
+}
+
+/** Resolve the effective column selection, forcing cursor and primary-key columns. */
+function streamColumnState(stream: StreamSchema, choice: StreamChoice): {
+  fields: string[];
+  selectedFields: string[] | null;
+  columnRenames: Record<string, string>;
+  errors: string[];
+} {
+  const fields = Object.keys(stream.jsonSchema.properties ?? {});
+  const required = requiredColumnsForChoice(choice).filter((field) => fields.includes(field));
+  const chosen =
+    choice.selectedFields === null ? fields : fields.filter((field) => choice.selectedFields!.includes(field));
+  const selected = fields.filter((field) => chosen.includes(field) || required.includes(field));
+  const names = Object.fromEntries(fields.map((field) => [field, choice.columnRenames[field] ?? field]));
+  return {
+    fields,
+    selectedFields: selected.length === fields.length ? null : selected,
+    columnRenames: columnRenamesForSelection(fields, selected, names),
+    errors: validateColumnMapping({ fields, selected, names, required }),
+  };
+}
+
+function validateStreamChoice(stream: StreamSchema, choice: StreamChoice): string[] {
+  return [...validateCatalogChoice(stream, choice), ...streamColumnState(stream, choice).errors];
+}
+
+function streamSelectionFor(
+  stream: StreamSchema,
+  choice: StreamChoice,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const columns = streamColumnState(stream, choice);
+  const primaryKeys = splitFields(choice.pk);
+  return {
+    namespace: stream.namespace,
+    stream: stream.name,
+    read: choice.read,
+    write: choice.write,
+    ...(choice.read === "incremental" ? { cursor: choice.cursor || null } : {}),
+    ...(primaryKeys.length > 0 ? { primaryKeys } : {}),
+    selectedFields: columns.selectedFields,
+    columnRenames: columns.columnRenames,
+    ...extra,
   };
 }
 
@@ -1154,7 +1212,7 @@ function NewConnection(props: {
     ...(catalog !== null && destinationId === "" ? ["Destination is required."] : []),
     ...(catalog !== null && selected === 0 ? ["Select at least one stream."] : []),
     ...enabledStreams.flatMap((stream) =>
-      validateCatalogChoice(stream, choices[keyOf(stream)]!).map((message) => `${keyOf(stream)}: ${message}`),
+      validateStreamChoice(stream, choices[keyOf(stream)]!).map((message) => `${keyOf(stream)}: ${message}`),
     ),
   ];
 
@@ -1166,18 +1224,7 @@ function NewConnection(props: {
       }
       const streams = (catalog?.streams ?? [])
         .filter((stream) => choices[keyOf(stream)]?.enabled)
-        .map((stream) => {
-          const choice = choices[keyOf(stream)]!;
-          const primaryKeys = splitFields(choice.pk);
-          return {
-            namespace: stream.namespace,
-            stream: stream.name,
-            read: choice.read,
-            write: choice.write,
-            ...(choice.read === "incremental" ? { cursor: choice.cursor || null } : {}),
-            ...(primaryKeys.length > 0 ? { primaryKeys } : {}),
-          };
-        });
+        .map((stream) => streamSelectionFor(stream, choices[keyOf(stream)]!));
       if (!name || !sourceId || !destinationId || streams.length === 0) {
         throw new Error("name, source, destination and at least one stream are required");
       }
@@ -1252,7 +1299,13 @@ function NewConnection(props: {
         {catalog ? <span className="text-sm text-muted-foreground">{catalog.streams.length} streams found</span> : null}
       </div>
       {catalog ? (
-        <StreamPicker streams={catalog.streams} choices={choices} setChoices={setChoices} />
+        <StreamPicker
+          streams={catalog.streams}
+          choices={choices}
+          setChoices={setChoices}
+          busy={busy}
+          columnFooterNote="Column settings apply when you create the connection."
+        />
       ) : (
         <p className="py-10 text-center text-muted-foreground">Choose a source, then discover its streams.</p>
       )}
@@ -1283,7 +1336,10 @@ function StreamPicker(props: {
   streams: StreamSchema[];
   choices: Record<string, StreamChoice>;
   setChoices: (update: (previous: Record<string, StreamChoice>) => Record<string, StreamChoice>) => void;
+  busy?: boolean;
+  columnFooterNote?: string;
 }) {
+  const [columnDialogKey, setColumnDialogKey] = useState<string | null>(null);
   const update = (key: string, patch: Partial<StreamChoice>) => {
     props.setChoices((previous) => {
       const current = previous[key]!;
@@ -1307,6 +1363,10 @@ function StreamPicker(props: {
       return next;
     });
   };
+  const columnStream = columnDialogKey
+    ? props.streams.find((stream) => keyOf(stream) === columnDialogKey)
+    : undefined;
+  const columnChoice = columnDialogKey ? props.choices[columnDialogKey] : undefined;
   return (
     <div className="stream-picker">
       <div className="streams">
@@ -1321,13 +1381,15 @@ function StreamPicker(props: {
               <TableHead>Write</TableHead>
               <TableHead>Cursor</TableHead>
               <TableHead>Primary key</TableHead>
+              <TableHead>Columns</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {props.streams.map((stream) => {
               const key = keyOf(stream);
               const choice = props.choices[key]!;
-              const errors = choice.enabled ? validateCatalogChoice(stream, choice) : [];
+              const columns = streamColumnState(stream, choice);
+              const errors = choice.enabled ? validateStreamChoice(stream, choice) : [];
               return (
                 <Fragment key={key}>
                   <TableRow>
@@ -1370,10 +1432,32 @@ function StreamPicker(props: {
                       onChange={(value) => update(key, { pk: value })}
                     />
                   </TableCell>
+                  <TableCell>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-w-[155px] justify-between gap-2"
+                      title="Advanced column configuration"
+                      aria-label={`Advanced column configuration for ${key}`}
+                      disabled={props.busy}
+                      onClick={() => setColumnDialogKey(key)}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Columns3 className="h-4 w-4 shrink-0" />
+                        <span className="truncate">
+                          {columns.selectedFields === null
+                            ? `All ${columns.fields.length} columns`
+                            : `${columns.selectedFields.length} of ${columns.fields.length} columns`}
+                        </span>
+                      </span>
+                      <ChevronDown className="h-4 w-4 shrink-0" />
+                    </Button>
+                  </TableCell>
                 </TableRow>
                 {errors.length > 0 ? (
                   <TableRow>
-                    <TableCell colSpan={6}>
+                    <TableCell colSpan={7}>
                       <p className="error small">{errors.join(" ")}</p>
                     </TableCell>
                   </TableRow>
@@ -1384,6 +1468,25 @@ function StreamPicker(props: {
           </TableBody>
         </Table>
       </div>
+      {columnStream && columnChoice && columnDialogKey ? (
+        <ColumnConfigDialog
+          key={columnDialogKey}
+          namespace={columnStream.namespace}
+          stream={columnStream.name}
+          jsonSchema={columnStream.jsonSchema}
+          selectedFields={columnChoice.selectedFields}
+          columnRenames={columnChoice.columnRenames}
+          requiredFields={requiredColumnsForChoice(columnChoice)}
+          busy={props.busy}
+          applyLabel="Apply columns"
+          footerNote={props.columnFooterNote ?? "Column settings apply when you add the stream."}
+          onClose={() => setColumnDialogKey(null)}
+          onApply={(selection) => {
+            update(columnDialogKey, selection);
+            setColumnDialogKey(null);
+          }}
+        />
+      ) : null}
       <ModeGuide />
     </div>
   );
@@ -2600,7 +2703,7 @@ function AddStreamsPanel(props: {
   const formErrors = [
     ...(selected === 0 ? ["Select at least one stream."] : []),
     ...enabledStreams.flatMap((stream) =>
-      validateCatalogChoice(stream, choices[keyOf(stream)]!).map((message) => `${keyOf(stream)}: ${message}`),
+      validateStreamChoice(stream, choices[keyOf(stream)]!).map((message) => `${keyOf(stream)}: ${message}`),
     ),
   ];
 
@@ -2610,19 +2713,7 @@ function AddStreamsPanel(props: {
       if (formErrors.length > 0) throw new Error(formErrors.join(" "));
       const streams = props.streams
         .filter((stream) => choices[keyOf(stream)]?.enabled)
-        .map((stream) => {
-          const choice = choices[keyOf(stream)]!;
-          const primaryKeys = splitFields(choice.pk);
-          return {
-            namespace: stream.namespace,
-            stream: stream.name,
-            read: choice.read,
-            write: choice.write,
-            ...(choice.read === "incremental" ? { cursor: choice.cursor || null } : {}),
-            ...(primaryKeys.length > 0 ? { primaryKeys } : {}),
-            selected: true,
-          };
-        });
+        .map((stream) => streamSelectionFor(stream, choices[keyOf(stream)]!, { selected: true }));
       if (streams.length === 0) throw new Error("select at least one stream");
       await api(`/connections/${props.connectionId}/streams`, {
         method: "POST",
@@ -2649,9 +2740,10 @@ function AddStreamsPanel(props: {
       ) : (
         <>
           <p className="muted small">
-            Select tables to add. The list is refreshed from the source when you open this panel.
+            Select tables to add and optionally choose or rename columns before adding. The list is
+            refreshed from the source when you open this panel.
           </p>
-          <StreamPicker streams={props.streams} choices={choices} setChoices={setChoices} />
+          <StreamPicker streams={props.streams} choices={choices} setChoices={setChoices} busy={busy} />
           {formErrors.length > 0 ? (
             <div className="error small">
               <p>Fix the following before adding streams:</p>
@@ -4602,6 +4694,215 @@ function ConnectionDetail(props: {
   );
 }
 
+function ColumnConfigDialog(props: {
+  namespace: string;
+  stream: string;
+  jsonSchema: StreamConfigRow["schema"];
+  selectedFields: string[] | null;
+  columnRenames: Record<string, string>;
+  requiredFields: string[];
+  busy?: boolean;
+  applyDisabled?: boolean;
+  applyLabel: string;
+  footerNote: string;
+  onClose: () => void;
+  onApply: (selection: ColumnSelection) => void;
+}) {
+  const fields = useMemo(() => Object.keys(props.jsonSchema.properties ?? {}), [props.jsonSchema]);
+  const [selectedColumns, setSelectedColumns] = useState<string[] | null>(props.selectedFields);
+  const [columnNames, setColumnNames] = useState<Record<string, string>>(() =>
+    Object.fromEntries(fields.map((field) => [field, props.columnRenames[field] ?? field])),
+  );
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") props.onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [props.onClose]);
+
+  const requiredFields = useMemo(() => {
+    const required = new Set(props.requiredFields);
+    return fields.filter((field) => required.has(field));
+  }, [fields, props.requiredFields]);
+  const selectedColumnsForSync = useMemo(() => {
+    const chosen = selectedColumns === null ? fields : fields.filter((field) => selectedColumns.includes(field));
+    return fields.filter((field) => chosen.includes(field) || requiredFields.includes(field));
+  }, [fields, selectedColumns, requiredFields]);
+  const columnRenames = useMemo(
+    () => columnRenamesForSelection(fields, selectedColumnsForSync, columnNames),
+    [fields, selectedColumnsForSync, columnNames],
+  );
+  const mappingErrors = validateColumnMapping({
+    fields,
+    selected: selectedColumnsForSync,
+    names: columnNames,
+    required: requiredFields,
+  });
+  const renamedCount = Object.keys(columnRenames).length;
+
+  const toggleColumn = (field: string, checked: boolean): void => {
+    const next = new Set(selectedColumnsForSync);
+    if (checked) next.add(field);
+    else next.delete(field);
+    const columns = fields.filter((entry) => next.has(entry));
+    setSelectedColumns(columns.length === fields.length ? null : columns);
+  };
+  const resetColumnNames = (): void => {
+    setColumnNames(Object.fromEntries(fields.map((field) => [field, field])));
+  };
+  const apply = (): void => {
+    if (props.applyDisabled || mappingErrors.length > 0) return;
+    props.onApply({
+      selectedFields: selectedColumnsForSync.length === fields.length ? null : selectedColumnsForSync,
+      columnRenames,
+    });
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) props.onClose();
+      }}
+    >
+      <div className="absolute inset-0 bg-black/40" aria-hidden="true" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Advanced column configuration for ${props.namespace}.${props.stream}`}
+        className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-card shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-4 border-b p-5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-base font-semibold">
+              <Columns3 className="h-4 w-4 text-muted-foreground" />
+              Advanced column configuration
+            </div>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              {props.namespace}.{props.stream} · choose the source columns to sync. Destination names
+              default to the source name; rename any column that should land under a different name.
+            </p>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Close column configuration"
+            onClick={props.onClose}
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-medium">Columns</span>
+            <div className="flex flex-wrap items-center gap-1">
+              <Button size="sm" variant="outline" disabled={props.busy} onClick={() => setSelectedColumns(null)}>
+                Select all
+              </Button>
+              <Button size="sm" variant="ghost" disabled={props.busy} onClick={resetColumnNames}>
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset names
+              </Button>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border bg-card">
+            <div className="grid grid-cols-[1.25rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-3 border-b bg-muted/40 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span />
+              <span>Source column</span>
+              <span />
+              <span>Destination column</span>
+            </div>
+            {fields.length === 0 ? (
+              <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+                This stream has no discovered columns yet.
+              </p>
+            ) : (
+              <div className="divide-y">
+                {fields.map((field) => {
+                  const checked = selectedColumnsForSync.includes(field);
+                  const required = requiredFields.includes(field);
+                  const property = props.jsonSchema.properties?.[field];
+                  const type = Array.isArray(property?.type) ? property.type.join(" | ") : property?.type;
+                  const detail = [type, property?.format].filter(Boolean).join(" · ");
+                  return (
+                    <div
+                      key={field}
+                      className="grid grid-cols-[1.25rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-3 px-3 py-2"
+                    >
+                      <Checkbox
+                        checked={checked}
+                        disabled={props.busy || required}
+                        className={required ? "disabled:opacity-100" : undefined}
+                        title={required ? "Required by the cursor or primary key" : undefined}
+                        aria-label={`Sync column ${field}`}
+                        onCheckedChange={(value) => toggleColumn(field, value === true)}
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-sm">{field}</div>
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {detail || "any type"}
+                          {required ? " · required" : ""}
+                        </div>
+                      </div>
+                      <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                      <Input
+                        value={columnNames[field] ?? field}
+                        disabled={props.busy}
+                        placeholder={field}
+                        aria-label={`Destination name for ${field}`}
+                        title={required ? "Keep this name stable while quality checks or transforms use it" : undefined}
+                        className={`h-8 font-mono text-sm ${checked ? "" : "text-muted-foreground"}`}
+                        onChange={(event) =>
+                          setColumnNames((previous) => ({ ...previous, [field]: event.target.value }))
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-muted-foreground">
+              {selectedColumnsForSync.length} of {fields.length} columns will be synced
+              {renamedCount > 0 ? `; ${renamedCount} renamed` : ""}.
+            </span>
+            {mappingErrors.length > 0 ? (
+              <span className="text-destructive">{mappingErrors[0]}</span>
+            ) : (
+              <span className="text-muted-foreground">
+                Names must start with a letter or underscore and use only letters, numbers, and underscores.
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/20 px-5 py-3">
+          <span className="text-xs text-muted-foreground">{props.footerNote}</span>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={props.busy} onClick={props.onClose}>
+              Close
+            </Button>
+            <Button
+              size="sm"
+              disabled={props.busy || props.applyDisabled || mappingErrors.length > 0}
+              onClick={apply}
+            >
+              {props.applyLabel}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function StreamEditorRow(props: {
   connectionId: string;
   row: StreamConfigRow;
@@ -4626,14 +4927,6 @@ function StreamEditorRow(props: {
     Object.fromEntries(fields.map((field) => [field, row.column_renames?.[field] ?? field])),
   );
   const [columnsOpen, setColumnsOpen] = useState(false);
-  useEffect(() => {
-    if (!columnsOpen) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setColumnsOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [columnsOpen]);
   const [hashedFields, setHashedFields] = useState(row.hashed_fields.join(","));
   const [deleteMode, setDeleteMode] = useState(row.delete_mode);
   const [busy, setBusy] = useState(false);
@@ -4663,17 +4956,15 @@ function StreamEditorRow(props: {
     names: columnNames,
     required: requiredFields,
   });
-  const errors = [
-    ...validateStreamSettings({
-      read,
-      write,
-      cursor,
-      pk,
-      supportedReadModes: props.supportedReadModes,
-      fields,
-    }),
-    ...mappingErrors,
-  ];
+  const settingsErrors = validateStreamSettings({
+    read,
+    write,
+    cursor,
+    pk,
+    supportedReadModes: props.supportedReadModes,
+    fields,
+  });
+  const errors = [...settingsErrors, ...mappingErrors];
 
   const draftKey = streamDraftKey(row.namespace, row.stream);
   const selectedFields =
@@ -4719,15 +5010,29 @@ function StreamEditorRow(props: {
     );
   }, [draftKey, dirty, body, errors, row.namespace, row.stream, props.onDraftChange]);
 
-  const save = async (): Promise<boolean> => {
-    if (errors.length > 0) return false;
+  const save = async (selection?: ColumnSelection): Promise<boolean> => {
+    const nextSelectedFields = selection ? selection.selectedFields : selectedFields;
+    const nextColumnRenames = selection ? selection.columnRenames : columnRenames;
+    const nextMappingErrors = selection
+      ? validateColumnMapping({
+          fields,
+          selected: nextSelectedFields ?? fields,
+          names: Object.fromEntries(fields.map((field) => [field, nextColumnRenames[field] ?? field])),
+          required: requiredFields,
+        })
+      : mappingErrors;
+    if (settingsErrors.length > 0 || nextMappingErrors.length > 0) return false;
     setBusy(true);
     try {
       await api(
         `/connections/${props.connectionId}/streams/${encodeURIComponent(row.namespace)}/${encodeURIComponent(row.stream)}`,
         {
           method: "PATCH",
-          body: JSON.stringify(body),
+          body: JSON.stringify({
+            ...body,
+            selectedFields: nextSelectedFields,
+            columnRenames: nextColumnRenames,
+          }),
         },
       );
       props.onDraftChange(draftKey, null);
@@ -4741,8 +5046,8 @@ function StreamEditorRow(props: {
     }
   };
 
-  const saveColumns = async (): Promise<void> => {
-    if (await save()) setColumnsOpen(false);
+  const saveColumns = async (selection: ColumnSelection): Promise<void> => {
+    if (await save(selection)) setColumnsOpen(false);
   };
 
   const remove = async () => {
@@ -4759,18 +5064,6 @@ function StreamEditorRow(props: {
       setBusy(false);
     }
   };
-
-  const toggleColumn = (field: string, checked: boolean): void => {
-    const next = new Set(selectedColumnsForSync);
-    if (checked) next.add(field);
-    else next.delete(field);
-    const columns = fields.filter((entry) => next.has(entry));
-    setSelectedColumns(columns.length === fields.length ? null : columns);
-  };
-  const resetColumnNames = (): void => {
-    setColumnNames(Object.fromEntries(fields.map((field) => [field, field])));
-  };
-  const renamedCount = Object.keys(columnRenames).length;
 
   return (
     <>
@@ -4869,152 +5162,28 @@ function StreamEditorRow(props: {
         </div>
       </TableCell>
     </TableRow>
-    {columnsOpen
-      ? createPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4"
-            role="presentation"
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setColumnsOpen(false);
-            }}
-          >
-            <div className="absolute inset-0 bg-black/40" aria-hidden="true" />
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-label={`Advanced column configuration for ${row.namespace}.${row.stream}`}
-              className="relative z-10 flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-card shadow-2xl"
-            >
-              <div className="flex items-start justify-between gap-4 border-b p-5">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-base font-semibold">
-                    <Columns3 className="h-4 w-4 text-muted-foreground" />
-                    Advanced column configuration
-                  </div>
-                  <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                    {row.namespace}.{row.stream} · choose the source columns to sync. Destination names
-                    default to the source name; rename any column that should land under a different name.
-                  </p>
-                </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Close column configuration"
-                  onClick={() => setColumnsOpen(false)}
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-5">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sm font-medium">Columns</span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => setSelectedColumns(null)}>
-                      Select all
-                    </Button>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={resetColumnNames}>
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      Reset names
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="overflow-hidden rounded-lg border bg-card">
-                  <div className="grid grid-cols-[1.25rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-3 border-b bg-muted/40 px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <span />
-                    <span>Source column</span>
-                    <span />
-                    <span>Destination column</span>
-                  </div>
-                  {fields.length === 0 ? (
-                    <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-                      This stream has no discovered columns yet.
-                    </p>
-                  ) : (
-                    <div className="divide-y">
-                      {fields.map((field) => {
-                        const checked = selectedColumnsForSync.includes(field);
-                        const required = requiredFields.includes(field);
-                        const property = row.schema.properties?.[field];
-                        const type = Array.isArray(property?.type) ? property.type.join(" | ") : property?.type;
-                        const detail = [type, property?.format].filter(Boolean).join(" · ");
-                        return (
-                          <div
-                            key={field}
-                            className="grid grid-cols-[1.25rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-3 px-3 py-2"
-                          >
-                            <Checkbox
-                              checked={checked}
-                              disabled={busy || required}
-                              className={required ? "disabled:opacity-100" : undefined}
-                              title={required ? "Required by the cursor or primary key" : undefined}
-                              aria-label={`Sync column ${field}`}
-                              onCheckedChange={(value) => toggleColumn(field, value === true)}
-                            />
-                            <div className="min-w-0">
-                              <div className="truncate font-mono text-sm">{field}</div>
-                              <div className="truncate text-[11px] text-muted-foreground">
-                                {detail || "any type"}
-                                {required ? " · required" : ""}
-                              </div>
-                            </div>
-                            <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-                            <Input
-                              value={columnNames[field] ?? field}
-                              disabled={busy}
-                              placeholder={field}
-                              aria-label={`Destination name for ${field}`}
-                              title={required ? "Keep this name stable while quality checks or transforms use it" : undefined}
-                              className={`h-8 font-mono text-sm ${checked ? "" : "text-muted-foreground"}`}
-                              onChange={(event) =>
-                                setColumnNames((previous) => ({ ...previous, [field]: event.target.value }))
-                              }
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-muted-foreground">
-                    {selectedColumnsForSync.length} of {fields.length} columns will be synced
-                    {renamedCount > 0 ? `; ${renamedCount} renamed` : ""}.
-                  </span>
-                  {mappingErrors.length > 0 ? (
-                    <span className="text-destructive">{mappingErrors[0]}</span>
-                  ) : (
-                    <span className="text-muted-foreground">
-                      Names must start with a letter or underscore and use only letters, numbers, and underscores.
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/20 px-5 py-3">
-                <span className="text-xs text-muted-foreground">
-                  Column changes save with this stream.
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button variant="outline" size="sm" disabled={busy} onClick={() => setColumnsOpen(false)}>
-                    Close
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={busy || props.savingAll || !dirty || errors.length > 0}
-                    onClick={() => void saveColumns()}
-                  >
-                    Save columns
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
-      : null}
+    {columnsOpen ? (
+      <ColumnConfigDialog
+        namespace={row.namespace}
+        stream={row.stream}
+        jsonSchema={row.schema}
+        selectedFields={selectedColumns}
+        columnRenames={columnRenames}
+        requiredFields={requiredFields}
+        busy={busy || props.savingAll}
+        applyDisabled={settingsErrors.length > 0}
+        applyLabel="Save columns"
+        footerNote="Column changes save with this stream."
+        onClose={() => setColumnsOpen(false)}
+        onApply={(selection) => {
+          setSelectedColumns(selection.selectedFields);
+          setColumnNames(
+            Object.fromEntries(fields.map((field) => [field, selection.columnRenames[field] ?? field])),
+          );
+          void saveColumns(selection);
+        }}
+      />
+    ) : null}
     {errors.length > 0 ? (
       <TableRow>
         <TableCell colSpan={10}>
