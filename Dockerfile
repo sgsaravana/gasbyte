@@ -13,6 +13,12 @@ COPY web ./web
 RUN bun run web:build
 
 FROM oven/bun:1.4.5-slim AS runtime
+# Debian rows come from the tagged base, not from this repo: take the
+# distribution's patched packages so a rebuild clears the OS advisories.
+
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
 ARG GASBYTE_VERSION
 LABEL org.opencontainers.image.version="${GASBYTE_VERSION}"
 ENV GASBYTE_VERSION="${GASBYTE_VERSION}"
