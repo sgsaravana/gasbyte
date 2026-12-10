@@ -170,6 +170,8 @@ export interface Job {
   error_class?: string | null;
   error_message?: string | null;
   created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 export interface JobPage {

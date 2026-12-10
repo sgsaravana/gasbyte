@@ -24,6 +24,10 @@
   --success-foreground: #ffffff;
   --warning: #9b4500;
   --warning-foreground: #ffffff;
+  --job-succeeded: #15803d;
+  --job-failed: #dc2626;
+  --job-active: #0284c7;
+  --job-cancelled: #64748b;
   --border: #c4c5d7;
   --input: #c4c5d7;
   --ring: #0037b0;
@@ -53,6 +57,10 @@
     --success-foreground: #003916;
     --warning: #ffb68e;
     --warning-foreground: #532200;
+    --job-succeeded: #4ade80;
+    --job-failed: #f87171;
+    --job-active: #38bdf8;
+    --job-cancelled: #94a3b8;
     --border: #283648;
     --input: #283648;
     --ring: #b7c4ff;
