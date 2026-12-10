@@ -443,10 +443,10 @@ async function validateTriggerInput(
       try {
         url = new URL(input.url);
       } catch {
-        throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+        throw new ConnectorError("config", "trigger url must be http(s) or secret://key");
       }
       if (url.protocol !== "http:" && url.protocol !== "https:") {
-        throw new ConnectorError("config", "trigger url must be http(s) or secret://name");
+        throw new ConnectorError("config", "trigger url must be http(s) or secret://key");
       }
     }
   }
@@ -1577,12 +1577,22 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.post("/api/secrets", async (request, reply) => {
     const body = z
       .object({
-        name: z.string().regex(/^[A-Za-z0-9_.-]+$/),
+        key: z.string().regex(/^[A-Za-z0-9_.-]+$/).optional(),
+        name: z.string().trim().min(1).max(120).optional(),
         value: z.string().min(1),
         kind: z.enum(["string", "number", "json"]).default("string"),
         description: z.string().max(2000).optional(),
       })
       .superRefine((value, ctx) => {
+        if (!value.key && !value.name) {
+          ctx.addIssue({ code: "custom", path: ["key"], message: "provide a secret key" });
+        } else if (!value.key && !/^[A-Za-z0-9_.-]+$/.test(value.name!)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["name"],
+            message: "secret keys may contain letters, numbers, dot, dash and underscore",
+          });
+        }
         if (value.kind === "number" && !Number.isFinite(Number(value.value))) {
           ctx.addIssue({ code: "custom", path: ["value"], message: "number secrets require a numeric value" });
         }
@@ -1595,10 +1605,15 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         }
       })
       .parse(request.body);
+    const key = body.key ?? body.name!;
+    const explicitLabel = body.key ? body.name : undefined;
+    const existing = await getSecret(options.db, options.workspaceId, key);
+    const name = explicitLabel ?? existing?.name ?? key;
     await putSecret(
       options.db,
       options.workspaceId,
-      body.name,
+      key,
+      name,
       options.secretBox.encrypt(body.value),
       body.kind,
       body.description ?? "",
@@ -1608,22 +1623,25 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       workspaceId: options.workspaceId,
       action: "secret.put",
       objectType: "secret",
-      objectId: body.name,
+      objectId: key,
+      detail: { key, name },
     });
-    await reply.code(201).send({ name: body.name, kind: body.kind, description: body.description ?? "" });
+    await reply.code(201).send({ key, name, kind: body.kind, description: body.description ?? "" });
   });
-  app.patch("/api/secrets/:name", async (request, reply) => {
-    const { name } = z.object({ name: z.string() }).parse(request.params);
+  app.patch("/api/secrets/:key", async (request, reply) => {
+    const { key } = z.object({ key: z.string() }).parse(request.params);
     const body = z
       .object({
         value: z.string().min(1).optional(),
+        name: z.string().trim().min(1).max(120).optional(),
         description: z.string().max(2000).optional(),
       })
-      .refine((value) => value.value !== undefined || value.description !== undefined, {
-        message: "provide a value or description",
-      })
+      .refine(
+        (value) => value.value !== undefined || value.name !== undefined || value.description !== undefined,
+        { message: "provide a value, name, or description" },
+      )
       .parse(request.body);
-    const secret = await getSecret(options.db, options.workspaceId, name);
+    const secret = await getSecret(options.db, options.workspaceId, key);
     if (!secret) {
       await reply.code(404).send({ error: "secret not found" });
       return;
@@ -1640,7 +1658,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         }
       }
     }
-    const updated = await updateSecret(options.db, options.workspaceId, name, {
+    const updated = await updateSecret(options.db, options.workspaceId, key, {
+      ...(body.name !== undefined ? { name: body.name } : {}),
       ...(body.value !== undefined ? { encrypted: options.secretBox.encrypt(body.value) } : {}),
       ...(body.description !== undefined ? { description: body.description } : {}),
       ...(body.value !== undefined ? { updatedBy: request.auth?.actor ?? "" } : {}),
@@ -1653,19 +1672,20 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       workspaceId: options.workspaceId,
       action: "secret.update",
       objectType: "secret",
-      objectId: name,
+      objectId: key,
       detail: { fields: Object.keys(body) },
     });
     return {
-      name,
+      key,
+      name: body.name ?? secret.name,
       kind: secret.kind,
       description: body.description ?? secret.description,
       updated_by: body.value !== undefined ? request.auth?.actor ?? "" : secret.updated_by,
     };
   });
-  app.delete("/api/secrets/:name", async (request, reply) => {
-    const { name } = z.object({ name: z.string() }).parse(request.params);
-    const deleted = await deleteSecret(options.db, options.workspaceId, name);
+  app.delete("/api/secrets/:key", async (request, reply) => {
+    const { key } = z.object({ key: z.string() }).parse(request.params);
+    const deleted = await deleteSecret(options.db, options.workspaceId, key);
     await reply.code(deleted ? 204 : 404).send();
   });
 

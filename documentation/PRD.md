@@ -135,7 +135,8 @@ semantics, and first-class operator controls.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, event triggers, and administrative backup/restore.
 - Migration-based schema management.
-- Encrypted secrets with `secret://` references and redaction in logs.
+- Encrypted secrets with immutable `secret://key` references, editable readable names, and
+  redaction in logs.
 - Audit events for mutating operations.
 
 ### 6.9 Deployment

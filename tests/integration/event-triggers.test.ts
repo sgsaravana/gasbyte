@@ -197,8 +197,8 @@ describe("event triggers", () => {
 
   it("retries with token, query, and signed headers", async () => {
     const signingSecret = `whsec_${Buffer.from("trigger-test-signing").toString("base64")}`;
-    await putSecret(env.db, env.workspace.id, "hook-token", env.secretBox.encrypt("tok_123"), "string");
-    await putSecret(env.db, env.workspace.id, "hook-signing", env.secretBox.encrypt(signingSecret), "string");
+    await putSecret(env.db, env.workspace.id, "hook-token", "Hook token", env.secretBox.encrypt("tok_123"), "string");
+    await putSecret(env.db, env.workspace.id, "hook-signing", "Hook signing secret", env.secretBox.encrypt(signingSecret), "string");
 
     const receiver = startReceiver((call) =>
       call === 1 ? new Response("try again", { status: 500 }) : new Response("ok"),

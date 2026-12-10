@@ -189,13 +189,16 @@ export const openApiDocument = {
     "/jobs/{id}/events": { get: { summary: "Server-sent events stream of logs and terminal status", responses: { "200": { description: "event stream" } } } },
     "/jobs/{id}/cancel": { post: { summary: "Cancel a pending or running job", responses: { "200": { description: "result" } } } },
     "/secrets": {
-      get: { summary: "List secret names, kinds, and last-updated timestamps", responses: { "200": { description: "names" } } },
-      post: { summary: "Create or replace a secret", responses: { "201": { description: "created" } } },
+      get: { summary: "List secret keys, labels, kinds, and last-updated timestamps", responses: { "200": { description: "secrets" } } },
+      post: {
+        summary: "Create or replace a secret using an immutable key and optional readable label",
+        responses: { "201": { description: "created" } },
+      },
     },
-    "/secrets/{name}": {
-      delete: { summary: "Delete a secret", responses: { "204": { description: "deleted" } } },
+    "/secrets/{key}": {
+      delete: { summary: "Delete a secret by key", responses: { "204": { description: "deleted" } } },
       patch: {
-        summary: "Overwrite a secret value; name and kind are fixed",
+        summary: "Overwrite a secret value or edit its label; key and kind are fixed",
         responses: { "200": { description: "updated" }, "404": { description: "not found" } },
       },
     },

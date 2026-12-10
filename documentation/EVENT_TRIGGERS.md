@@ -330,7 +330,7 @@ A trigger definition is a row with the following logical fields. Storage uses ex
 | `description` | text | null | Operator note |
 | `events` | text[] | `{}` for new rows; legacy rows unchanged | Legacy workspace-wide subscription. Ignored once the trigger has any connection binding. |
 | `kind` | text | `http` | `http`, `chat`, `incident`, later `object_storage`, `email`, `broker` |
-| `url` | text | required for HTTP kinds | `http(s)://` or `secret://name` reference |
+| `url` | text | required for HTTP kinds | `http(s)://` or `secret://key` reference |
 | `config` | jsonb | `{}` | Kind-specific settings: headers, auth, template, bucket, etc. |
 | `secret_name` | text | null | Signing secret (`secrets` table name); HMAC-SHA256 |
 | `payload_format` | text | `cloudevents` for new, `legacy_alert` for migrated | Envelope contract |
@@ -528,7 +528,7 @@ Template rules:
 
 ### 5.4 URL, token, and secret handling
 
-- `url` accepts `https?://...` or `secret://name`. A resolved value must be `http(s)`. Webhook URLs
+- `url` accepts `https?://...` or `secret://key`. A resolved value must be `http(s)`. Webhook URLs
   for chat/incident sinks are commonly bearer secrets; storing them as `secret://` references keeps
   them out of API responses and backups in plaintext.
 - `config.token.secret` is a workspace secret name. It is resolved only at send time and never

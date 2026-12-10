@@ -82,14 +82,14 @@ export function isSecretRef(value: JsonValue): value is string {
   return typeof value === "string" && value.startsWith(SECRET_PREFIX);
 }
 
-/** Replace every `secret://name` string in a config tree with its value. */
+/** Replace every `secret://key` string in a config tree with its value. */
 export function resolveSecretRefs(value: JsonValue, lookup: SecretLookup): JsonValue {
   if (typeof value === "string") {
     if (!value.startsWith(SECRET_PREFIX)) return value;
-    const name = value.slice(SECRET_PREFIX.length);
-    const resolved = lookup(name);
+    const key = value.slice(SECRET_PREFIX.length);
+    const resolved = lookup(key);
     if (resolved === null) {
-      throw new ConnectorError("config", `missing secret "${name}"; create it with: gb secret set ${name} --value ...`);
+      throw new ConnectorError("config", `missing secret "${key}"; create it with: gb secret set ${key} --value ...`);
     }
     return resolved;
   }

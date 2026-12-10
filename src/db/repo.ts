@@ -532,6 +532,9 @@ export async function saveCdcStatus(
 export type SecretKind = "string" | "number" | "json";
 
 export interface SecretRow {
+  /** Immutable reference key used by `secret://key`. Stored in the legacy `name` column. */
+  key: string;
+  /** Editable, human-readable label. */
   name: string;
   kind: SecretKind;
   description: string;
@@ -539,9 +542,13 @@ export interface SecretRow {
   updated_at: Date;
 }
 
+const SECRET_SELECT = `select name as key, coalesce(nullif(label, ''), name) as name,
+  kind, description, updated_by, updated_at from secrets`;
+
 export async function putSecret(
   db: Db,
   workspaceId: string,
+  key: string,
   name: string,
   encrypted: EncryptedValue,
   kind: SecretKind = "string",
@@ -549,47 +556,53 @@ export async function putSecret(
   updatedBy = "",
 ): Promise<void> {
   await db.query(
-    `insert into secrets (workspace_id, name, encrypted, kind, description, updated_by)
-     values ($1, $2, $3, $4, $5, $6)
-     on conflict (workspace_id, name) do update set encrypted = excluded.encrypted, kind = excluded.kind,
+    `insert into secrets (workspace_id, name, label, encrypted, kind, description, updated_by)
+     values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (workspace_id, name) do update set label = excluded.label,
+       encrypted = excluded.encrypted, kind = excluded.kind,
        description = excluded.description, updated_by = excluded.updated_by, updated_at = now()`,
-    [workspaceId, name, encrypted, kind, description, updatedBy],
+    [workspaceId, key, name, encrypted, kind, description, updatedBy],
   );
 }
 
 export async function loadSecrets(db: Db, workspaceId: string): Promise<Map<string, EncryptedValue>> {
-  const rows = await db.query<{ name: string; encrypted: EncryptedValue }>(
-    "select name, encrypted from secrets where workspace_id = $1",
+  const rows = await db.query<{ key: string; encrypted: EncryptedValue }>(
+    "select name as key, encrypted from secrets where workspace_id = $1",
     [workspaceId],
   );
-  return new Map(rows.rows.map((row) => [row.name, row.encrypted]));
+  return new Map(rows.rows.map((row) => [row.key, row.encrypted]));
 }
 
 export async function listSecrets(db: Db, workspaceId: string): Promise<SecretRow[]> {
   const rows = await db.query<SecretRow>(
-    "select name, kind, description, updated_by, updated_at from secrets where workspace_id = $1 order by name",
+    `${SECRET_SELECT} where workspace_id = $1
+     order by coalesce(nullif(label, ''), name), name`,
     [workspaceId],
   );
   return rows.rows;
 }
 
-export async function getSecret(db: Db, workspaceId: string, name: string): Promise<SecretRow | null> {
+export async function getSecret(db: Db, workspaceId: string, key: string): Promise<SecretRow | null> {
   const rows = await db.query<SecretRow>(
-    "select name, kind, description, updated_by, updated_at from secrets where workspace_id = $1 and name = $2",
-    [workspaceId, name],
+    `${SECRET_SELECT} where workspace_id = $1 and name = $2`,
+    [workspaceId, key],
   );
   return rows.rows[0] ?? null;
 }
 
-/** The name and kind are fixed; update the encrypted value and/or description. */
+/** The key and kind are fixed; update the encrypted value, label and/or description. */
 export async function updateSecret(
   db: Db,
   workspaceId: string,
-  name: string,
-  changes: { encrypted?: EncryptedValue; description?: string; updatedBy?: string },
+  key: string,
+  changes: { name?: string; encrypted?: EncryptedValue; description?: string; updatedBy?: string },
 ): Promise<boolean> {
   const assignments: string[] = [];
-  const values: unknown[] = [workspaceId, name];
+  const values: unknown[] = [workspaceId, key];
+  if (changes.name !== undefined) {
+    values.push(changes.name);
+    assignments.push(`label = $${values.length}`);
+  }
   if (changes.encrypted !== undefined) {
     values.push(changes.encrypted);
     assignments.push(`encrypted = $${values.length}`);
@@ -613,8 +626,8 @@ export async function updateSecret(
   return (result.rowCount ?? 0) > 0;
 }
 
-export async function deleteSecret(db: Db, workspaceId: string, name: string): Promise<boolean> {
-  const result = await db.query("delete from secrets where workspace_id = $1 and name = $2", [workspaceId, name]);
+export async function deleteSecret(db: Db, workspaceId: string, key: string): Promise<boolean> {
+  const result = await db.query("delete from secrets where workspace_id = $1 and name = $2", [workspaceId, key]);
   return (result.rowCount ?? 0) > 0;
 }
 

@@ -98,6 +98,10 @@ modal.**
   write (after PII hashing), and keeps destination DDL additive. Destination names must be unique
   among selected columns, use portable identifier characters, and avoid reserved metadata columns;
   cursor and primary-key columns must remain selected.
+- **Secret keys and names.** Each secret has an immutable `key` used by `secret://key` references
+  and an editable readable `name` label. Existing secrets backfill the label from the key; changing
+  the label never changes references. The CLI `secret set <key> --name <label>` sets both, and the
+  API accepts the legacy `name`-only form as a key with an identical label.
 - **Connection check logging.** Connector, source, destination, and connection checks emit a WARN
   log on failure with the connector kind, operation, endpoint name or ID, error class, and a
   redacted message. Request bodies and resolved secret values are not logged.

@@ -119,7 +119,7 @@ For automation, the same secret can be created through the API:
 ```bash
 export GASBYTE_API_TOKEN=dev-token-change-me   # match .env / compose
 
-jq -Rs '{name:"gcp-bigquery", kind:"json", value:.}' ./gasbyte-bigquery-key.json \
+jq -Rs '{key:"gcp-bigquery", name:"BigQuery service account", kind:"json", value:.}' ./gasbyte-bigquery-key.json \
   | curl -fsS -X POST http://localhost:3000/api/secrets \
       -H "Authorization: Bearer $GASBYTE_API_TOKEN" \
       -H "Content-Type: application/json" \
