@@ -98,6 +98,9 @@ modal.**
   write (after PII hashing), and keeps destination DDL additive. Destination names must be unique
   among selected columns, use portable identifier characters, and avoid reserved metadata columns;
   cursor and primary-key columns must remain selected.
+- **Connection check logging.** Connector, source, destination, and connection checks emit a WARN
+  log on failure with the connector kind, operation, endpoint name or ID, error class, and a
+  redacted message. Request bodies and resolved secret values are not logged.
 - **Deletes and PII.** Deletes emit metadata consumed by the destination's soft, hard, or ignore
   policy. Configured fields are HMAC-SHA256 hashed before raw and typed writes.
 - **CDC limits.** Only row events are captured. MySQL `TRUNCATE` is DDL without row events and is not
