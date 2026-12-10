@@ -453,9 +453,15 @@ describe("REST API", () => {
       method: "POST",
       url: "/api/secrets",
       headers: auth,
-      payload: { name: "pgurl", value: env.url, description: "Primary Postgres URL" },
+      payload: {
+        key: "pgurl",
+        name: "Primary Postgres URL",
+        value: env.url,
+        description: "Primary Postgres URL",
+      },
     });
     expect(secretResponse.statusCode).toBe(201);
+    expect(await json(secretResponse)).toMatchObject({ key: "pgurl", name: "Primary Postgres URL" });
 
     const typed = await app.inject({
       method: "POST",
@@ -476,19 +482,22 @@ describe("REST API", () => {
     expect(list.body).toContain("pgurl");
     expect(list.body).not.toContain(env.url);
     const secretRows = (await json(list)).secrets as Array<{
+      key: string;
       name: string;
       kind: string;
       description: string;
       updated_by: string;
       updated_at: string;
     }>;
-    expect(secretRows.find((secret) => secret.name === "pgurl")).toMatchObject({
-      name: "pgurl",
+    expect(secretRows.find((secret) => secret.key === "pgurl")).toMatchObject({
+      key: "pgurl",
+      name: "Primary Postgres URL",
       kind: "string",
       description: "Primary Postgres URL",
       updated_by: "env-token",
     });
-    expect(secretRows.find((secret) => secret.name === "json-secret")).toMatchObject({
+    expect(secretRows.find((secret) => secret.key === "json-secret")).toMatchObject({
+      key: "json-secret",
       name: "json-secret",
       kind: "json",
       description: "JSON config for tests",
@@ -516,7 +525,13 @@ describe("REST API", () => {
       method: "POST",
       url: "/api/secrets",
       headers: auth,
-      payload: { name: "rotate-me", value: "{\"a\":1}", kind: "json", description: "Rotating JSON" },
+      payload: {
+        key: "rotate-me",
+        name: "Rotating JSON",
+        value: "{\"a\":1}",
+        kind: "json",
+        description: "Rotating JSON",
+      },
     });
     expect(created.statusCode).toBe(201);
 
@@ -528,7 +543,8 @@ describe("REST API", () => {
     });
     expect(updated.statusCode).toBe(200);
     expect(await json(updated)).toMatchObject({
-      name: "rotate-me",
+      key: "rotate-me",
+      name: "Rotating JSON",
       kind: "json",
       description: "Rotating JSON",
     });
@@ -578,24 +594,36 @@ describe("REST API", () => {
       method: "PATCH",
       url: "/api/secrets/rotate-me",
       headers: auth,
-      payload: { value: "{\"a\":3}", name: "renamed", kind: "string" },
+      payload: { value: "{\"a\":3}", name: "Renamed label", kind: "string" },
     });
     expect(extra.statusCode).toBe(200);
+    expect(await json(extra)).toMatchObject({ key: "rotate-me", name: "Renamed label" });
     const list = await app.inject({ method: "GET", url: "/api/secrets", headers: auth });
     const secretRows = (await json(list)).secrets as Array<{
+      key: string;
       name: string;
       kind: string;
       description: string;
       updated_by: string;
       updated_at: string;
     }>;
-    expect(secretRows.find((secret) => secret.name === "rotate-me")).toMatchObject({
-      name: "rotate-me",
+    expect(secretRows.find((secret) => secret.key === "rotate-me")).toMatchObject({
+      key: "rotate-me",
+      name: "Renamed label",
       kind: "json",
       description: "Updated description",
       updated_by: "env-token",
     });
-    expect(list.body).not.toContain("renamed");
+    expect(list.body).toContain("Renamed label");
+
+    const replacedWithoutLabel = await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { key: "rotate-me", value: "{\"a\":4}", kind: "json" },
+    });
+    expect(replacedWithoutLabel.statusCode).toBe(201);
+    expect(await json(replacedWithoutLabel)).toMatchObject({ key: "rotate-me", name: "Renamed label" });
 
     const afterValue = await env.db.query<{ updated_at: Date; updated_by: string }>(
       "select updated_at, updated_by from secrets where name = $1",

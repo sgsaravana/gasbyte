@@ -53,8 +53,8 @@ and event triggers.
   per-minute rate limit.
 - Legacy alert delivery for failed jobs, schema changes, paused connections, successful syncs,
   quality failures, and transform failures.
-- Encrypted secrets with optional descriptions, value-updated-by/at details, reference resolution,
-  and log redaction.
+- Encrypted secrets with immutable reference keys, editable readable names, optional descriptions,
+  value-updated-by/at details, reference resolution, and log redaction.
 - Backup and restore of configuration, secrets, checkpoints, quality checks, and transform models.
 - Role-based access for read-only, operator, and administrative roles.
 - Request audit trail for every API action, including reads, authentication failures, denials, and
@@ -171,7 +171,7 @@ The API token defaults to `dev-token-change-me`; change `GASBYTE_API_TOKEN` and
 ```text
 gb source add|list|discover|rm
 gb dest add|list
-gb secret set|list|rm
+gb secret set <key> [--name <label>] | list | rm <key>
 gb token create --name <name> --role admin|editor|viewer | list | rm
 gb alert add --name <name> --url <webhook> --events <events> | list | rm
 gb trigger add|list|show|edit|enable|disable|test|connections|deliveries|replay|rm

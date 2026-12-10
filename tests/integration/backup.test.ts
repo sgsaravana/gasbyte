@@ -70,7 +70,7 @@ describe("workspace backup and restore", () => {
 
     stateData = { cursor: "2026-12-03T00:00:00.000Z", pages: 7, nested: { finished: true } };
     await saveState(env.db, bundle.connection.id, "src", "items", { version: 3, data: stateData });
-    await putSecret(env.db, env.workspace.id, "api-key", env.secretBox.encrypt(SECRET_VALUE), "string");
+    await putSecret(env.db, env.workspace.id, "api-key", "API key", env.secretBox.encrypt(SECRET_VALUE), "string");
 
     const alert = await createTrigger(env.db, env.workspace.id, {
       name: "on-call",
@@ -223,15 +223,19 @@ describe("workspace backup and restore", () => {
     expect(restoredModel!.enabled).toBe(true);
   });
 
-  it("restores legacy secret backups that lack updated_at", async () => {
+  it("restores legacy secret backups that lack updated_at and labels", async () => {
     const backup = await exportWorkspace(env.db, env.workspace);
-    for (const row of backup.tables.secrets as Array<Record<string, unknown>>) delete row.updated_at;
+    for (const row of backup.tables.secrets as Array<Record<string, unknown>>) {
+      delete row.updated_at;
+      delete row.label;
+    }
 
     await importWorkspace(env.db, env.workspace.id, backup);
-    const secret = await env.db.query<{ updated_at: Date }>(
-      "select updated_at from secrets where workspace_id = $1 and name = 'api-key'",
+    const secret = await env.db.query<{ updated_at: Date; label: string }>(
+      "select updated_at, label from secrets where workspace_id = $1 and name = 'api-key'",
       [env.workspace.id],
     );
     expect(secret.rows[0]?.updated_at).toBeInstanceOf(Date);
+    expect(secret.rows[0]?.label).toBe("api-key");
   });
 });

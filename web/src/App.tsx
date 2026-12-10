@@ -35,6 +35,7 @@ import type {
 } from "./api.ts";
 import { Unauthorized, api, getToken, setToken } from "./api.ts";
 import { DELETE_MODES, READ_MODES, WRITE_MODES, modeLabel } from "./stream-modes.ts";
+import { jobDuration } from "./job-duration.ts";
 import {
   columnRenamesForSelection,
   normalizeSelectedFields,
@@ -840,10 +841,10 @@ function JobsView(props: {
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
           { label: "Total jobs", value: totals.total, tone: "" },
-          { label: "Succeeded", value: totals.succeeded, tone: "text-[var(--success)]" },
-          { label: "Failed", value: totals.failed, tone: "text-[var(--destructive)]" },
-          { label: "Cancelled", value: totals.cancelled, tone: "text-muted-foreground" },
-          { label: "Active", value: totals.active, tone: "text-[var(--warning)]" },
+          { label: "Succeeded", value: totals.succeeded, tone: "text-[var(--job-succeeded)]" },
+          { label: "Failed", value: totals.failed, tone: "text-[var(--job-failed)]" },
+          { label: "Cancelled", value: totals.cancelled, tone: "text-[var(--job-cancelled)]" },
+          { label: "Active", value: totals.active, tone: "text-[var(--job-active)]" },
         ].map((card) => (
           <div key={card.label} className="card gap-1 p-4">
             <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -864,19 +865,19 @@ function JobsView(props: {
           </div>
           <div className="row gap-3 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-succeeded)]" />
               Succeeded
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--destructive)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-failed)]" />
               Failed
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--warning)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-active)]" />
               Active
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--muted-foreground)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-cancelled)]" />
               Cancelled
             </span>
           </div>
@@ -887,10 +888,10 @@ function JobsView(props: {
               const bucketTotal = bucket.succeeded + bucket.failed + bucket.cancelled + bucket.active;
               const stackHeight = (bucketTotal / maxBucket) * 100;
               const segments = [
-                { value: bucket.succeeded, className: "bg-[var(--success)]" },
-                { value: bucket.failed, className: "bg-[var(--destructive)]" },
-                { value: bucket.active, className: "bg-[var(--warning)]" },
-                { value: bucket.cancelled, className: "bg-[var(--muted-foreground)]" },
+                { value: bucket.succeeded, className: "bg-[var(--job-succeeded)]" },
+                { value: bucket.failed, className: "bg-[var(--job-failed)]" },
+                { value: bucket.active, className: "bg-[var(--job-active)]" },
+                { value: bucket.cancelled, className: "bg-[var(--job-cancelled)]" },
               ].filter((segment) => segment.value > 0);
               return (
                 <div
@@ -931,6 +932,7 @@ function JobsView(props: {
               <TableHead>Connection</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Attempts</TableHead>
+              <TableHead>Duration</TableHead>
               <TableHead>Created</TableHead>
             </TableRow>
           </TableHeader>
@@ -948,12 +950,13 @@ function JobsView(props: {
                   {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
                 </TableCell>
                 <TableCell className="tabular-nums">{job.attempts}</TableCell>
+                <TableCell className="tabular-nums text-muted-foreground">{jobDuration(job)}</TableCell>
                 <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
               </TableRow>
             ))}
             {jobs.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                <TableCell colSpan={5} className="py-10 text-center text-muted-foreground">
                   {busy ? "Loading jobs…" : "No jobs yet."}
                 </TableCell>
               </TableRow>
@@ -1558,16 +1561,16 @@ function SecretSelect(props: {
 }) {
   if (props.secrets.length === 0) return null;
   const current = typeof props.value === "string" && props.value.startsWith(SECRET_PREFIX) ? props.value : "";
-  const known = new Set(props.secrets.map((secret) => `${SECRET_PREFIX}${secret.name}`));
+  const known = new Set(props.secrets.map((secret) => `${SECRET_PREFIX}${secret.key}`));
   const options = props.secrets.map((secret) => ({
-    value: `${SECRET_PREFIX}${secret.name}`,
+    value: `${SECRET_PREFIX}${secret.key}`,
     label: `${secret.name} (${secret.kind})`,
-    description: secret.description,
+    description: `secret://${secret.key}${secret.description ? ` — ${secret.description}` : ""}`,
   }));
   if (current && !known.has(current)) options.unshift({ value: current, label: current, description: "" });
   const inlineValue = "__inline__";
-  const secretName = current.startsWith(SECRET_PREFIX) ? current.slice(SECRET_PREFIX.length) : "";
-  const selectedSecret = props.secrets.find((secret) => `${SECRET_PREFIX}${secret.name}` === current);
+  const secretKey = current.startsWith(SECRET_PREFIX) ? current.slice(SECRET_PREFIX.length) : "";
+  const selectedSecret = props.secrets.find((secret) => `${SECRET_PREFIX}${secret.key}` === current);
   const selectedDescription = selectedSecret?.description ? ` — ${selectedSecret.description}` : "";
   return (
     <Select
@@ -1576,10 +1579,10 @@ function SecretSelect(props: {
     >
       <SelectTrigger
         hideIndicator
-        aria-label={secretName ? `Using secret ${secretName}` : "Use a saved secret"}
+        aria-label={secretKey ? `Using secret ${secretKey}` : "Use a saved secret"}
         title={
-          secretName
-            ? `Using secret: ${secretName}${selectedDescription}`
+          secretKey
+            ? `Using secret: ${selectedSecret?.name ?? secretKey} (secret://${secretKey})${selectedDescription}`
             : "Use a saved secret or inline value"
         }
         className={`h-9 w-9 shrink-0 justify-center p-0 ${
@@ -1783,6 +1786,7 @@ function Secrets(props: {
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
+  const [key, setKey] = useState("");
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [kind, setKind] = useState<SecretKind>("string");
@@ -1800,12 +1804,14 @@ function Secrets(props: {
   const save = async () => {
     setBusy(true);
     try {
-      if (!editing && !/^[A-Za-z0-9_.-]+$/.test(name)) {
-        throw new Error("secret names may contain letters, numbers, dot, dash and underscore");
+      const secretKey = key.trim();
+      const label = name.trim() || secretKey;
+      if (!editing && !/^[A-Za-z0-9_.-]+$/.test(secretKey)) {
+        throw new Error("secret keys may contain letters, numbers, dot, dash and underscore");
       }
       if (!editing && !value) throw new Error("secret value is empty");
-      if (editing && !value && description === editing.description) {
-        throw new Error("enter a new value or change the description");
+      if (editing && !value && description === editing.description && label === editing.name) {
+        throw new Error("enter a new value, change the name, or change the description");
       }
       if (value) {
         const kindToCheck = editing?.kind ?? kind;
@@ -1821,14 +1827,22 @@ function Secrets(props: {
         }
       }
       if (editing) {
-        await api(`/secrets/${encodeURIComponent(editing.name)}`, {
+        await api(`/secrets/${encodeURIComponent(editing.key)}`, {
           method: "PATCH",
-          body: JSON.stringify({ ...(value ? { value } : {}), description }),
+          body: JSON.stringify({
+            ...(value ? { value } : {}),
+            ...(label !== editing.name ? { name: label } : {}),
+            description,
+          }),
         });
       } else {
-        await api("/secrets", { method: "POST", body: JSON.stringify({ name, value, kind, description }) });
+        await api("/secrets", {
+          method: "POST",
+          body: JSON.stringify({ key: secretKey, name: label, value, kind, description }),
+        });
       }
       setEditing(null);
+      setKey("");
       setName("");
       setValue("");
       setKind("string");
@@ -1842,9 +1856,9 @@ function Secrets(props: {
     }
   };
 
-  const remove = async (secret: string) => {
+  const remove = async (secretKey: string) => {
     try {
-      await api(`/secrets/${encodeURIComponent(secret)}`, { method: "DELETE" });
+      await api(`/secrets/${encodeURIComponent(secretKey)}`, { method: "DELETE" });
       setEmptyDismissed(false);
       await props.onChanged();
     } catch (caught) {
@@ -1854,6 +1868,7 @@ function Secrets(props: {
 
   const openForm = () => {
     setEditing(null);
+    setKey("");
     setName("");
     setValue("");
     setKind("string");
@@ -1866,9 +1881,10 @@ function Secrets(props: {
     setBusy(true);
     try {
       const response = await api<{ secrets: SecretInfo[] }>("/secrets");
-      const fresh = response.secrets.find((entry) => entry.name === secret.name);
+      const fresh = response.secrets.find((entry) => entry.key === secret.key);
       if (!fresh) throw new Error("secret not found");
       setEditing(fresh);
+      setKey(fresh.key);
       setName(fresh.name);
       setKind(fresh.kind);
       setValue("");
@@ -1884,6 +1900,7 @@ function Secrets(props: {
 
   const closeForm = () => {
     setEditing(null);
+    setKey("");
     setName("");
     setValue("");
     setKind("string");
@@ -1912,24 +1929,27 @@ function Secrets(props: {
             <TableHeader>
               <TableRow>
                 <TableHead>Name</TableHead>
+                <TableHead>Key</TableHead>
                 <TableHead>Type</TableHead>
                 <TableHead>Description</TableHead>
-                <TableHead>Reference</TableHead>
                 <TableHead>Last updated</TableHead>
                 <TableHead />
               </TableRow>
             </TableHeader>
             <TableBody>
               {props.secrets.map((secret) => (
-                <TableRow key={secret.name}>
+                <TableRow key={secret.key}>
                   <TableCell className="font-medium">{secret.name}</TableCell>
+                  <TableCell>
+                    <div className="font-mono text-xs">{secret.key}</div>
+                    <div className="text-[11px] text-muted-foreground">{`secret://${secret.key}`}</div>
+                  </TableCell>
                   <TableCell>
                     <UiBadge variant="secondary">{secret.kind}</UiBadge>
                   </TableCell>
-                  <TableCell className="max-w-[320px] truncate text-muted-foreground" title={secret.description || undefined}>
+                  <TableCell className="max-w-[320px] whitespace-normal break-words align-top text-muted-foreground">
                     {secret.description || "—"}
                   </TableCell>
-                  <TableCell className="font-mono text-xs">{`secret://${secret.name}`}</TableCell>
                   <TableCell>
                     <div>{secret.updated_by || "—"}</div>
                     <div className="text-xs text-muted-foreground">
@@ -1953,7 +1973,7 @@ function Secrets(props: {
                         size="icon"
                         className="text-destructive hover:text-destructive"
                         aria-label={`Delete ${secret.name}`}
-                        onClick={() => void remove(secret.name)}
+                        onClick={() => void remove(secret.key)}
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
@@ -1980,7 +2000,7 @@ function Secrets(props: {
               <h2>{editing ? "Edit secret" : "Add secret"}</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 {editing
-                  ? "Update the value or description. The name and type cannot be changed."
+                  ? "Update the value, name, or description. The key and type cannot be changed."
                   : "Store a reusable encrypted value for connector configuration."}
               </p>
             </div>
@@ -1990,15 +2010,29 @@ function Secrets(props: {
             </Button>
           </div>
           <div className="card">
-            <div className="grid-2">
+            <div className="grid-3">
+              <label>
+                Key (reference)
+                <Input
+                  value={key}
+                  onChange={(event) => setKey(event.target.value)}
+                  placeholder="gcp-bigquery"
+                  disabled={editing !== null}
+                />
+                <span className="field-hint">
+                  Used as <code>secret://{key.trim() || "key"}</code>; cannot be changed later.
+                </span>
+              </label>
               <label>
                 Name
                 <Input
                   value={name}
                   onChange={(event) => setName(event.target.value)}
-                  placeholder="gcp-bigquery"
-                  disabled={editing !== null}
+                  placeholder="BigQuery service account"
                 />
+                <span className="field-hint">
+                  Readable label; you can change it without breaking references.
+                </span>
               </label>
               <label>
                 Type
@@ -2046,13 +2080,14 @@ function Secrets(props: {
             <p className="text-sm text-muted-foreground">
               {editing ? (
                 <>
-                  Value and description updates keep existing <code>secret://name</code> references
-                  working.
+                  The key stays <code>secret://{editing.key}</code>. Changing the name or description
+                  does not break references.
                 </>
               ) : (
                 <>
                   Select a secret from any configuration field that supports it, or enter{" "}
-                  <code>secret://name</code> directly.
+                  <code>secret://{key.trim() || "key"}</code> directly. The name is only a readable
+                  label.
                 </>
               )}
             </p>
@@ -2060,7 +2095,11 @@ function Secrets(props: {
               <Button
                 disabled={
                   busy ||
-                  (editing ? !value && description === editing.description : !value || !name)
+                  (editing
+                    ? !value &&
+                      description === editing.description &&
+                      (name.trim() || key) === editing.name
+                    : !value || !key.trim())
                 }
                 onClick={() => void save()}
               >
@@ -2378,7 +2417,8 @@ function Endpoints(props: {
             onChange={setValues}
           />
           <p className="muted small">
-            Reference a saved secret by selecting it under a field; it is submitted as <code>secret://name</code>.
+            Reference a saved secret by selecting it under a field; it is submitted as{" "}
+            <code>secret://key</code>.
           </p>
           <div className="row">
             <Button
@@ -3195,7 +3235,7 @@ function TriggerEditor(props: {
 
   const secretOptions = [
     { value: "", label: "None" },
-    ...props.secrets.map((secret) => ({ value: secret.name, label: secret.name })),
+    ...props.secrets.map((secret) => ({ value: secret.key, label: `${secret.name} (${secret.key})` })),
   ];
 
   const submit = async () => {
@@ -3323,7 +3363,7 @@ function TriggerEditor(props: {
               <Input
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
-                placeholder={isStorage ? "s3://bucket/events" : "https://… or secret://name"}
+                placeholder={isStorage ? "s3://bucket/events" : "https://… or secret://key"}
               />
             </label>
             {isStorage ? (
@@ -3343,7 +3383,7 @@ function TriggerEditor(props: {
                   />
                   <span className="field-hint">
                     S3: region, endpoint, force_path_style, access_key_id, secret_access_key, session_token.
-                    GCS: project_id, credentials_json, key_file. Secret values may use secret://name.
+                    GCS: project_id, credentials_json, key_file. Secret values may use secret://key.
                   </span>
                 </label>
               </>
