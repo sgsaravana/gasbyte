@@ -35,6 +35,7 @@ import type {
 } from "./api.ts";
 import { Unauthorized, api, getToken, setToken } from "./api.ts";
 import { DELETE_MODES, READ_MODES, WRITE_MODES, modeLabel } from "./stream-modes.ts";
+import { jobDuration } from "./job-duration.ts";
 import {
   columnRenamesForSelection,
   normalizeSelectedFields,
@@ -827,10 +828,10 @@ function JobsView(props: {
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         {[
           { label: "Total jobs", value: totals.total, tone: "" },
-          { label: "Succeeded", value: totals.succeeded, tone: "text-[var(--success)]" },
-          { label: "Failed", value: totals.failed, tone: "text-[var(--destructive)]" },
-          { label: "Cancelled", value: totals.cancelled, tone: "text-muted-foreground" },
-          { label: "Active", value: totals.active, tone: "text-[var(--warning)]" },
+          { label: "Succeeded", value: totals.succeeded, tone: "text-[var(--job-succeeded)]" },
+          { label: "Failed", value: totals.failed, tone: "text-[var(--job-failed)]" },
+          { label: "Cancelled", value: totals.cancelled, tone: "text-[var(--job-cancelled)]" },
+          { label: "Active", value: totals.active, tone: "text-[var(--job-active)]" },
         ].map((card) => (
           <div key={card.label} className="card gap-1 p-4">
             <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -851,19 +852,19 @@ function JobsView(props: {
           </div>
           <div className="row gap-3 text-xs text-muted-foreground">
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-succeeded)]" />
               Succeeded
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--destructive)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-failed)]" />
               Failed
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--warning)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-active)]" />
               Active
             </span>
             <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full bg-[var(--muted-foreground)]" />
+              <span className="h-2 w-2 rounded-full bg-[var(--job-cancelled)]" />
               Cancelled
             </span>
           </div>
@@ -874,10 +875,10 @@ function JobsView(props: {
               const bucketTotal = bucket.succeeded + bucket.failed + bucket.cancelled + bucket.active;
               const stackHeight = (bucketTotal / maxBucket) * 100;
               const segments = [
-                { value: bucket.succeeded, className: "bg-[var(--success)]" },
-                { value: bucket.failed, className: "bg-[var(--destructive)]" },
-                { value: bucket.active, className: "bg-[var(--warning)]" },
-                { value: bucket.cancelled, className: "bg-[var(--muted-foreground)]" },
+                { value: bucket.succeeded, className: "bg-[var(--job-succeeded)]" },
+                { value: bucket.failed, className: "bg-[var(--job-failed)]" },
+                { value: bucket.active, className: "bg-[var(--job-active)]" },
+                { value: bucket.cancelled, className: "bg-[var(--job-cancelled)]" },
               ].filter((segment) => segment.value > 0);
               return (
                 <div
@@ -918,6 +919,7 @@ function JobsView(props: {
               <TableHead>Connection</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Attempts</TableHead>
+              <TableHead>Duration</TableHead>
               <TableHead>Created</TableHead>
             </TableRow>
           </TableHeader>
@@ -935,12 +937,13 @@ function JobsView(props: {
                   {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
                 </TableCell>
                 <TableCell className="tabular-nums">{job.attempts}</TableCell>
+                <TableCell className="tabular-nums text-muted-foreground">{jobDuration(job)}</TableCell>
                 <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
               </TableRow>
             ))}
             {jobs.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={4} className="py-10 text-center text-muted-foreground">
+                <TableCell colSpan={5} className="py-10 text-center text-muted-foreground">
                   {busy ? "Loading jobs…" : "No jobs yet."}
                 </TableCell>
               </TableRow>
