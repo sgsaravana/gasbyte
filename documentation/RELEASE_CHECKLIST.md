@@ -2,7 +2,7 @@
 
 - **Status:** Local release gates pass; tag and publish pending
 - **Release:** `1.2.0`
-- **Base:** `main` at `beec6e0` plus the stream-column configuration branch
+- **Base:** `main` at `beec6e0` plus the stream-column configuration branches
 - **Last reviewed:** 2026-12-09
 - **Previous release:** `1.1.0` — event triggers
 
@@ -13,6 +13,8 @@
 - Advanced per-stream column configuration in the web UI, API, and persisted stream settings.
 - An advanced column modal lists every source column with all columns selected by default, supports
   selecting the columns to sync, and supports renaming each selected column for the destination.
+- The column modal is available while choosing streams during connection creation and while adding
+  streams to an existing connection, before the stream is persisted, as well as after configuration.
 - Destination names default to the source names and can be reset from the same modal.
 - Rename mappings persist in `stream_configs.column_renames` through `020_stream_column_renames.sql`.
 - The engine applies renames to destination schema keys, selected fields, records, history, raw
@@ -47,7 +49,7 @@
 | Production UI build | `bun run web:build` | Pass |
 | Static manifest parse | `bun scripts/verify-manifests.ts docker-compose.yml deploy/compose/docker-compose.yml deploy/helm/gasbyte/examples/oauth2-proxy/*.yaml` | Pass |
 | Helm chart render | `helm lint` + `helm template` matrix in CI | Pending CI; Helm is not installed in this environment |
-| Browser UI check | Demo app | Pass: open advanced modal, deselect a column, rename a column, reject duplicate names, save, reload, run sync, inspect renamed destination columns |
+| Browser UI check | Demo app | Pass: configure columns before adding a stream, deselect a column, rename a column, add the stream, reload, run sync, inspect renamed destination columns; after-configuration modal and duplicate-name validation also pass |
 | Cluster / SSO manual gates | [`TEST_PLAN.md`](TEST_PLAN.md) | Pending; requires Kubernetes and identity-provider access. Re-run if deployment, identity, or cluster behavior changed. |
 | Git whitespace | `git diff --check` | Pass |
 

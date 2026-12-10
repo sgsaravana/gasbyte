@@ -39,8 +39,10 @@ The core invariants across all phases:
 
 - Advanced per-stream column configuration: an advanced UI modal lists every source column with all
   columns selected by default, lets operators deselect columns to skip, and lets them rename any
-  selected column for the destination. The API persists the same selection and rename map for
-  API- and CLI-created connections; the engine writes renamed destination columns and primary keys.
+  selected column for the destination. It is available both while choosing streams during connection
+  creation or stream addition and after a stream is configured. The API persists the same selection
+  and rename map for API- and CLI-created connections; the engine writes renamed destination columns
+  and primary keys.
 
 - Event triggers: durable event outbox, connection-scoped bindings, lifecycle and post-load events,
   filters, signed/retried HTTP and chat/incident delivery, object-storage JSONL archives, delivery

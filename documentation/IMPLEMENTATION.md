@@ -4,10 +4,11 @@ What exists, how it is verified, and where it diverges from the product plan.
 
 **Status:** `1.2.0`. The current release adds advanced per-stream column configuration: the web UI
 lists every source column with all columns selected by default, lets operators deselect columns and
-rename selected columns for the destination, and the engine applies the mapping to destination DDL,
-records, and primary keys. It builds on event triggers (durable outbox, connection bindings,
-filters, signed/retried HTTP and chat/incident delivery, object-storage archives, delivery replay,
-and authenticated inbound webhooks) alongside API readiness/drain, worker lease-attempt fencing,
+rename selected columns for the destination, both while choosing streams and after configuration,
+and the engine applies the mapping to destination DDL, records, and primary keys. It builds on event
+triggers (durable outbox, connection bindings, filters, signed/retried HTTP and chat/incident
+delivery, object-storage archives, delivery replay, and authenticated inbound webhooks) alongside
+API readiness/drain, worker lease-attempt fencing,
 scheduler advisory-lock failover, data quality checks, dependency-ordered SQL transforms, a derived
 lineage graph with optional standard lineage events, per-connection usage reporting, and S3/GCS
 JSONL object-storage destinations. **335 automated tests across 38 files (305 pass locally; 30
@@ -89,8 +90,10 @@ modal.**
   triggers discovery and a schema batch before the transaction records; the engine updates stream
   schema and applies additive destination columns in the same run.
 - **Column selection and renaming.** Each stream stores its selected source columns and a
-  source-to-destination rename map. All columns are selected with identity names unless changed.
-  Sources read only selected fields; the engine derives a destination-facing stream with renamed
+  source-to-destination rename map. The connection stream picker exposes the same column dialog
+  before a stream is created or added, so the first sync uses the intended selection and names. All
+  columns are selected with identity names unless changed. Sources read only selected fields; the
+  engine derives a destination-facing stream with renamed
   schema keys, selected fields, primary key, and cursor, renames record keys before the destination
   write (after PII hashing), and keeps destination DDL additive. Destination names must be unique
   among selected columns, use portable identifier characters, and avoid reserved metadata columns;
