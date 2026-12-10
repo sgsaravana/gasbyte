@@ -209,10 +209,10 @@ cause lives in `data.error.reason` (for example `timeout`, `lease_expired`, `max
 |---|---|---|---|---|
 | `sync.queued` | A new job is inserted (not an existing active job) | `enqueueJob` | job id, job trigger, priority, connection | 1 |
 | `sync.started` | The first attempt transitions the job to `running` | `markRunning` with `start_notified = false` | job id, attempt, started time | 1 |
-| `sync.retrying` | A retryable attempt failed and a retry was scheduled | `scheduleRetry` | attempt, error class/message, delay, next visible time | 1 |
-| `sync.succeeded` | Job reaches terminal `succeeded` | `finishJob` | records, bytes, batches, duration, transform/quality summary | 1 |
-| `sync.failed` | Job reaches terminal `failed` | `finishJob`, lease reaper | attempts, error class/message, reason, retryable | 1 |
-| `sync.cancelled` | Job reaches terminal `cancelled` | `finishJob` | attempts, requested-by/time, records/bytes | 1 |
+| `sync.retrying` | A retryable attempt failed and a retry was scheduled | `scheduleRetry` | attempt, error class/message, delay, next visible time, job duration | 1 |
+| `sync.succeeded` | Job reaches terminal `succeeded` | `finishJob` | records, bytes, batches, job duration, transform/quality summary | 1 |
+| `sync.failed` | Job reaches terminal `failed` | `finishJob`, lease reaper | attempts, error class/message, reason, retryable, job duration | 1 |
+| `sync.cancelled` | Job reaches terminal `cancelled` | `finishJob` | attempts, requested-by/time, records/bytes, job duration | 1 |
 | `quality.failed` | A quality check result is `failed` | `runQualityChecks` | check id/name/kind, stream, observed, message (no sample) | 1 |
 | `quality.recovered` | A previously failing check passes | `runQualityChecks` | check id/name, previous failure time | 2 |
 | `transform.run_failed` | A transform run finishes with failures/errors | `runTransforms` | run id, succeeded/failed/skipped, failing model names | 1 |
@@ -516,9 +516,13 @@ Template rules:
   JSON-escaped as strings. This prevents malformed JSON and injection into the envelope.
 - Only a whitelisted variable set is available: `event.type`, `event.action` and `event.severity`
   (derived from `config.action_map` and `config.severity_map`), `connection.id/name`, `job.id`,
-  `attempt.n`, `error.class/message/reason`, `sync.*` counters, `quality.*` summary fields,
-  `transform.*` summary fields, `trigger.id/name`, and binding `vars.*`. No raw config, secrets, row
-  data, or samples.
+  `job.duration_ms`, `attempt.n`, `error.class/message/reason`, `sync.*` counters, `quality.*` summary
+  fields, `transform.*` summary fields, `trigger.id/name`, and binding `vars.*`. No raw config,
+  secrets, row data, or samples.
+- `job.duration_ms` is the elapsed time since the job first started, in milliseconds. It is present
+  on `sync.retrying`, `sync.succeeded`, `sync.failed`, and `sync.cancelled` payloads; templates can
+  reference it as `{{job.duration_ms}}` (the success payload also repeats it as
+  `{{sync.duration_ms}}` for compatibility).
 - Per-connection binding templates have the same restrictions and enable different messages for
   `sync.started`, `sync.succeeded`, `sync.failed`, and any other event without duplicating trigger
   definitions. String messages use the binding's `message_key` (default `text`); use a JSON template

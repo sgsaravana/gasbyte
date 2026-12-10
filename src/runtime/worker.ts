@@ -175,6 +175,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   const stats = { records: result.records, bytes: result.bytes };
 
   const durationMs = job.started_at === null ? null : Date.now() - new Date(job.started_at).getTime();
+  const jobDuration = { duration_ms: durationMs };
 
   if (result.status === "succeeded") {
     const finished = await deps.db.transaction(async (client) => {
@@ -194,6 +195,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
               trigger: job.trigger,
               attempts: job.attempts,
               max_attempts: job.max_attempts,
+              ...jobDuration,
             },
             sync: {
               records: result.records,
@@ -247,7 +249,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
           jobId: job.id,
           data: {
             connection: { id: job.connection_id },
-            job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
+            job: { id: job.id, trigger: job.trigger, attempts: job.attempts, ...jobDuration },
             sync: { records: result.records, bytes: result.bytes, batches: result.batches },
             reason: "cancelled",
           },
@@ -279,7 +281,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
             jobId: job.id,
             data: {
               connection: { id: job.connection_id },
-              job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
+              job: { id: job.id, trigger: job.trigger, attempts: job.attempts, ...jobDuration },
               attempt: { n: job.attempts },
               error: { ...error, retryable: true },
               delay_seconds: delay,
@@ -305,6 +307,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
               trigger: job.trigger,
               attempts: job.attempts,
               max_attempts: job.max_attempts,
+              ...jobDuration,
             },
             error: { ...error, reason, retryable: result.retryable === true },
             reason,

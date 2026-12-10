@@ -616,6 +616,8 @@ export function App() {
                     <TableHead>Source</TableHead>
                     <TableHead>Destination</TableHead>
                     <TableHead>Streams</TableHead>
+                    <TableHead>Trigger</TableHead>
+                    <TableHead>Next run</TableHead>
                     <TableHead>Last run</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead />
@@ -632,6 +634,14 @@ export function App() {
                       <TableCell>{connection.source_name}</TableCell>
                       <TableCell>{connection.destination_name}</TableCell>
                       <TableCell className="tabular-nums">{connection.stream_count}</TableCell>
+                      <TableCell>{SCHEDULE_TYPE_LABELS[connection.schedule.type]}</TableCell>
+                      <TableCell className="text-muted-foreground">
+                        {connection.schedule.type === "manual"
+                          ? ""
+                          : connection.next_run_at
+                            ? new Date(connection.next_run_at).toLocaleString()
+                            : "—"}
+                      </TableCell>
                       <TableCell className="text-muted-foreground">
                         {connection.last_run_at
                           ? new Date(connection.last_run_at).toLocaleString()
@@ -656,7 +666,7 @@ export function App() {
                   ))}
                   {connections.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
+                      <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
                         No connections yet.
                       </TableCell>
                     </TableRow>
@@ -757,6 +767,12 @@ function jobBucketLabel(start: string, range: JobStatsRange): string {
   }
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
+
+const SCHEDULE_TYPE_LABELS: Record<Schedule["type"], string> = {
+  manual: "Manual",
+  interval: "Interval",
+  cron: "Cron",
+};
 
 function JobsView(props: {
   activeJob: string | null;
@@ -934,6 +950,7 @@ function JobsView(props: {
               <TableHead>Attempts</TableHead>
               <TableHead>Duration</TableHead>
               <TableHead>Created</TableHead>
+              <TableHead>Completed</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -952,11 +969,14 @@ function JobsView(props: {
                 <TableCell className="tabular-nums">{job.attempts}</TableCell>
                 <TableCell className="tabular-nums text-muted-foreground">{jobDuration(job)}</TableCell>
                 <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {job.finished_at ? new Date(job.finished_at).toLocaleString() : "—"}
+                </TableCell>
               </TableRow>
             ))}
             {jobs.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={5} className="py-10 text-center text-muted-foreground">
+                <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
                   {busy ? "Loading jobs…" : "No jobs yet."}
                 </TableCell>
               </TableRow>
@@ -3046,8 +3066,8 @@ function BindingPayloadFields(props: {
         <span className="field-hint">
           Available: <code>{"{{connection.name}}"}</code>, <code>{"{{connection.id}}"}</code>,{" "}
           <code>{"{{event.type}}"}</code>, <code>{"{{job.id}}"}</code>,{" "}
-          <code>{"{{sync.records}}"}</code>, <code>{"{{error.message}}"}</code>,{" "}
-          <code>{"{{vars.env}}"}</code>.
+          <code>{"{{job.duration_ms}}"}</code>, <code>{"{{sync.records}}"}</code>,{" "}
+          <code>{"{{error.message}}"}</code>, <code>{"{{vars.env}}"}</code>.
         </span>
       </label>
     </div>
@@ -4405,6 +4425,7 @@ function ConnectionDetail(props: {
   const [addCatalog, setAddCatalog] = useState<Catalog | null>(null);
   const [drafts, setDrafts] = useState<Record<string, StreamDraft>>({});
   const [savingAll, setSavingAll] = useState(false);
+  const [selectionCommand, setSelectionCommand] = useState<{ selected: boolean; nonce: number } | null>(null);
 
   const load = useCallback(async () => {
     const next = await api<ConnectionBundle>(`/connections/${id}`);
@@ -4431,6 +4452,10 @@ function ConnectionDetail(props: {
   }, [id]);
 
   const fail = (caught: unknown) => onError(caught instanceof Error ? caught.message : String(caught));
+
+  const setAllStreamsSelected = (selected: boolean) => {
+    setSelectionCommand((previous) => ({ selected, nonce: (previous?.nonce ?? 0) + 1 }));
+  };
 
   const reportDraft = useCallback((key: string, draft: StreamDraft | null) => {
     setDrafts((previous) => {
@@ -4590,6 +4615,27 @@ function ConnectionDetail(props: {
         </div>
       </div>
 
+      <div className="grid-2">
+        <label>
+          Source
+          <Input
+            readOnly
+            aria-readonly="true"
+            className="bg-muted/40"
+            value={`${bundle.source.name} (${connectorLabel(bundle.source.connector)})`}
+          />
+        </label>
+        <label>
+          Destination
+          <Input
+            readOnly
+            aria-readonly="true"
+            className="bg-muted/40"
+            value={`${bundle.destination.name} (${connectorLabel(bundle.destination.connector)})`}
+          />
+        </label>
+      </div>
+
       <div className="grid-3">
         <label>
           Status
@@ -4713,6 +4759,24 @@ function ConnectionDetail(props: {
         >
           {savingAll ? "Saving…" : dirtyCount > 0 ? `Save all (${dirtyCount})` : "Save all"}
         </Button>
+        <div className="row gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={savingAll || bundle.streams.length === 0}
+            onClick={() => setAllStreamsSelected(true)}
+          >
+            Enable all
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={savingAll || bundle.streams.length === 0}
+            onClick={() => setAllStreamsSelected(false)}
+          >
+            Disable all
+          </Button>
+        </div>
       </div>
       {draftsInvalid ? (
         <p className="error small">Fix the highlighted stream errors before saving.</p>
@@ -4745,6 +4809,7 @@ function ConnectionDetail(props: {
                 row={row}
                 canRemove={bundle.streams.length > 1}
                 savingAll={savingAll}
+                selectionCommand={selectionCommand}
                 supportedReadModes={discovered?.supportedReadModes ?? []}
                 discoveredPrimaryKey={discovered?.primaryKey ?? []}
                 onDraftChange={reportDraft}
@@ -4985,6 +5050,7 @@ function StreamEditorRow(props: {
   row: StreamConfigRow;
   canRemove: boolean;
   savingAll: boolean;
+  selectionCommand: { selected: boolean; nonce: number } | null;
   supportedReadModes: string[];
   discoveredPrimaryKey: string[][];
   onDraftChange: (key: string, draft: StreamDraft | null) => void;
@@ -5008,6 +5074,14 @@ function StreamEditorRow(props: {
   const [deleteMode, setDeleteMode] = useState(row.delete_mode);
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const appliedSelectionNonce = useRef(props.selectionCommand?.nonce ?? 0);
+
+  useEffect(() => {
+    const command = props.selectionCommand;
+    if (!command || command.nonce === appliedSelectionNonce.current) return;
+    appliedSelectionNonce.current = command.nonce;
+    setSelected(command.selected);
+  }, [props.selectionCommand]);
 
   const readModes =
     props.supportedReadModes.length > 0
