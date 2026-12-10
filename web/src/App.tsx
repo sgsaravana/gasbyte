@@ -350,6 +350,19 @@ export function App() {
   }, [load]);
 
   useEffect(() => {
+    if (!authed) return;
+    void load()
+      .then(() => setError(null))
+      .catch((caught) => {
+        if (caught instanceof Unauthorized) {
+          setAuthed(false);
+          return;
+        }
+        setError(caught instanceof Error ? caught.message : String(caught));
+      });
+  }, [authed, tab, load]);
+
+  useEffect(() => {
     let cancelled = false;
     void api<AuthConfig>("/auth/config")
       .then((config) => {
@@ -1864,15 +1877,25 @@ function Secrets(props: {
     setEmptyDismissed(false);
   };
 
-  const openEdit = (secret: SecretInfo) => {
-    setEditing(secret);
-    setKey(secret.key);
-    setName(secret.name);
-    setKind(secret.kind);
-    setValue("");
-    setDescription(secret.description);
-    setFormRequested(true);
-    setEmptyDismissed(false);
+  const openEdit = async (secret: SecretInfo) => {
+    setBusy(true);
+    try {
+      const response = await api<{ secrets: SecretInfo[] }>("/secrets");
+      const fresh = response.secrets.find((entry) => entry.key === secret.key);
+      if (!fresh) throw new Error("secret not found");
+      setEditing(fresh);
+      setKey(fresh.key);
+      setName(fresh.name);
+      setKind(fresh.kind);
+      setValue("");
+      setDescription(fresh.description);
+      setFormRequested(true);
+      setEmptyDismissed(false);
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const closeForm = () => {
@@ -1940,7 +1963,8 @@ function Secrets(props: {
                         size="icon"
                         title={`Edit ${secret.name}`}
                         aria-label={`Edit ${secret.name}`}
-                        onClick={() => openEdit(secret)}
+                        disabled={busy}
+                        onClick={() => void openEdit(secret)}
                       >
                         <Pencil className="h-4 w-4" />
                       </Button>
@@ -2160,15 +2184,27 @@ function Endpoints(props: {
     setEmptyDismissed(false);
   };
 
-  const openEdit = (row: SourceRow | DestinationRow) => {
-    const item = props.connectors.find((candidate) => candidate.name === row.connector);
-    setEditing(row);
-    setName(row.name);
-    setConnector(row.connector);
-    setValues(formValuesFromConfig(item?.connectionSpecification ?? {}, row.config));
-    setTestResult(null);
-    setFormRequested(true);
-    setEmptyDismissed(false);
+  const openEdit = async (row: SourceRow | DestinationRow) => {
+    setBusy(true);
+    try {
+      const response = await api<{ source?: SourceRow; destination?: DestinationRow }>(
+        `/${props.kind}/${encodeURIComponent(row.id)}`,
+      );
+      const fresh = response.source ?? response.destination;
+      if (!fresh) throw new Error(`${singular} not found`);
+      const item = props.connectors.find((candidate) => candidate.name === fresh.connector);
+      setEditing(fresh);
+      setName(fresh.name);
+      setConnector(fresh.connector);
+      setValues(formValuesFromConfig(item?.connectionSpecification ?? {}, fresh.config));
+      setTestResult(null);
+      setFormRequested(true);
+      setEmptyDismissed(false);
+    } catch (caught) {
+      props.onError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const closeForm = () => {
@@ -2316,7 +2352,8 @@ function Endpoints(props: {
                         variant="ghost" size="icon"
                         title={`Edit ${row.name}`}
                         aria-label={`Edit ${row.name}`}
-                        onClick={() => openEdit(row)}
+                        disabled={busy}
+                        onClick={() => void openEdit(row)}
                       >
                         <Pencil className="h-4 w-4" />
                       </Button>
