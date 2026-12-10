@@ -151,6 +151,8 @@ export interface ConnectionSummary {
   stream_count: number;
   status: "active" | "paused";
   last_run_at: string | null;
+  schedule: Schedule;
+  next_run_at: string | null;
 }
 
 export interface StreamConfig {

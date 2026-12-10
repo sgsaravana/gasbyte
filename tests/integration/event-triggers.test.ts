@@ -121,6 +121,11 @@ describe("event triggers", () => {
       expect(types).toContain("sync.queued");
       expect(types).toContain("sync.started");
       expect(types).toContain("sync.succeeded");
+
+      const succeeded = receiver.received.find((entry) => entry.body.event === "sync_succeeded");
+      const succeededJob = succeeded?.body.job as { duration_ms?: number } | undefined;
+      expect(typeof succeededJob?.duration_ms).toBe("number");
+      expect(succeededJob!.duration_ms).toBeGreaterThanOrEqual(0);
     } finally {
       receiver.stop();
     }
