@@ -1,0 +1,270 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { sourceTypeform } from "../../src/connectors/source-typeform.ts";
+import { buildConfiguredStream } from "../../src/core/catalog.ts";
+import type { ConfiguredStream, JsonObject, StreamSchema, StreamState } from "../../src/core/types.ts";
+import { streamKey } from "../../src/core/types.ts";
+
+interface FakeForm {
+  id: string;
+  title: string;
+  fields: Array<{ id: string; ref?: string; title?: string; type?: string }>;
+}
+
+const forms: FakeForm[] = [
+  {
+    id: "form-a",
+    title: "Customer survey",
+    fields: [
+      { id: "fld_name", ref: "name", title: "Name", type: "short_text" },
+      { id: "fld_age", ref: "age", title: "Age", type: "number" },
+      { id: "fld_happy", title: "Happy", type: "yes_no" },
+      { id: "fld_plan", ref: "plan", title: "Plan", type: "multiple_choice" },
+    ],
+  },
+  {
+    id: "form-b",
+    title: "Partner form",
+    fields: [{ id: "fld_role", ref: "role", title: "Role", type: "dropdown" }],
+  },
+];
+
+const responses: Record<string, JsonObject[]> = {
+  "form-a": [
+    {
+      response_id: "r1",
+      token: "t1",
+      landing_id: "l1",
+      landed_at: "2026-01-01T09:59:00Z",
+      submitted_at: "2026-01-01T10:00:00Z",
+      answers: [
+        { type: "text", field: { id: "fld_name", ref: "name" }, text: "Alice" },
+        { type: "number", field: { id: "fld_age", ref: "age" }, number: 30 },
+        { type: "boolean", field: { id: "fld_happy" }, boolean: true },
+        { type: "choice", field: { id: "fld_plan", ref: "plan" }, choice: { label: "Pro" } },
+      ],
+    },
+    {
+      response_id: "r2",
+      token: "t2",
+      landed_at: "2026-01-01T10:00:30Z",
+      submitted_at: "2026-01-01T10:01:00Z",
+      answers: [
+        { type: "text", field: { id: "fld_name", ref: "name" }, text: "Bob" },
+        { type: "number", field: { id: "fld_age", ref: "age" }, number: 41 },
+        { type: "boolean", field: { id: "fld_happy" }, boolean: false },
+        { type: "choice", field: { id: "fld_plan", ref: "plan" }, choice: { label: "Free" } },
+      ],
+    },
+    {
+      token: "t3",
+      landed_at: "2026-01-01T10:01:30Z",
+      submitted_at: "2026-01-01T10:02:00Z",
+      answers: [
+        { type: "text", field: { id: "fld_name", ref: "name" }, text: "Cara" },
+        { type: "number", field: { id: "fld_age", ref: "age" }, number: 25 },
+        { type: "boolean", field: { id: "fld_happy" }, boolean: true },
+      ],
+    },
+  ],
+  "form-b": [
+    {
+      response_id: "r4",
+      token: "t4",
+      submitted_at: "2026-01-02T10:00:00Z",
+      answers: [{ type: "text", field: { id: "fld_role", ref: "role" }, text: "Partner" }],
+    },
+  ],
+};
+
+let server: Bun.Server<undefined>;
+let baseUrl: string;
+let requests: string[] = [];
+
+function config(extra: Record<string, unknown> = {}): JsonObject {
+  return {
+    token: "test-token",
+    base_url: baseUrl,
+    page_size: 2,
+    request_interval_ms: 0,
+    ...extra,
+  };
+}
+
+function makeStream(catalogStreams: StreamSchema[], read: "full_refresh" | "incremental"): ConfiguredStream {
+  const discovered = catalogStreams.find((stream) => stream.name === "form-a");
+  if (!discovered) throw new Error("form-a was not discovered");
+  return buildConfiguredStream({
+    discovered,
+    syncMode: { read, write: "append" },
+    cursor: read === "incremental" ? "submitted_at" : null,
+  });
+}
+
+async function readBatches(stream: ConfiguredStream, state?: StreamState) {
+  const states = new Map<string, StreamState>();
+  if (state) states.set(streamKey(stream.namespace, stream.name), state);
+  const batches: Array<{ records: JsonObject[]; state: JsonObject | null }> = [];
+  for await (const batch of sourceTypeform.read(config(), [stream], states, {
+    signal: new AbortController().signal,
+    logger: () => {},
+    batchSize: 2,
+  })) {
+    batches.push({
+      records: batch.records.map((record) => record.data),
+      state: batch.state && typeof batch.state.data === "object" && !Array.isArray(batch.state.data)
+        ? (batch.state.data as JsonObject)
+        : null,
+    });
+  }
+  return batches;
+}
+
+describe("Typeform source", () => {
+  beforeAll(() => {
+    server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        requests.push(`${request.method} ${url.pathname}${url.search}`);
+        if (request.headers.get("authorization") !== "Bearer test-token") {
+          return Response.json({ code: "unauthorized", description: "Invalid access token" }, { status: 401 });
+        }
+
+        if (url.pathname === "/forms") {
+          const page = Number(url.searchParams.get("page") ?? "1");
+          const size = Number(url.searchParams.get("page_size") ?? "200");
+          const start = (page - 1) * size;
+          return Response.json({
+            total_items: forms.length,
+            page_count: 1,
+            items: forms.slice(start, start + size).map((form) => ({
+              id: form.id,
+              title: form.title,
+            })),
+          });
+        }
+
+        const formMatch = /^\/forms\/([^/]+)$/.exec(url.pathname);
+        if (formMatch) {
+          const form = forms.find((candidate) => candidate.id === formMatch[1]);
+          if (!form) return new Response("not found", { status: 404 });
+          return Response.json(form);
+        }
+
+        const responseMatch = /^\/forms\/([^/]+)\/responses$/.exec(url.pathname);
+        if (responseMatch) {
+          let items = [...(responses[responseMatch[1]!] ?? [])];
+          const after = url.searchParams.get("after");
+          if (after) {
+            const index = items.findIndex((item) => item.token === after);
+            items = index >= 0 ? items.slice(index + 1) : items;
+          }
+          const since = url.searchParams.get("since");
+          if (since) {
+            items = items.filter((item) => Date.parse(String(item.submitted_at)) >= Date.parse(since));
+          }
+          const size = Number(url.searchParams.get("page_size") ?? "200");
+          return Response.json({ total_items: items.length, page_count: 1, items: items.slice(0, size) });
+        }
+
+        return new Response("not found", { status: 404 });
+      },
+    });
+    baseUrl = `http://127.0.0.1:${server.port}`;
+  });
+
+  beforeEach(() => {
+    requests = [];
+  });
+
+  afterAll(() => {
+    server?.stop(true);
+  });
+
+  it("checks the personal access token", async () => {
+    const ok = await sourceTypeform.check(config());
+    expect(ok.status).toBe("SUCCEEDED");
+
+    const failed = await sourceTypeform.check(config({ token: "bad-token" }));
+    expect(failed.status).toBe("FAILED");
+    expect(failed.message).toContain("401");
+  });
+
+  it("discovers every form with a response schema", async () => {
+    const catalog = await sourceTypeform.discover(config());
+    expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-a", "form-b"]);
+
+    const formA = catalog.streams.find((stream) => stream.name === "form-a")!;
+    expect(formA.namespace).toBe("typeform");
+    expect(formA.primaryKey).toEqual([["response_id"]]);
+    expect(formA.cursorFields).toEqual(["submitted_at"]);
+    expect(formA.supportedReadModes).toEqual(["full_refresh", "incremental"]);
+    expect(formA.jsonSchema.properties?.response_id).toEqual({ type: "string", description: "Stable response identifier" });
+    expect(formA.jsonSchema.properties?.name).toEqual({ type: "string", title: "Name" });
+    expect(formA.jsonSchema.properties?.age).toEqual({ type: "number", title: "Age" });
+    expect(formA.jsonSchema.properties?.fld_happy).toEqual({ type: "boolean", title: "Happy" });
+    expect(formA.jsonSchema.properties?.plan).toEqual({ type: "string", title: "Plan" });
+    expect(formA.jsonSchema.title).toBe("Customer survey");
+  });
+
+  it("discovers only configured form ids without listing the account", async () => {
+    const catalog = await sourceTypeform.discover(config({ form_ids: ["form-b"] }));
+    expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-b"]);
+    expect(requests.some((request) => request.startsWith("GET /forms?") || request === "GET /forms")).toBe(false);
+  });
+
+  it("pages a full refresh and flattens answers", async () => {
+    const catalog = await sourceTypeform.discover(config());
+    const stream = makeStream(catalog.streams, "full_refresh");
+    const batches = await readBatches(stream);
+
+    expect(batches.map((batch) => batch.records.length)).toEqual([2, 1]);
+    expect(batches[0]!.records.map((record) => record.response_id)).toEqual(["r1", "r2"]);
+    expect(batches[0]!.records[0]).toMatchObject({
+      response_id: "r1",
+      token: "t1",
+      landed_at: "2026-01-01T09:59:00Z",
+      submitted_at: "2026-01-01T10:00:00Z",
+      name: "Alice",
+      age: 30,
+      fld_happy: true,
+      plan: "Pro",
+    });
+    expect(batches[1]!.records[0]).toMatchObject({
+      response_id: "t3",
+      name: "Cara",
+      age: 25,
+      fld_happy: true,
+    });
+    expect(batches.at(-1)!.state).toEqual({ cursor: "2026-01-01T10:02:00Z", token: "t3" });
+    expect(requests.some((request) => request.includes("sort=submitted_at%2Casc"))).toBe(true);
+    expect(requests.some((request) => request.includes("after=t2"))).toBe(true);
+  });
+
+  it("resumes an incremental read after the last response token", async () => {
+    const catalog = await sourceTypeform.discover(config());
+    const stream = makeStream(catalog.streams, "incremental");
+    const batches = await readBatches(stream, {
+      version: 1,
+      data: { cursor: "2026-01-01T10:01:00Z", token: "t2" },
+    });
+
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.records.map((record) => record.response_id)).toEqual(["t3"]);
+    expect(batches[0]!.state).toEqual({ cursor: "2026-01-01T10:02:00Z", token: "t3" });
+    expect(requests.some((request) => request.includes("after=t2"))).toBe(true);
+    expect(requests.some((request) => request.includes("since="))).toBe(false);
+  });
+
+  it("uses since and skips already-seen responses when only a cursor is stored", async () => {
+    const catalog = await sourceTypeform.discover(config());
+    const stream = makeStream(catalog.streams, "incremental");
+    const batches = await readBatches(stream, {
+      version: 1,
+      data: { cursor: "2026-01-01T10:01:00Z" },
+    });
+
+    expect(batches[0]!.records.map((record) => record.response_id)).toEqual(["t3"]);
+    expect(requests.some((request) => request.includes("since=2026-01-01T10%3A01%3A00Z"))).toBe(true);
+  });
+});

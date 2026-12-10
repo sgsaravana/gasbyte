@@ -53,7 +53,8 @@ The core invariants across all phases:
 - Manual, interval, and calendar schedules with leader election.
 - Schema discovery, manual approval, additive propagation, and pause policies.
 - Relational source and destination connectors; S3/GCS JSONL object-storage destinations; HTTP
-  source; declarative connectors; compatibility adapter for an external record/state protocol.
+  source; Typeform source; declarative connectors; compatibility adapter for an external
+  record/state protocol.
 - Full-refresh and incremental reads; append, overwrite, and deduplicated writes.
 - Resumable full refresh for declarative sources; large-state offload.
 - CDC with snapshot handoff, commit-ordered log position advancement, delete policies, additive
@@ -73,7 +74,7 @@ The core invariants across all phases:
 | Gate | Result |
 |---|---|
 | Type check | clean |
-| Automated suite | 335 tests across 38 files; 305 pass locally, 30 need live database services and run in CI |
+| Automated suite | 344 tests across 40 files; 314 pass locally, 30 need live database services and run in CI |
 | End-to-end smoke | pass |
 | Production UI build | pass |
 | Deployment manifest parse | pass |

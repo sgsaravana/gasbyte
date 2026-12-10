@@ -127,6 +127,7 @@ const CONNECTOR_LABELS: Record<string, string> = {
   "source-postgres-cdc": "Postgres CDC",
   "source-http": "HTTP",
   "source-singer": "Singer",
+  "source-typeform": "Typeform",
 };
 
 const CONNECTOR_ACRONYMS: Record<string, string> = {

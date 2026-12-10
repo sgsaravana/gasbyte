@@ -15,6 +15,7 @@ import { sourceMysqlCdc } from "./source-mysql-cdc.ts";
 import { sourcePostgres } from "./source-postgres.ts";
 import { sourcePostgresCdc } from "./source-postgres-cdc.ts";
 import { sourceSinger } from "./source-singer.ts";
+import { sourceTypeform } from "./source-typeform.ts";
 import { listCustomConnectorDefs, type ConnectorDefRow } from "./custom.ts";
 
 const CONNECTORS: Record<string, Connector> = {
@@ -25,6 +26,7 @@ const CONNECTORS: Record<string, Connector> = {
   [sourceBigQuery.spec.name]: sourceBigQuery,
   [sourceHttp.spec.name]: sourceHttp,
   [sourceSinger.spec.name]: sourceSinger,
+  [sourceTypeform.spec.name]: sourceTypeform,
   [destinationPostgres.spec.name]: destinationPostgres,
   [destinationBigQuery.spec.name]: destinationBigQuery,
   [destinationMysql.spec.name]: destinationMysql,

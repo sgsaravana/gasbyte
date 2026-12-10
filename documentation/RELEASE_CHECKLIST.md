@@ -43,7 +43,7 @@
 |---|---|---|
 | Version references | `bun run verify` | Pass: all references at `1.2.0`; local documentation links pass |
 | Type check | `bun run typecheck` | Pass |
-| Full automated suite | `bun test` | Pass: 335 tests across 38 files; 305 pass, 30 live-service tests skipped, 0 fail |
+| Full automated suite | `bun test` | Pass: 344 tests across 40 files; 314 pass, 30 live-service tests skipped, 0 fail |
 | End-to-end smoke | `bun run scripts/e2e.ts` | Pass |
 | Process HA | `bun run verify:ha-process` | Pass |
 | Production UI build | `bun run web:build` | Pass |
