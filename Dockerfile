@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG GASBYTE_VERSION=1.2.2
+ARG GASBYTE_VERSION=1.2.3
 
 FROM oven/bun:1.4.5 AS build
 ARG GASBYTE_VERSION
