@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.2.3`. The automated suite has 335 tests across 38 files; 305 pass locally and the 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.2.3`. The automated suite has 344 tests across 40 files; 314 pass locally and the 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -18,6 +18,8 @@ and event triggers.
   refresh, and incremental reads with cursor plus primary-key state.
 - HTTP source: declarative authentication, pagination, field extraction, cursor injection, and schema
   inference.
+- Typeform source: personal access token authentication, form discovery with one stream per form,
+  flattened answers as columns, and incremental reads by submission time.
 - Relational and warehouse destinations: Postgres, MySQL, and BigQuery typed tables, raw records,
   history, additive schema evolution, append/overwrite modes, and key-based upserts for deduplicated
   modes.

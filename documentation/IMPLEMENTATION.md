@@ -11,7 +11,7 @@ delivery, object-storage archives, delivery replay, and authenticated inbound we
 API readiness/drain, worker lease-attempt fencing,
 scheduler advisory-lock failover, data quality checks, dependency-ordered SQL transforms, a derived
 lineage graph with optional standard lineage events, per-connection usage reporting, and S3/GCS
-JSONL object-storage destinations. **335 automated tests across 38 files (305 pass locally; 30
+JSONL object-storage destinations. **344 automated tests across 40 files (314 pass locally; 30
 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in
 CI) plus a three-process end-to-end smoke pass and a browser check of the column-configuration
 modal.**
@@ -32,6 +32,7 @@ modal.**
 | Schema policy | Pre-sync discovery, manual approval, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
 | Relational connectors | Postgres, MySQL, and BigQuery sources with discovery, paged full refresh, and keyset incremental reads; Postgres/MySQL JSON recordset and BigQuery JSON UNNEST set-based writes, with legacy parameterized/streaming fallbacks; typed/raw/history destinations with additive DDL and row error capture; BigQuery key-based upserts | `src/connectors/` |
 | Object-storage destinations | S3 and GCS JSONL writers with append/overwrite modes, run-scoped object keys, optional gzip, prefix cleanup, and bucket checks | `src/connectors/object-storage.ts`, `destination-s3.ts`, `destination-gcs.ts` |
+| SaaS form source | Typeform form discovery, personal access token authentication, flattened answer columns, and `submitted_at` cursor reads | `src/connectors/source-typeform.ts` |
 | Change data capture | Native logical replication, consistent snapshot handoff, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
 | PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
 | Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |

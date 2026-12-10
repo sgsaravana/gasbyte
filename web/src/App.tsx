@@ -68,7 +68,7 @@ import {
   TableHeader,
   TableRow,
 } from "./components/ui/table.tsx";
-import { ArrowLeft, ArrowRight, Bell, ChevronDown, Columns3, Eye, Pencil, RotateCcw, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound, Webhook } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bell, ChevronDown, Columns3, Eye, FileText, Pencil, RotateCcw, Trash2, X, Loader2, Cable, DatabaseZap, Target, Blocks, KeyRound, ListChecks, LogOut, Plus, Play, RefreshCw, PlugZap, Search, ScrollText, Activity, Cloud, Database, Globe, Radio, UserRound, Webhook } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 import { hashFromRoute, routeFromHash, type Tab } from "./routing.ts";
@@ -184,6 +184,7 @@ function connectorIcon(name: string) {
   if (base === "bigquery") return Cloud;
   if (base === "http") return Globe;
   if (base === "singer") return Radio;
+  if (base === "typeform") return FileText;
   return Blocks;
 }
 
@@ -195,6 +196,7 @@ const CONNECTOR_ORDER: Record<string, number> = {
   "source-bigquery": 4,
   "source-http": 5,
   "source-singer": 6,
+  "source-typeform": 7,
   "destination-postgres": 0,
   "destination-mysql": 1,
   "destination-bigquery": 2,
