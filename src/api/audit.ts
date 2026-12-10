@@ -91,8 +91,8 @@ const ROUTE_ACTIONS: Record<string, string> = {
   "DELETE /api/connectors/:name": "connector.delete",
   "DELETE /api/destinations/:id": "destination.delete",
   "DELETE /api/quality/:id": "quality.delete",
-  "DELETE /api/secrets/:name": "secret.delete",
-  "PATCH /api/secrets/:name": "secret.update",
+  "DELETE /api/secrets/:key": "secret.delete",
+  "PATCH /api/secrets/:key": "secret.update",
   "DELETE /api/sources/:id": "source.delete",
   "DELETE /api/tokens/:id": "token.delete",
   "DELETE /api/transforms/:id": "transform.delete",
@@ -164,7 +164,7 @@ function auditObject(
           : null,
     };
   }
-  const id = params.id ?? params.name;
+  const id = params.id ?? params.key ?? params.name;
   return {
     objectType: OBJECT_TYPES[resource] ?? resource,
     objectId: typeof id === "string" ? id : null,

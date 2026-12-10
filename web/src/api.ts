@@ -104,6 +104,7 @@ export interface ConnectorSpec {
 export type SecretKind = "string" | "number" | "json";
 
 export interface SecretInfo {
+  key: string;
   name: string;
   kind: SecretKind;
   description: string;

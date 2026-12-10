@@ -291,30 +291,32 @@ destination
 
 const secret = program.command("secret").description("manage encrypted secrets");
 secret
-  .command("set <name>")
+  .command("set <key>")
   .option("--value <value>", "secret value (omit to read stdin)")
+  .option("--name <label>", "readable label (defaults to the key)")
   .option("--description <text>", "optional description")
-  .action(async (name, options) => {
+  .action(async (key, options) => {
     const value = options.value ?? readFileSync(0, "utf8").trim();
     if (!value) throw new Error("secret value is empty");
     await client().request("POST", "/secrets", {
-      name,
+      key,
+      ...(options.name ? { name: options.name } : {}),
       value,
       ...(options.description ? { description: options.description } : {}),
     });
-    console.log(`stored ${name}`);
+    console.log(`stored ${key}`);
   });
 secret.command("list").action(async () => {
   const response = await client().request<{
-    secrets: Array<{ name: string; kind: string; description: string }>;
+    secrets: Array<{ key: string; name: string; kind: string; description: string }>;
   }>("GET", "/secrets");
   console.log(
-    response.secrets.map((secret) => `${secret.name}\t${secret.kind}\t${secret.description}`).join("\n") ||
+    response.secrets.map((secret) => `${secret.key}\t${secret.name}\t${secret.kind}\t${secret.description}`).join("\n") ||
       "(none)",
   );
 });
-secret.command("rm <name>").action(async (name) => {
-  await client().request("DELETE", `/secrets/${encodeURIComponent(name)}`);
+secret.command("rm <key>").action(async (key) => {
+  await client().request("DELETE", `/secrets/${encodeURIComponent(key)}`);
   console.log("deleted");
 });
 

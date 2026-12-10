@@ -70,6 +70,7 @@ function probeUrl(path: string): string {
   return path
     .replace(/:id/g, PROBE_UUID)
     .replace(/:name/g, "probe")
+    .replace(/:key/g, "probe")
     .replace(/:namespace/g, "public")
     .replace(/:stream/g, "events");
 }
