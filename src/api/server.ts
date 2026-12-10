@@ -1,7 +1,12 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
+import Fastify, {
+  type FastifyBaseLogger,
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import fastifyStatic from "@fastify/static";
 import { z, ZodError } from "zod";
 import type { Db } from "../db/client.ts";
@@ -97,8 +102,8 @@ import {
 import { runQualityChecks } from "../runtime/quality.ts";
 import { runTransforms } from "../runtime/transforms.ts";
 import { buildLineageGraph } from "../runtime/lineage.ts";
-import { resolveSecretRefs, type SecretBox } from "../core/crypto.ts";
-import { ConnectorError, publicError } from "../core/errors.ts";
+import { collectSecretValues, redact, resolveSecretRefs, type SecretBox } from "../core/crypto.ts";
+import { classifyError, ConnectorError, publicError } from "../core/errors.ts";
 import { assertRequiredConfig } from "../core/config.ts";
 import type { ConnectorSpec, JsonObject } from "../core/types.ts";
 import { findConnectorSpec, getDestinationConnector, listAllConnectorSpecs, resolveSourceConnector } from "../connectors/registry.ts";
@@ -183,18 +188,34 @@ async function endpointCheck(
   connector: string,
   kind: EndpointKind,
   config: JsonObject,
+  logger?: FastifyBaseLogger,
+  context: Record<string, unknown> = {},
 ): Promise<{ ok: boolean; message: string }> {
-  const spec = await requireEndpointSpec(options, connector, kind);
-  assertRequiredConfig(spec, config);
-  const resolved = await resolveEndpointConfig(options, config);
+  let secretValues: string[] = [];
+  let checking = false;
+  const logFailure = (message: string, errorClass: string): void => {
+    logger?.warn(
+      { connector, kind, ...context, errorClass, message: redact(message, secretValues) },
+      "connection check failed",
+    );
+  };
   try {
+    const spec = await requireEndpointSpec(options, connector, kind);
+    assertRequiredConfig(spec, config);
+    const resolved = await resolveEndpointConfig(options, config);
+    secretValues = collectSecretValues(resolved);
+    checking = true;
     const result =
       kind === "source"
         ? await (await resolveSourceConnector(options.db, connector)).check(resolved)
         : await getDestinationConnector(connector).check(resolved);
+    if (result.status !== "SUCCEEDED") logFailure(result.message, "check");
     return { ok: result.status === "SUCCEEDED", message: result.message };
   } catch (error) {
-    return { ok: false, message: publicError(error) };
+    const message = publicError(error);
+    logFailure(message, classifyError(error).errorClass);
+    if (!checking) throw error;
+    return { ok: false, message };
   }
 }
 
@@ -794,7 +815,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const body = z.object({ config: z.record(z.string(), z.unknown()) }).parse(request.body ?? {});
     const spec = await findConnectorSpec(options.db, name);
     if (!spec) throw new ConnectorError("config", `unknown connector "${name}"`);
-    const result = await endpointCheck(options, name, spec.actorType, body.config as JsonObject);
+    const result = await endpointCheck(
+      options,
+      name,
+      spec.actorType,
+      body.config as JsonObject,
+      request.log,
+      { operation: "connector_check" },
+    );
     return {
       name,
       ok: result.ok,
@@ -810,7 +838,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const config = body.config as JsonObject;
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);
-    const check = body.check ? await endpointCheck(options, body.connector, "source", config) : null;
+    const check = body.check
+      ? await endpointCheck(options, body.connector, "source", config, request.log, {
+          operation: "source_create",
+          name: body.name,
+        })
+      : null;
     let row = await createSource(options.db, options.workspaceId, {
       connector: body.connector,
       name: body.name,
@@ -836,7 +869,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const config = body.config as JsonObject;
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);
-    const check = body.check ? await endpointCheck(options, body.connector, "source", config) : null;
+    const check = body.check
+      ? await endpointCheck(options, body.connector, "source", config, request.log, {
+          operation: "source_update",
+          source_id: id,
+          name: body.name,
+        })
+      : null;
     const updated = await updateSource(options.db, options.workspaceId, id, {
       connector: body.connector,
       name: body.name,
@@ -881,7 +920,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const config = body.config as JsonObject;
     const spec = await requireEndpointSpec(options, body.connector, "destination");
     assertRequiredConfig(spec, config);
-    const check = body.check ? await endpointCheck(options, body.connector, "destination", config) : null;
+    const check = body.check
+      ? await endpointCheck(options, body.connector, "destination", config, request.log, {
+          operation: "destination_create",
+          name: body.name,
+        })
+      : null;
     let row = await createDestination(options.db, options.workspaceId, {
       connector: body.connector,
       name: body.name,
@@ -907,7 +951,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const config = body.config as JsonObject;
     const spec = await requireEndpointSpec(options, body.connector, "destination");
     assertRequiredConfig(spec, config);
-    const check = body.check ? await endpointCheck(options, body.connector, "destination", config) : null;
+    const check = body.check
+      ? await endpointCheck(options, body.connector, "destination", config, request.log, {
+          operation: "destination_update",
+          destination_id: id,
+          name: body.name,
+        })
+      : null;
     const updated = await updateDestination(options.db, options.workspaceId, id, {
       connector: body.connector,
       name: body.name,
@@ -961,7 +1011,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
   app.post("/api/connections/:id/check", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
-    return checkConnection(options, options.workspaceId, id);
+    return checkConnection(options, options.workspaceId, id, (message, extra) => {
+      request.log.warn({ connection: id, ...extra }, message);
+    });
   });
   app.post("/api/connections/:id/discover", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);

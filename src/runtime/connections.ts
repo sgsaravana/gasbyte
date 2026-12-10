@@ -112,24 +112,41 @@ export async function checkConnection(
   deps: ServiceDeps,
   workspaceId: string,
   connectionRef: string,
+  log?: (message: string, extra?: JsonObject) => void,
 ): Promise<{ source: { status: string; message: string }; destination: { status: string; message: string } }> {
   const bundle = await getConnectionBundle(deps.db, workspaceId, connectionRef);
   if (!bundle) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
-  const { sourceConfig, destinationConfig } = await resolvedConfigs(
-    deps,
-    workspaceId,
-    bundle.source,
-    bundle.destination,
-  );
-  const [sourceConnector, destinationConnector] = await Promise.all([
-    resolveSourceConnector(deps.db, bundle.source.connector),
-    getDestinationConnector(bundle.destination.connector),
-  ]);
-  const [sourceCheck, destinationCheck] = await Promise.all([
-    sourceConnector.check(sourceConfig),
-    destinationConnector.check(destinationConfig),
-  ]);
-  return { source: sourceCheck, destination: destinationCheck };
+  let secretValues: string[] = [];
+  try {
+    const resolved = await resolvedConfigs(deps, workspaceId, bundle.source, bundle.destination);
+    secretValues = resolved.secretValues;
+    const [sourceConnector, destinationConnector] = await Promise.all([
+      resolveSourceConnector(deps.db, bundle.source.connector),
+      getDestinationConnector(bundle.destination.connector),
+    ]);
+    const [sourceCheck, destinationCheck] = await Promise.all([
+      sourceConnector.check(resolved.sourceConfig),
+      destinationConnector.check(resolved.destinationConfig),
+    ]);
+    if (sourceCheck.status !== "SUCCEEDED") {
+      log?.(`source check failed: ${redact(sourceCheck.message, secretValues)}`, {
+        actor: "source",
+        connector: bundle.source.connector,
+        name: bundle.source.name,
+      });
+    }
+    if (destinationCheck.status !== "SUCCEEDED") {
+      log?.(`destination check failed: ${redact(destinationCheck.message, secretValues)}`, {
+        actor: "destination",
+        connector: bundle.destination.connector,
+        name: bundle.destination.name,
+      });
+    }
+    return { source: sourceCheck, destination: destinationCheck };
+  } catch (error) {
+    log?.(`connection check failed: ${redact(publicError(error), secretValues)}`);
+    throw error;
+  }
 }
 
 export async function refreshCatalog(
