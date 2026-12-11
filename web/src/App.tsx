@@ -2523,6 +2523,8 @@ function JobLogs({ jobId }: { jobId: string }) {
   const [cancelMessage, setCancelMessage] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
   const canCancel = ["pending", "claimed", "running"].includes(status);
+  const startedAt = job?.started_at ? new Date(job.started_at).toLocaleString() : "—";
+  const finishedAt = job?.finished_at ? new Date(job.finished_at).toLocaleString() : null;
 
   useEffect(() => {
     if (!canCancel) {
@@ -2604,13 +2606,24 @@ function JobLogs({ jobId }: { jobId: string }) {
   return (
     <div>
       <div className="section-head">
-        <div className="flex flex-wrap items-center gap-3">
-          <h2>Logs</h2>
-          <StatusBadge status={status || "pending"} />
-          <span className="muted small">
-            Duration{" "}
-            <span className="mono text-foreground">{job ? jobDuration(job, now) : "—"}</span>
-          </span>
+        <div>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2>Logs</h2>
+            <StatusBadge status={status || "pending"} />
+            <span className="muted small">
+              Duration{" "}
+              <span className="mono text-foreground">{job ? jobDuration(job, now) : "—"}</span>
+            </span>
+          </div>
+          <p className="muted small mt-1">
+            Started <span className="mono text-foreground">{startedAt}</span>
+            {finishedAt ? (
+              <>
+                {" · "}
+                Ended <span className="mono text-foreground">{finishedAt}</span>
+              </>
+            ) : null}
+          </p>
         </div>
         <div className="row">
           {canCancel ? (
