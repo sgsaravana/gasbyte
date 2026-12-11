@@ -87,7 +87,9 @@ describe("BigQuery destination helpers", () => {
     expect(sqlLiteral("O'Hare", { type: "string" })).toBe("'O\\'Hare'");
     expect(sqlLiteral(42, { type: "integer" })).toBe("CAST('42' AS INT64)");
     expect(sqlLiteral(null, { type: "integer" })).toBe("CAST(NULL AS INT64)");
-    expect(sqlLiteral({ a: 1 }, { type: "object" })).toBe("JSON '{\"a\":1}'");
+    expect(sqlLiteral({ a: 1 }, { type: "object" })).toBe(
+      "PARSE_JSON('{\"a\":1}', wide_number_mode => 'round')",
+    );
     expect(sqlLiteral("2026-01-01T00:00:00Z", { type: "string", format: "date-time" })).toBe(
       "TIMESTAMP '2026-01-01T00:00:00Z'",
     );
@@ -113,7 +115,7 @@ describe("BigQuery destination helpers", () => {
     expect(sql).toContain("ON T.`id` = S.`id`");
     expect(sql).toContain("WHEN MATCHED THEN UPDATE SET");
     expect(sql).toContain("WHEN NOT MATCHED THEN INSERT");
-    expect(sql).toContain("JSON '{}'");
+    expect(sql).toContain("PARSE_JSON('{}', wide_number_mode => 'round')");
     expect(deleteKeysSql(config, "src_orders", ["id"])).toContain(
       "TO_JSON_STRING(STRUCT(CAST(`id` AS STRING) AS `id`)) IN UNNEST(@keys)",
     );
@@ -126,12 +128,12 @@ describe("BigQuery destination helpers", () => {
     expect(insert).toContain("INSERT INTO `demo-project`.`analytics`.`src_orders`");
     expect(insert).toContain("FROM UNNEST(@rows) AS row");
     expect(insert).toContain("SAFE_CAST(JSON_VALUE(row, '$.id') AS INT64)");
-    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$.payload'))");
-    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$._meta'))");
+    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$.payload'), wide_number_mode => 'round')");
+    expect(insert).toContain("PARSE_JSON(JSON_VALUE(row, '$._meta'), wide_number_mode => 'round')");
     expect(insert).toContain("SAFE_CAST(JSON_VALUE(row, '$._extracted_at') AS TIMESTAMP)");
 
     const raw = insertJsonSql(config, "_raw_orders", fieldsForTable(stream(), "raw"));
-    expect(raw).toContain("PARSE_JSON(JSON_VALUE(row, '$._data'))");
+    expect(raw).toContain("PARSE_JSON(JSON_VALUE(row, '$._data'), wide_number_mode => 'round')");
 
     const source = jsonRowSourceSql(typed);
     expect(source).toContain("SELECT");
