@@ -516,13 +516,14 @@ Template rules:
   JSON-escaped as strings. This prevents malformed JSON and injection into the envelope.
 - Only a whitelisted variable set is available: `event.type`, `event.action` and `event.severity`
   (derived from `config.action_map` and `config.severity_map`), `connection.id/name`, `job.id`,
-  `job.duration_ms`, `attempt.n`, `error.class/message/reason`, `sync.*` counters, `quality.*` summary
+  `job.duration_ms`, `job.duration`, `attempt.n`, `error.class/message/reason`, `sync.*` counters, `quality.*` summary
   fields, `transform.*` summary fields, `trigger.id/name`, and binding `vars.*`. No raw config,
   secrets, row data, or samples.
 - `job.duration_ms` is the elapsed time since the job first started, in milliseconds. It is present
   on `sync.retrying`, `sync.succeeded`, `sync.failed`, and `sync.cancelled` payloads; templates can
   reference it as `{{job.duration_ms}}` (the success payload also repeats it as
-  `{{sync.duration_ms}}` for compatibility).
+  `{{sync.duration_ms}}` for compatibility). `job.duration` is the same elapsed time formatted for
+  humans, such as `1.5s` or `1m 5s`, and is available wherever `job.duration_ms` is.
 - Per-connection binding templates have the same restrictions and enable different messages for
   `sync.started`, `sync.succeeded`, `sync.failed`, and any other event without duplicating trigger
   definitions. String messages use the binding's `message_key` (default `text`); use a JSON template

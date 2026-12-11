@@ -15,6 +15,7 @@ import {
   replaceConnectionBindings,
 } from "../../src/db/event-repo.ts";
 import { dispatchDueDeliveries } from "../../src/runtime/event-dispatcher.ts";
+import { formatDuration } from "../../src/core/duration.ts";
 
 interface Received {
   rawBody: string;
@@ -123,9 +124,12 @@ describe("event triggers", () => {
       expect(types).toContain("sync.succeeded");
 
       const succeeded = receiver.received.find((entry) => entry.body.event === "sync_succeeded");
-      const succeededJob = succeeded?.body.job as { duration_ms?: number } | undefined;
+      const succeededJob = succeeded?.body.job as
+        | { duration_ms?: number; duration?: string }
+        | undefined;
       expect(typeof succeededJob?.duration_ms).toBe("number");
       expect(succeededJob!.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(succeededJob?.duration).toBe(formatDuration(succeededJob!.duration_ms!));
     } finally {
       receiver.stop();
     }

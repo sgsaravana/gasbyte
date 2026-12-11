@@ -15,6 +15,7 @@ import {
 import type { SecretBox } from "../core/crypto.ts";
 import type { BlobStore } from "./blob-store.ts";
 import { classifyError, publicError } from "../core/errors.ts";
+import { formatDuration } from "../core/duration.ts";
 import { runSync, type AttemptResult } from "./engine.ts";
 import { emitEventSafe } from "../db/event-repo.ts";
 
@@ -175,7 +176,10 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   const stats = { records: result.records, bytes: result.bytes };
 
   const durationMs = job.started_at === null ? null : Date.now() - new Date(job.started_at).getTime();
-  const jobDuration = { duration_ms: durationMs };
+  const jobDuration = {
+    duration_ms: durationMs,
+    duration: durationMs === null ? null : formatDuration(durationMs),
+  };
 
   if (result.status === "succeeded") {
     const finished = await deps.db.transaction(async (client) => {

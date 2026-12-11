@@ -156,6 +156,26 @@ describe("event payloads", () => {
     expect(body.text).toBe("connection-1 sync.failed error");
   });
 
+  it("renders the human-readable job duration in a template", () => {
+    const body = JSON.parse(
+      buildDeliveryBody(
+        context({
+          event_data: {
+            connection: { id: "connection-1" },
+            job: { id: "job-1", duration_ms: 65_000, duration: "1m 5s" },
+          },
+          trigger_config: {
+            payload: {
+              mode: "template",
+              template: { text: "{{job.duration}} ({{job.duration_ms}} ms)" },
+            },
+          },
+        }),
+      ),
+    ) as { text: string };
+    expect(body.text).toBe("1m 5s (65000 ms)");
+  });
+
   it("prefers a binding message for the matching event and exposes connection name and vars", () => {
     const body = JSON.parse(
       buildDeliveryBody(
