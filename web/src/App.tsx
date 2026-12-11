@@ -1100,16 +1100,20 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
     }
   };
 
-  const fetchPage = async (offset: number, append: boolean) => {
+  const fetchPage = async (
+    offset: number,
+    append: boolean,
+    filters = { actors, actions, objectId, status, from, to },
+  ) => {
     setBusy(true);
     try {
       const params = new URLSearchParams({ limit: "50", offset: String(offset) });
-      for (const actor of actors) params.append("actor", actor);
-      for (const action of actions) params.append("action", action);
-      if (objectId.trim()) params.set("objectId", objectId.trim());
-      if (status.trim()) params.set("status", status.trim());
-      if (from) params.set("from", new Date(from).toISOString());
-      if (to) params.set("to", new Date(to).toISOString());
+      for (const actor of filters.actors) params.append("actor", actor);
+      for (const action of filters.actions) params.append("action", action);
+      if (filters.objectId.trim()) params.set("objectId", filters.objectId.trim());
+      if (filters.status.trim()) params.set("status", filters.status.trim());
+      if (filters.from) params.set("from", new Date(filters.from).toISOString());
+      if (filters.to) params.set("to", new Date(filters.to).toISOString());
       const response = await api<AuditPage>(`/audit?${params.toString()}`);
       setRows((current) => (append ? [...current, ...response.audit] : response.audit));
       setHasMore(response.has_more);
@@ -1124,6 +1128,25 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
     void fetchPage(0, false);
     void loadFilterOptions();
   }, []);
+
+  const clearFilters = () => {
+    const cleared = { actors: [], actions: [], objectId: "", status: "", from: "", to: "" };
+    setActors(cleared.actors);
+    setActions(cleared.actions);
+    setObjectId(cleared.objectId);
+    setStatus(cleared.status);
+    setFrom(cleared.from);
+    setTo(cleared.to);
+    void fetchPage(0, false, cleared);
+  };
+
+  const hasFilters =
+    actors.length > 0 ||
+    actions.length > 0 ||
+    objectId.trim() !== "" ||
+    status.trim() !== "" ||
+    from !== "" ||
+    to !== "";
 
   return (
     <section>
@@ -1202,6 +1225,12 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
             <RefreshCw className="h-4 w-4" />
             Refresh
           </Button>
+          {hasFilters ? (
+            <Button type="button" variant="ghost" disabled={busy} onClick={clearFilters}>
+              <X className="h-4 w-4" />
+              Clear filters
+            </Button>
+          ) : null}
         </div>
       </form>
 
