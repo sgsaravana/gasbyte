@@ -4616,20 +4616,24 @@ function ConnectionDetail(props: {
   return (
     <div className="card detail">
       <div className="section-head">
-        <h3>
-          {bundle.connection.name} <StatusBadge status={bundle.connection.status} />
-        </h3>
-        <div className="section-actions">
-          <span className="muted small">
+        <div>
+          <h3>
+            {bundle.connection.name} <StatusBadge status={bundle.connection.status} />
+          </h3>
+          <p className="muted mt-1">
             {bundle.source.name} → {bundle.destination.name}
-            {bundle.connection.next_run_at
-              ? ` · next run ${new Date(bundle.connection.next_run_at).toLocaleString()}`
-              : " · manual schedule"}
-          </span>
+          </p>
+        </div>
+        <div className="flex flex-col items-end gap-2 text-right">
           <Button type="button" variant="ghost" onClick={onClose}>
             <ArrowLeft className="h-4 w-4" />
             Back to connections
           </Button>
+          <span className="muted small">
+            {bundle.connection.next_run_at
+              ? `next run ${new Date(bundle.connection.next_run_at).toLocaleString()}`
+              : "manual schedule"}
+          </span>
         </div>
       </div>
 
