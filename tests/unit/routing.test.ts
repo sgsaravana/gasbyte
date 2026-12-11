@@ -2,10 +2,10 @@ import { describe, expect, it } from "bun:test";
 import { hashFromRoute, routeFromHash } from "../../web/src/routing.ts";
 
 describe("hash routing", () => {
-  it("defaults to the connections list", () => {
-    expect(routeFromHash("")).toEqual({ tab: "connections", connection: null, newConnection: false });
-    expect(routeFromHash("#")).toEqual({ tab: "connections", connection: null, newConnection: false });
-    expect(routeFromHash("#/")).toEqual({ tab: "connections", connection: null, newConnection: false });
+  it("defaults to the dashboard", () => {
+    expect(routeFromHash("")).toEqual({ tab: "dashboard", connection: null, newConnection: false });
+    expect(routeFromHash("#")).toEqual({ tab: "dashboard", connection: null, newConnection: false });
+    expect(routeFromHash("#/")).toEqual({ tab: "dashboard", connection: null, newConnection: false });
   });
 
   it("parses top-level tabs", () => {
@@ -13,7 +13,6 @@ describe("hash routing", () => {
     expect(routeFromHash("#/destinations")).toMatchObject({ tab: "destinations" });
     expect(routeFromHash("#/connectors")).toMatchObject({ tab: "connectors" });
     expect(routeFromHash("#/secrets")).toMatchObject({ tab: "secrets" });
-    expect(routeFromHash("#/jobs")).toMatchObject({ tab: "jobs" });
     expect(routeFromHash("#/triggers")).toMatchObject({ tab: "triggers" });
     expect(routeFromHash("#/audit")).toMatchObject({ tab: "audit" });
   });
@@ -36,20 +35,31 @@ describe("hash routing", () => {
     });
   });
 
-  it("falls back for unknown or malformed routes", () => {
+  it("falls back to the dashboard for unknown, malformed, or legacy routes", () => {
     expect(routeFromHash("#/bogus")).toEqual({
-      tab: "connections",
+      tab: "dashboard",
+      connection: null,
+      newConnection: false,
+    });
+    expect(routeFromHash("#/jobs")).toEqual({
+      tab: "dashboard",
+      connection: null,
+      newConnection: false,
+    });
+    expect(routeFromHash("#/dashboard")).toEqual({
+      tab: "dashboard",
       connection: null,
       newConnection: false,
     });
     expect(routeFromHash("#/connections/%E0%A4%A")).toEqual({
-      tab: "connections",
+      tab: "dashboard",
       connection: null,
       newConnection: false,
     });
   });
 
   it("serializes routes canonically", () => {
+    expect(hashFromRoute({ tab: "dashboard", connection: null, newConnection: false })).toBe("");
     expect(hashFromRoute({ tab: "sources", connection: null, newConnection: false })).toBe("#/sources");
     expect(hashFromRoute({ tab: "connections", connection: "abc/def", newConnection: false })).toBe(
       "#/connections/abc%2Fdef",
@@ -64,6 +74,7 @@ describe("hash routing", () => {
 
   it("round trips routes", () => {
     for (const route of [
+      { tab: "dashboard" as const, connection: null, newConnection: false },
       { tab: "connections" as const, connection: null, newConnection: false },
       { tab: "connections" as const, connection: "a b", newConnection: false },
       { tab: "connections" as const, connection: null, newConnection: true },
