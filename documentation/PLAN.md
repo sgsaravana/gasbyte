@@ -1,6 +1,6 @@
 # Gasbyte — Project Plan and Roadmap
 
-**Current version:** 1.3.2
+**Current version:** 1.3.3
 
 **Current status:** 1.2.0 advanced stream-column configuration release; final tag and publish pending
 
@@ -33,7 +33,7 @@ The core invariants across all phases:
 | P5 | Change data capture and schema evolution | Partial | Postgres logical replication and MySQL/MariaDB binlog CDC delivered; snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
 | P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting, event triggers |
 
-## 3. Current release — 1.3.2
+## 3. Current release — 1.3.3
 
 ### Delivered
 

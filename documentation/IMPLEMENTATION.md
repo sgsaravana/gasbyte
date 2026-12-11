@@ -2,7 +2,7 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.3.2`. The current release adds advanced per-stream column configuration: the web UI
+**Status:** `1.3.3`. The current release adds advanced per-stream column configuration: the web UI
 lists every source column with all columns selected by default, lets operators deselect columns and
 rename selected columns for the destination, both while choosing streams and after configuration,
 and the engine applies the mapping to destination DDL, records, and primary keys. It builds on event
