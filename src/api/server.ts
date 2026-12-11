@@ -36,6 +36,7 @@ import {
   deleteApiToken,
   listApiTokens,
   listAudit,
+  listAuditFilterOptions,
   updateConnectionSettings,
   updateStreamConfigRow,
   deleteState,
@@ -2086,13 +2087,27 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return reply.code(202).send({ job_id: queued.job.id, existing: queued.existing });
   });
 
+  app.get("/api/audit/filters", async () => {
+    return listAuditFilterOptions(options.db, options.workspaceId);
+  });
+
   app.get("/api/audit", async (request) => {
     const query = z
       .object({
         limit: z.coerce.number().int().min(1).max(200).default(100),
         offset: z.coerce.number().int().min(0).default(0),
-        actor: z.string().min(1).max(200).optional(),
-        action: z.string().min(1).max(200).optional(),
+        actor: z
+          .union([
+            z.string().min(1).max(200),
+            z.array(z.string().min(1).max(200)).min(1).max(100),
+          ])
+          .optional(),
+        action: z
+          .union([
+            z.string().min(1).max(200),
+            z.array(z.string().min(1).max(200)).min(1).max(100),
+          ])
+          .optional(),
         objectType: z.string().min(1).max(100).optional(),
         objectId: z.string().min(1).max(200).optional(),
         status: z.coerce.number().int().min(100).max(599).optional(),

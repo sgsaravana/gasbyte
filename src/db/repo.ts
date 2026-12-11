@@ -1009,8 +1009,8 @@ export interface AuditRow {
 export interface AuditFilters {
   limit?: number;
   offset?: number;
-  actor?: string;
-  action?: string;
+  actor?: string | string[];
+  action?: string | string[];
   objectType?: string;
   objectId?: string;
   status?: number;
@@ -1031,12 +1031,14 @@ export async function listAudit(
   const values: unknown[] = [workspaceId];
   let sql = "select * from audit_log where workspace_id = $1";
   if (filters.actor) {
-    values.push(`%${filters.actor}%`);
-    sql += ` and actor ilike $${values.length}`;
+    const actors = Array.isArray(filters.actor) ? filters.actor : [filters.actor];
+    values.push(actors);
+    sql += ` and actor = any($${values.length}::text[])`;
   }
   if (filters.action) {
-    values.push(`%${filters.action}%`);
-    sql += ` and action ilike $${values.length}`;
+    const actions = Array.isArray(filters.action) ? filters.action : [filters.action];
+    values.push(actions);
+    sql += ` and action = any($${values.length}::text[])`;
   }
   if (filters.objectType) {
     values.push(filters.objectType);
@@ -1068,6 +1070,34 @@ export async function listAudit(
   }
   const rows = (await db.query<AuditRow>(sql, values)).rows;
   return { audit: rows.slice(0, limit), hasMore: rows.length > limit };
+}
+
+/** Distinct actor and action values for the audit filter dropdowns. */
+export async function listAuditFilterOptions(
+  db: Db,
+  workspaceId: string,
+  limit = 500,
+): Promise<{ actors: string[]; actions: string[] }> {
+  const [actors, actions] = await Promise.all([
+    db.query<{ value: string }>(
+      `select distinct actor as value from audit_log
+       where workspace_id = $1
+       order by value
+       limit $2`,
+      [workspaceId, limit],
+    ),
+    db.query<{ value: string }>(
+      `select distinct action as value from audit_log
+       where workspace_id = $1
+       order by value
+       limit $2`,
+      [workspaceId, limit],
+    ),
+  ]);
+  return {
+    actors: actors.rows.map((row) => row.value),
+    actions: actions.rows.map((row) => row.value),
+  };
 }
 
 export async function deleteLogsBefore(db: Db, days: number): Promise<number> {

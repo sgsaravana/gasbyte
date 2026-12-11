@@ -257,6 +257,12 @@ export const openApiDocument = {
         responses: { "200": { description: "events and pagination metadata" } },
       },
     },
+    "/audit/filters": {
+      get: {
+        summary: "Distinct audit actors and actions for filter dropdowns (admin)",
+        responses: { "200": { description: "actor and action values" } },
+      },
+    },
     "/connections/{id}/streams/{namespace}/{stream}": {
       patch: {
         summary: "Update stream mode, cursor, keys, selected columns, column renames, PII hashing or delete policy",

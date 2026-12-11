@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type {
   AuditPage,
   AuditRow,
+  AuditFilterOptions,
   AuthConfig,
   Catalog,
   CertifyResult,
@@ -54,6 +55,7 @@ import {
   splitConnectionUrl,
 } from "./config-form.ts";
 import { PrimaryKeyPicker } from "./components/primary-key-picker.tsx";
+import { MultiSelect } from "./components/multi-select.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { Input } from "./components/ui/input.tsx";
 import { Textarea } from "./components/ui/textarea.tsx";
@@ -1027,8 +1029,10 @@ function JobsView(props: {
 }
 
 function AuditLog({ onError }: { onError: (message: string) => void }) {
-  const [actor, setActor] = useState("");
-  const [action, setAction] = useState("");
+  const [actors, setActors] = useState<string[]>([]);
+  const [actions, setActions] = useState<string[]>([]);
+  const [actorOptions, setActorOptions] = useState<string[]>([]);
+  const [actionOptions, setActionOptions] = useState<string[]>([]);
   const [objectId, setObjectId] = useState("");
   const [status, setStatus] = useState("");
   const [from, setFrom] = useState("");
@@ -1037,12 +1041,22 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
   const [hasMore, setHasMore] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const loadFilterOptions = async () => {
+    try {
+      const response = await api<AuditFilterOptions>("/audit/filters");
+      setActorOptions(response.actors);
+      setActionOptions(response.actions);
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : String(caught));
+    }
+  };
+
   const fetchPage = async (offset: number, append: boolean) => {
     setBusy(true);
     try {
       const params = new URLSearchParams({ limit: "50", offset: String(offset) });
-      if (actor.trim()) params.set("actor", actor.trim());
-      if (action.trim()) params.set("action", action.trim());
+      for (const actor of actors) params.append("actor", actor);
+      for (const action of actions) params.append("action", action);
       if (objectId.trim()) params.set("objectId", objectId.trim());
       if (status.trim()) params.set("status", status.trim());
       if (from) params.set("from", new Date(from).toISOString());
@@ -1059,6 +1073,7 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
 
   useEffect(() => {
     void fetchPage(0, false);
+    void loadFilterOptions();
   }, []);
 
   return (
@@ -1082,11 +1097,21 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
         <div className="grid-3">
           <label>
             Actor
-            <Input value={actor} onChange={(event) => setActor(event.target.value)} placeholder="email or token:name" />
+            <MultiSelect
+              value={actors}
+              options={actorOptions}
+              onChange={setActors}
+              placeholder="All actors"
+            />
           </label>
           <label>
             Action
-            <Input value={action} onChange={(event) => setAction(event.target.value)} placeholder="source.create" />
+            <MultiSelect
+              value={actions}
+              options={actionOptions}
+              onChange={setActions}
+              placeholder="All actions"
+            />
           </label>
           <label>
             Object ID
@@ -1116,7 +1141,15 @@ function AuditLog({ onError }: { onError: (message: string) => void }) {
           <Button type="submit" disabled={busy}>
             Apply filters
           </Button>
-          <Button variant="outline" type="button" disabled={busy} onClick={() => void fetchPage(0, false)}>
+          <Button
+            variant="outline"
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              void fetchPage(0, false);
+              void loadFilterOptions();
+            }}
+          >
             <RefreshCw className="h-4 w-4" />
             Refresh
           </Button>
