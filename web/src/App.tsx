@@ -245,6 +245,10 @@ function ConnectorPicker(props: {
   );
 }
 
+function routeUrl(hash: string): string {
+  return hash === "" ? `${window.location.pathname}${window.location.search}` : hash;
+}
+
 export function App() {
   const [authed, setAuthed] = useState(false);
   const [authConfig, setAuthConfig] = useState<AuthConfig | null>(null);
@@ -269,7 +273,7 @@ export function App() {
     const apply = () => {
       const route = routeFromHash(window.location.hash);
       const canonical = hashFromRoute(route);
-      if (window.location.hash !== canonical) window.history.replaceState(null, "", canonical);
+      if (window.location.hash !== canonical) window.history.replaceState(null, "", routeUrl(canonical));
       setTab(route.tab);
       setSelectedConnection(route.connection);
       setShowNew(route.newConnection);
@@ -289,16 +293,17 @@ export function App() {
       firstRouteSync.current = false;
       return;
     }
+    const url = routeUrl(next);
     if (firstRouteSync.current) {
-      window.history.replaceState(null, "", next);
+      window.history.replaceState(null, "", url);
       firstRouteSync.current = false;
       return;
     }
-    window.history.pushState(null, "", next);
+    window.history.pushState(null, "", url);
   }, [tab, selectedConnection, showNew]);
 
   useEffect(() => {
-    if (tab !== "jobs") setActiveJob(null);
+    if (tab !== "dashboard") setActiveJob(null);
   }, [tab]);
 
   useEffect(() => {
@@ -459,13 +464,13 @@ export function App() {
   }
 
   const navItems: { name: Tab; label: string; icon: typeof Cable }[] = [
+    { name: "dashboard", label: "Dashboard", icon: ListChecks },
     { name: "connections", label: "Connections", icon: Cable },
     { name: "sources", label: "Sources", icon: DatabaseZap },
     { name: "destinations", label: "Destinations", icon: Target },
     { name: "connectors", label: "Connectors", icon: Blocks },
     { name: "triggers", label: "Triggers", icon: Webhook },
     { name: "secrets", label: "Secrets", icon: KeyRound },
-    { name: "jobs", label: "Jobs", icon: ListChecks },
   ];
   if (identity?.role === "admin") {
     navItems.push({ name: "audit", label: "Audit", icon: ScrollText });
@@ -702,7 +707,7 @@ export function App() {
           <Secrets secrets={secrets} onChanged={load} onError={setError} />
         ) : null}
 
-        {tab === "jobs" ? (
+        {tab === "dashboard" ? (
           <JobsView activeJob={activeJob} onSelectJob={setActiveJob} onError={setError} />
         ) : null}
 
@@ -744,7 +749,7 @@ export function App() {
             onStarted={(job) => {
               setRunSyncConnection(null);
               setActiveJob(job.id);
-              setTab("jobs");
+              setTab("dashboard");
               setError(null);
             }}
           />
@@ -790,8 +795,9 @@ function JobsView(props: {
   const [pageSize, setPageSize] = useState(25);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [total, setTotal] = useState(0);
-  const [statsRange, setStatsRange] = useState<JobStatsRange>("24h");
+  const [statsRange, setStatsRange] = useState<JobStatsRange>("7d");
   const [stats, setStats] = useState<JobStats | null>(null);
+  const [hoveredBucket, setHoveredBucket] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
 
@@ -848,8 +854,10 @@ function JobsView(props: {
     <section>
       <div className="section-head">
         <div>
-          <h2>Jobs</h2>
-          <p className="muted text-sm">Select a job to inspect its logs.</p>
+          <h2>Dashboard</h2>
+          <p className="muted text-sm">
+            Job activity and sync history. Select a job to inspect its logs.
+          </p>
         </div>
         <div className="section-actions">
           <SelectField
@@ -916,11 +924,22 @@ function JobsView(props: {
                 { value: bucket.active, className: "bg-[var(--job-active)]" },
                 { value: bucket.cancelled, className: "bg-[var(--job-cancelled)]" },
               ].filter((segment) => segment.value > 0);
+              const tooltipPosition =
+                index === 0
+                  ? "left-0"
+                  : index === stats.buckets.length - 1
+                    ? "right-0"
+                    : "left-1/2 -translate-x-1/2";
               return (
                 <div
                   key={bucket.start}
-                  className="flex min-w-0 flex-1 flex-col gap-1"
-                  title={`${new Date(bucket.start).toLocaleString()}: ${bucket.succeeded} succeeded, ${bucket.failed} failed, ${bucket.cancelled} cancelled, ${bucket.active} active`}
+                  className="relative flex min-w-0 flex-1 flex-col gap-1 rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  tabIndex={0}
+                  aria-label={`${new Date(bucket.start).toLocaleString()}: ${bucket.succeeded} succeeded, ${bucket.failed} failed, ${bucket.cancelled} cancelled, ${bucket.active} active`}
+                  onMouseEnter={() => setHoveredBucket(index)}
+                  onMouseLeave={() => setHoveredBucket(null)}
+                  onFocus={() => setHoveredBucket(index)}
+                  onBlur={() => setHoveredBucket(null)}
                 >
                   <div className="flex h-32 items-end">
                     <div
@@ -939,6 +958,30 @@ function JobsView(props: {
                   <span className="h-4 truncate text-center text-[10px] text-muted-foreground">
                     {index % labelEvery === 0 ? jobBucketLabel(bucket.start, statsRange) : ""}
                   </span>
+                  {hoveredBucket === index ? (
+                    <div
+                      role="tooltip"
+                      className={`pointer-events-none absolute bottom-full z-20 mb-2 w-56 rounded-md border bg-popover p-3 text-xs text-popover-foreground shadow-lg ${tooltipPosition}`}
+                    >
+                      <p className="font-medium">{new Date(bucket.start).toLocaleString()}</p>
+                      <div className="mt-2 space-y-1">
+                        {[
+                          { label: "Succeeded", value: bucket.succeeded, dot: "bg-[var(--job-succeeded)]" },
+                          { label: "Failed", value: bucket.failed, dot: "bg-[var(--job-failed)]" },
+                          { label: "Active", value: bucket.active, dot: "bg-[var(--job-active)]" },
+                          { label: "Cancelled", value: bucket.cancelled, dot: "bg-[var(--job-cancelled)]" },
+                        ].map((item) => (
+                          <div key={item.label} className="flex items-center justify-between gap-4">
+                            <span className="flex items-center gap-1.5 text-muted-foreground">
+                              <span className={`h-2 w-2 rounded-full ${item.dot}`} />
+                              {item.label}
+                            </span>
+                            <span className="font-medium tabular-nums">{item.value}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               );
             })}
@@ -948,7 +991,10 @@ function JobsView(props: {
         )}
       </div>
 
-      <div className="mt-6">
+      <div className="mt-8">
+        <div className="mb-3 flex items-center justify-between">
+          <h3 className="text-lg font-semibold">Jobs History</h3>
+        </div>
         <Table>
           <TableHeader>
             <TableRow>

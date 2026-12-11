@@ -1,9 +1,9 @@
 export type Tab =
+  | "dashboard"
   | "connections"
   | "sources"
   | "destinations"
   | "connectors"
-  | "jobs"
   | "triggers"
   | "secrets"
   | "audit";
@@ -13,7 +13,6 @@ const TABS: Tab[] = [
   "sources",
   "destinations",
   "connectors",
-  "jobs",
   "triggers",
   "secrets",
   "audit",
@@ -25,7 +24,7 @@ export interface Route {
   newConnection: boolean;
 }
 
-const DEFAULT_ROUTE: Route = { tab: "connections", connection: null, newConnection: false };
+const DEFAULT_ROUTE: Route = { tab: "dashboard", connection: null, newConnection: false };
 
 export function routeFromHash(hash: string): Route {
   const path = hash.replace(/^#\/?/, "").replace(/\/+$/, "");
@@ -47,6 +46,7 @@ export function routeFromHash(hash: string): Route {
 }
 
 export function hashFromRoute(route: Route): string {
+  if (route.tab === "dashboard") return "";
   if (route.tab !== "connections") return `#/${route.tab}`;
   if (route.newConnection) return "#/connections/new";
   if (route.connection) return `#/connections/${encodeURIComponent(route.connection)}`;
