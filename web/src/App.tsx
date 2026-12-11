@@ -1017,7 +1017,9 @@ function JobsView(props: {
                 <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
                 <TableCell>
                   <StatusBadge status={job.status} />
-                  {job.error_message ? <div className="mt-1 text-xs text-destructive">{job.error_message}</div> : null}
+                  {job.error_message ? (
+                    <div className="mt-1 text-xs text-destructive">Click to view the error</div>
+                  ) : null}
                 </TableCell>
                 <TableCell className="tabular-nums">{job.attempts}</TableCell>
                 <TableCell className="tabular-nums text-muted-foreground">{jobDuration(job)}</TableCell>
@@ -2734,6 +2736,14 @@ function JobLogs({ jobId }: { jobId: string }) {
         {lines.length === 0 ? <span className="py-10 text-center text-muted-foreground">Waiting for logs…</span> : null}
         <div ref={bottom} />
       </pre>
+      {job?.error_message ? (
+        <div className="mt-6 rounded-lg border border-destructive/30 bg-destructive/10 p-4">
+          <h3 className="text-sm font-semibold text-destructive">Job error</h3>
+          <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-destructive/20 bg-background/70 p-3 font-mono text-xs leading-5 text-destructive">
+            {job.error_message}
+          </pre>
+        </div>
+      ) : null}
     </div>
   );
 }
