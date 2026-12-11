@@ -19,7 +19,7 @@ export function jobDuration(job: JobTiming, now = Date.now()): string {
   const started = new Date(job.started_at).getTime();
   const ended = job.finished_at
     ? new Date(job.finished_at).getTime()
-    : job.status === "running"
+    : job.status === "running" || job.status === "claimed"
       ? now
       : null;
   if (ended === null) return "—";

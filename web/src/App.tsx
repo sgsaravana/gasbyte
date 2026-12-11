@@ -2482,7 +2482,9 @@ function Endpoints(props: {
 
 function JobLogs({ jobId }: { jobId: string }) {
   const [lines, setLines] = useState<LogLine[]>([]);
-  const [status, setStatus] = useState("");
+  const [job, setJob] = useState<Job | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const status = job?.status ?? "";
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelState, setCancelState] = useState<"idle" | "requesting" | "requested">("idle");
   const [cancelMessage, setCancelMessage] = useState<string | null>(null);
@@ -2501,7 +2503,8 @@ function JobLogs({ jobId }: { jobId: string }) {
 
   useEffect(() => {
     setLines([]);
-    setStatus("");
+    setJob(null);
+    setNow(Date.now());
     setConfirmCancel(false);
     setCancelState("idle");
     setCancelMessage(null);
@@ -2520,7 +2523,7 @@ function JobLogs({ jobId }: { jobId: string }) {
           after = logResponse.logs[logResponse.logs.length - 1]!.id;
           setLines((previous) => [...previous, ...logResponse.logs]);
         }
-        setStatus(jobResponse.job.status);
+        setJob(jobResponse.job);
       } catch {
         // transient
       }
@@ -2532,6 +2535,14 @@ function JobLogs({ jobId }: { jobId: string }) {
       clearInterval(timer);
     };
   }, [jobId]);
+
+  // Tick the displayed duration every second for active jobs, independent of log polling.
+  useEffect(() => {
+    if (!job?.started_at || (status !== "running" && status !== "claimed")) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [job?.started_at, status]);
 
   const cancelJob = async () => {
     setCancelState("requesting");
@@ -2560,9 +2571,14 @@ function JobLogs({ jobId }: { jobId: string }) {
   return (
     <div>
       <div className="section-head">
-        <h2>
-          Logs <StatusBadge status={status || "pending"} />
-        </h2>
+        <div className="flex flex-wrap items-center gap-3">
+          <h2>Logs</h2>
+          <StatusBadge status={status || "pending"} />
+          <span className="muted small">
+            Duration{" "}
+            <span className="mono text-foreground">{job ? jobDuration(job, now) : "—"}</span>
+          </span>
+        </div>
         <div className="row">
           {canCancel ? (
             <Button
