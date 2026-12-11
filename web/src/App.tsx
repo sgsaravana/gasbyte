@@ -3084,8 +3084,8 @@ function BindingPayloadFields(props: {
         <span className="field-hint">
           Available: <code>{"{{connection.name}}"}</code>, <code>{"{{connection.id}}"}</code>,{" "}
           <code>{"{{event.type}}"}</code>, <code>{"{{job.id}}"}</code>,{" "}
-          <code>{"{{job.duration_ms}}"}</code>, <code>{"{{sync.records}}"}</code>,{" "}
-          <code>{"{{error.message}}"}</code>, <code>{"{{vars.env}}"}</code>.
+          <code>{"{{job.duration_ms}}"}</code>, <code>{"{{job.duration}}"}</code>,{" "}
+          <code>{"{{sync.records}}"}</code>, <code>{"{{error.message}}"}</code>, <code>{"{{vars.env}}"}</code>.
         </span>
       </label>
     </div>
