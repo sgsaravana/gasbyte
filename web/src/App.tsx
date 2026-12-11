@@ -4686,27 +4686,6 @@ function ConnectionDetail(props: {
         </div>
       </div>
 
-      <div className="grid-2">
-        <label>
-          Source
-          <Input
-            readOnly
-            aria-readonly="true"
-            className="bg-muted/40"
-            value={`${bundle.source.name} (${connectorLabel(bundle.source.connector)})`}
-          />
-        </label>
-        <label>
-          Destination
-          <Input
-            readOnly
-            aria-readonly="true"
-            className="bg-muted/40"
-            value={`${bundle.destination.name} (${connectorLabel(bundle.destination.connector)})`}
-          />
-        </label>
-      </div>
-
       <div className="grid-3">
         <label>
           Status
