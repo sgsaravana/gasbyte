@@ -17,6 +17,7 @@ declare module "fastify" {
 const ROUTE_ACTIONS: Record<string, string> = {
   "GET /api/alerts": "alert.list",
   "GET /api/audit": "audit.list",
+  "GET /api/audit/filters": "audit.filters",
   "GET /api/auth/config": "auth.config",
   "GET /api/auth/me": "auth.me",
   "GET /api/connections": "connection.list",

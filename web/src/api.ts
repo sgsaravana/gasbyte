@@ -38,6 +38,11 @@ export interface AuditPage {
   next_offset: number;
 }
 
+export interface AuditFilterOptions {
+  actors: string[];
+  actions: string[];
+}
+
 export class Unauthorized extends Error {
   constructor() {
     super("unauthorized");

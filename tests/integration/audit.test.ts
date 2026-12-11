@@ -259,6 +259,48 @@ describe("audit logging", () => {
     expect(denied.statusCode).toBe(403);
   });
 
+  it("lists audit filter options and matches multiple actors and actions", async () => {
+    await app.inject({ method: "GET", url: "/api/connections", headers: auth });
+    await app.inject({ method: "GET", url: "/api/audit", headers: viewerAuth });
+
+    const optionsResponse = await app.inject({
+      method: "GET",
+      url: "/api/audit/filters",
+      headers: auth,
+    });
+    expect(optionsResponse.statusCode).toBe(200);
+    const options = JSON.parse(optionsResponse.body) as { actors: string[]; actions: string[] };
+    expect(options.actors).toEqual(expect.arrayContaining(["env-token", "token:audit-viewer"]));
+    expect(options.actions).toEqual(expect.arrayContaining(["connection.list", "audit.list"]));
+
+    const params = new URLSearchParams({ limit: "50" });
+    params.append("actor", "env-token");
+    params.append("actor", "token:audit-viewer");
+    params.append("action", "connection.list");
+    params.append("action", "audit.list");
+    const multi = await app.inject({
+      method: "GET",
+      url: `/api/audit?${params.toString()}`,
+      headers: auth,
+    });
+    expect(multi.statusCode).toBe(200);
+    const page = JSON.parse(multi.body) as { audit: AuditRecord[] };
+    expect(page.audit.length).toBeGreaterThan(0);
+    expect(
+      page.audit.every((row) => ["env-token", "token:audit-viewer"].includes(row.actor)),
+    ).toBe(true);
+    expect(
+      page.audit.every((row) => ["connection.list", "audit.list"].includes(row.action)),
+    ).toBe(true);
+
+    const denied = await app.inject({
+      method: "GET",
+      url: "/api/audit/filters",
+      headers: viewerAuth,
+    });
+    expect(denied.statusCode).toBe(403);
+  });
+
   it("exempts health, readiness, and metrics from request auditing", async () => {
     await app.inject({ method: "GET", url: "/api/health" });
     await app.inject({ method: "GET", url: "/api/ready" });
