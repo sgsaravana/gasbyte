@@ -386,17 +386,24 @@ ${updates.length > 0 ? `WHEN MATCHED THEN UPDATE SET ${updates.join(", ")}` : ""
 WHEN NOT MATCHED THEN INSERT (${inserts}) VALUES (${insertValues})`;
 }
 
-/** Split rows into JSON-string requests below BigQuery's 10 MiB parameter limit. */
+/** Query requests are capped at 10 MiB; leave room for the SQL and parameter envelope. */
+export const BIGQUERY_MAX_QUERY_BYTES = 6 * 1024 * 1024;
+
+/**
+ * Split rows into JSON-string query parameters below BigQuery's request limit.
+ * Each row is serialized as a JSON string again inside the query parameters, so escaped
+ * quotes and backslashes count toward the request size.
+ */
 export function jsonRowBatches(
   rows: Array<Record<string, JsonValue>>,
-  maxBytes = BIGQUERY_MAX_INSERT_BYTES,
+  maxBytes = BIGQUERY_MAX_QUERY_BYTES,
 ): string[][] {
   const batches: string[][] = [];
   let current: string[] = [];
   let bytes = 0;
   for (const row of rows) {
     const text = JSON.stringify(row);
-    const size = Buffer.byteLength(text);
+    const size = Buffer.byteLength(JSON.stringify(text)) + 1;
     if (current.length > 0 && bytes + size > maxBytes) {
       batches.push(current);
       current = [];

@@ -147,11 +147,17 @@ describe("BigQuery destination helpers", () => {
     expect(merge).toContain("WHEN MATCHED THEN UPDATE SET");
   });
 
-  it("splits JSON row batches by payload size", () => {
+  it("splits JSON row batches by the encoded request size", () => {
     const rows = Array.from({ length: 5 }, (_, id) => ({ id, payload: "x".repeat(100) }));
-    const batches = jsonRowBatches(rows, 250);
+    const batches = jsonRowBatches(rows, 280);
     expect(batches.flat()).toHaveLength(5);
     expect(batches.map((batch) => batch.length)).toEqual([2, 2, 1]);
+    for (const batch of batches) {
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(280);
+    }
+
+    const quoted = Array.from({ length: 2 }, () => ({ payload: '"'.repeat(100) }));
+    expect(jsonRowBatches(quoted, 430).map((batch) => batch.length)).toEqual([1, 1]);
   });
 
   it("splits streaming inserts so every request stays under the payload limit", () => {
