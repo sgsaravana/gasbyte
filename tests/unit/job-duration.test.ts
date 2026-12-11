@@ -25,6 +25,12 @@ describe("job duration", () => {
         new Date("2026-12-10T07:28:31.500Z").getTime(),
       ),
     ).toBe("1.5s");
+    expect(
+      jobDuration(
+        { status: "claimed", started_at: "2026-12-10T07:28:30.000Z", finished_at: null },
+        new Date("2026-12-10T07:28:31.500Z").getTime(),
+      ),
+    ).toBe("1.5s");
   });
 
   it("shows no duration for jobs that have not started or have invalid timestamps", () => {
