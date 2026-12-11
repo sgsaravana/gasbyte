@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
-import type { AttemptRow, JobRow } from "./repo.ts";
+import type { AttemptRow, JobRow, JobStream } from "./repo.ts";
 import { emitEventSafe, type Queryable } from "./event-repo.ts";
 
 export const LEASE_SECONDS = 90;
@@ -13,6 +13,7 @@ export interface JobWithConnection extends JobRow {
 export interface EnqueueOptions {
   priority?: number;
   maxQueueDepth?: number;
+  streams?: JobStream[];
 }
 
 function defaultPriority(trigger: "manual" | "schedule" | "retry"): number {
@@ -53,9 +54,17 @@ export async function enqueueJob(
     }
 
     const job = await client.query<JobRow>(
-      `insert into jobs (id, workspace_id, connection_id, trigger, status, max_attempts, priority)
-       values ($1, $2, $3, $4, 'pending', $5, $6) returning *`,
-      [randomUUID(), workspaceId, connectionId, trigger, MAX_ATTEMPTS, priority],
+      `insert into jobs (id, workspace_id, connection_id, trigger, status, max_attempts, priority, streams)
+       values ($1, $2, $3, $4, 'pending', $5, $6, $7::jsonb) returning *`,
+      [
+        randomUUID(),
+        workspaceId,
+        connectionId,
+        trigger,
+        MAX_ATTEMPTS,
+        priority,
+        options.streams ? JSON.stringify(options.streams) : null,
+      ],
     );
     const created = job.rows[0]!;
     await emitEventSafe(

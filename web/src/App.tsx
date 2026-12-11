@@ -56,6 +56,7 @@ import {
 } from "./config-form.ts";
 import { PrimaryKeyPicker } from "./components/primary-key-picker.tsx";
 import { MultiSelect } from "./components/multi-select.tsx";
+import { RunSyncDialog } from "./components/run-sync-dialog.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { Input } from "./components/ui/input.tsx";
 import { Textarea } from "./components/ui/textarea.tsx";
@@ -258,6 +259,7 @@ export function App() {
   const [secrets, setSecrets] = useState<SecretInfo[]>([]);
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [activeJob, setActiveJob] = useState<string | null>(null);
+  const [runSyncConnection, setRunSyncConnection] = useState<ConnectionSummary | null>(null);
   const [selectedConnection, setSelectedConnection] = useState<string | null>(initialRoute.connection);
   const [error, setError] = useState<string | null>(null);
   const [showNew, setShowNew] = useState(initialRoute.newConnection);
@@ -384,17 +386,6 @@ export function App() {
       cancelled = true;
     };
   }, [start]);
-
-  const runSync = async (connection: ConnectionSummary) => {
-    try {
-      const response = await api<{ job: Job }>(`/connections/${connection.id}/sync`, { method: "POST" });
-      setActiveJob(response.job.id);
-      setTab("jobs");
-      setError(null);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-    }
-  };
 
   if (!authChecked) {
     return (
@@ -659,7 +650,7 @@ export function App() {
                           size="sm"
                           onClick={(event) => {
                             event.stopPropagation();
-                            void runSync(connection);
+                            setRunSyncConnection(connection);
                           }}
                         >
                           <Play className="h-4 w-4" />
@@ -745,6 +736,18 @@ export function App() {
               </div>
             </aside>
           </div>
+        ) : null}
+        {runSyncConnection ? (
+          <RunSyncDialog
+            connection={runSyncConnection}
+            onClose={() => setRunSyncConnection(null)}
+            onStarted={(job) => {
+              setRunSyncConnection(null);
+              setActiveJob(job.id);
+              setTab("jobs");
+              setError(null);
+            }}
+          />
         ) : null}
       </main>
     </div>

@@ -142,6 +142,33 @@ describe("REST API", () => {
     expect(list.find((entry) => entry.name === "api-sync")?.stream_count).toBe(1);
   }, 120_000);
 
+  it("accepts a manual stream selection", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/sync",
+      headers: auth,
+      payload: { streams: [{ namespace: "src", stream: "items" }] },
+    });
+    expect(response.statusCode).toBe(202);
+    const job = (await json(response)).job as {
+      id: string;
+      streams: Array<{ namespace: string; stream: string }>;
+    };
+    expect(job.streams).toEqual([{ namespace: "src", stream: "items" }]);
+
+    const processed = await processNextJob({ db: env.db, secretBox: env.secretBox, logToConsole: false });
+    expect(processed.processed).toBe(true);
+    expect(processed.status).toBe("succeeded");
+
+    const invalid = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/sync",
+      headers: auth,
+      payload: { streams: [{ namespace: "src", stream: "missing" }] },
+    });
+    expect(invalid.statusCode).toBe(400);
+  }, 120_000);
+
   it("paginates jobs and returns range statistics", async () => {
     const connection = await env.db.query<{ id: string }>(
       "select id from connections where workspace_id = $1 and name = 'api-sync'",
