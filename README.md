@@ -40,6 +40,8 @@ and event triggers.
   and destination DDL remains additive.
 - Optional field hashing before raw and typed writes.
 - Per-stream refresh: clear destination data, reset state, and re-snapshot.
+- Manual sync with per-run stream selection: choose all or a subset of enabled streams before
+  queueing the job.
 
 ### Operations
 

@@ -68,6 +68,11 @@ export interface StreamConfigRow {
   updated_at: Date;
 }
 
+export interface JobStream {
+  namespace: string;
+  stream: string;
+}
+
 export interface JobRow {
   id: string;
   workspace_id: string;
@@ -84,6 +89,7 @@ export interface JobRow {
   start_notified: boolean;
   error_class: string | null;
   error_message: string | null;
+  streams: JobStream[] | null;
   created_at: Date;
   started_at: Date | null;
   finished_at: Date | null;

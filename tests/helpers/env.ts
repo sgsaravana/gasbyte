@@ -166,6 +166,7 @@ export function fakeJob(connectionId: string, workspaceId: string): JobRow {
     start_notified: false,
     error_class: null,
     error_message: null,
+    streams: null,
     created_at: new Date(),
     started_at: new Date(),
     finished_at: null,

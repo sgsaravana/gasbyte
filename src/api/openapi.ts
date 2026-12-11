@@ -170,7 +170,7 @@ export const openApiDocument = {
       },
     },
     "/connections/{id}/sync": {
-      post: { summary: "Enqueue a manual sync", responses: { "200": { description: "existing job" }, "202": { description: "queued" } } },
+      post: { summary: "Enqueue a manual sync, optionally limited to selected streams", responses: { "200": { description: "existing job" }, "202": { description: "queued" } } },
     },
     "/jobs": {
       get: {

@@ -153,7 +153,15 @@ export async function runSync(
     send("INFO", `starting sync ${bundle.connection.name}: ${bundle.source.name} -> ${bundle.destination.name}`);
 
     const states = await loadStates(deps.db, bundle.connection.id, deps.blobs);
-    const selected = bundle.streams.filter((row) => row.selected);
+    const requestedStreams = job.streams;
+    const selected = bundle.streams.filter(
+      (row) =>
+        row.selected &&
+        (!requestedStreams ||
+          requestedStreams.some(
+            (entry) => entry.namespace === row.namespace && entry.stream === row.stream,
+          )),
+    );
     if (selected.length === 0) throw new ConnectorError("config", "connection has no selected streams");
 
     const requestedStreamConcurrency =

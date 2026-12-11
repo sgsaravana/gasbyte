@@ -306,6 +306,56 @@ describe("sync engine against real Postgres", () => {
     expect(await destCount(env, "items__history", target.schema)).toBe(baseline + 20);
   }, 120_000);
 
+  it("runs only the streams selected on the job", async () => {
+    const schema = "dest_manual_subset";
+    await env.db.query(`
+      create table src.other_items (
+        id bigint generated always as identity primary key,
+        label text not null,
+        updated_at timestamptz not null default now()
+      )
+    `);
+    await env.db.query(`
+      insert into src.other_items (label, updated_at)
+      select 'other-' || g, now() - (g || ' seconds')::interval
+      from generate_series(1, 5) g
+    `);
+    try {
+      const destination = await createDestination(env.db, env.workspace.id, {
+        connector: "destination-postgres",
+        name: "dw-manual-subset",
+        config: { url: env.url, schema },
+      });
+      const bundle = await createConnectionFromSelection(
+        { db: env.db, secretBox: env.secretBox },
+        env.workspace.id,
+        {
+          name: "manual-subset",
+          source: sourceId,
+          destination: destination.id,
+          streams: [
+            { stream: "items", read: "incremental", write: "append_deduped", cursor: "updated_at" },
+            { stream: "other_items", read: "incremental", write: "append_deduped", cursor: "updated_at" },
+          ],
+        },
+      );
+      const result = await runSync(
+        { db: env.db, secretBox: env.secretBox },
+        {
+          ...fakeJob(bundle.connection.id, env.workspace.id),
+          streams: [{ namespace: "src", stream: "other_items" }],
+        },
+        new AbortController().signal,
+      );
+      expect(result.status).toBe("succeeded");
+      expect(result.records).toBe(5);
+      expect(await destCount(env, "other_items", schema)).toBe(5);
+      expect(await tableExists(env, schema, "items")).toBe(false);
+    } finally {
+      await env.db.query("drop table if exists src.other_items");
+    }
+  }, 120_000);
+
   it("keeps the checkpoint at the last committed batch for append full refresh", async () => {
     await fullRefreshFailure("append", "fail-append");
   }, 120_000);

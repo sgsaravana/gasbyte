@@ -1039,14 +1039,45 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
   app.post("/api/connections/:id/sync", async (request, reply) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
+    const body = z
+      .object({
+        streams: z
+          .array(
+            z.object({
+              namespace: z.string().min(1).max(200),
+              stream: z.string().min(1).max(200),
+            }),
+          )
+          .min(1)
+          .max(1000)
+          .optional(),
+      })
+      .parse(request.body ?? {});
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
     if (bundle.connection.status !== "active") throw new ConnectorError("config", "connection is paused");
+    if (body.streams) {
+      const enabled = new Set(
+        bundle.streams
+          .filter((row) => row.selected)
+          .map((row) => `${row.namespace}\u0000${row.stream}`),
+      );
+      const invalid = body.streams.filter(
+        (row) => !enabled.has(`${row.namespace}\u0000${row.stream}`),
+      );
+      if (invalid.length > 0) {
+        throw new ConnectorError(
+          "config",
+          `streams are not enabled: ${invalid.map((row) => `${row.namespace}.${row.stream}`).join(", ")}`,
+        );
+      }
+    }
     const { job, existing } = await enqueueJob(
       options.db,
       options.workspaceId,
       bundle.connection.id,
       "manual",
+      { streams: body.streams },
     );
     await reply.code(existing ? 200 : 202).send({ job, existing });
   });
