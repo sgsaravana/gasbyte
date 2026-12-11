@@ -322,6 +322,26 @@ export function App() {
     return () => window.removeEventListener("keydown", close);
   }, [activeJob]);
 
+  useEffect(() => {
+    if (!activeJob) return;
+    const body = document.body;
+    const root = document.documentElement;
+    const previousBodyOverflow = body.style.overflow;
+    const previousRootOverflow = root.style.overflow;
+    const previousBodyOverscroll = body.style.overscrollBehavior;
+    const previousRootOverscroll = root.style.overscrollBehavior;
+    body.style.overflow = "hidden";
+    root.style.overflow = "hidden";
+    body.style.overscrollBehavior = "none";
+    root.style.overscrollBehavior = "none";
+    return () => {
+      body.style.overflow = previousBodyOverflow;
+      root.style.overflow = previousRootOverflow;
+      body.style.overscrollBehavior = previousBodyOverscroll;
+      root.style.overscrollBehavior = previousRootOverscroll;
+    };
+  }, [activeJob]);
+
   const load = useCallback(async () => {
     const [
       sourceResponse,
@@ -714,7 +734,7 @@ export function App() {
         {tab === "audit" ? <AuditLog onError={setError} /> : null}
 
         {activeJob ? (
-          <div className="fixed inset-0 z-50">
+          <div className="fixed inset-0 z-50 overscroll-none">
             <button
               type="button"
               aria-label="Close job logs"
@@ -725,7 +745,7 @@ export function App() {
               role="dialog"
               aria-modal="true"
               aria-label="Job logs"
-              className="absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col border-l bg-background shadow-2xl animate-in slide-in-from-right duration-200"
+              className="absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col overscroll-none border-l bg-background shadow-2xl animate-in slide-in-from-right duration-200"
             >
               <div className="flex items-start justify-between border-b px-5 py-4">
                 <div>
@@ -736,7 +756,7 @@ export function App() {
                   <X className="h-4 w-4" />
                 </Button>
               </div>
-              <div className="min-h-0 flex-1 overflow-auto p-5">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-5">
                 <JobLogs jobId={activeJob} />
               </div>
             </aside>
@@ -2684,8 +2704,8 @@ function JobLogs({ jobId }: { jobId: string }) {
   }, [lines]);
 
   return (
-    <div>
-      <div className="section-head">
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="section-head shrink-0">
         <div>
           <div className="flex flex-wrap items-center gap-3">
             <h2>Logs</h2>
@@ -2727,7 +2747,7 @@ function JobLogs({ jobId }: { jobId: string }) {
         </div>
       </div>
       {confirmCancel ? (
-        <div className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm">
+        <div className="mb-3 shrink-0 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm">
           <p className="font-medium">Stop this job?</p>
           <p className="mt-1 text-muted-foreground">
             It stops after the current batch. Data already written stays in the destination; the next run
@@ -2753,9 +2773,9 @@ function JobLogs({ jobId }: { jobId: string }) {
           </div>
         </div>
       ) : cancelMessage ? (
-        <p className="mb-3 text-sm text-muted-foreground">{cancelMessage}</p>
+        <p className="mb-3 shrink-0 text-sm text-muted-foreground">{cancelMessage}</p>
       ) : null}
-      <pre className="logs">
+      <pre className="logs min-h-0 flex-1 overscroll-contain">
         {lines.map((line) => (
           <div key={line.id}>
             <span className="py-10 text-center text-muted-foreground">{new Date(line.ts).toLocaleTimeString()}</span>{" "}
@@ -2766,9 +2786,9 @@ function JobLogs({ jobId }: { jobId: string }) {
         <div ref={bottom} />
       </pre>
       {job?.error_message ? (
-        <div className="mt-6 rounded-lg border border-destructive/30 bg-destructive/10 p-4">
+        <div className="mt-4 shrink-0 rounded-lg border border-destructive/30 bg-destructive/10 p-4">
           <h3 className="text-sm font-semibold text-destructive">Job error</h3>
-          <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-destructive/20 bg-background/70 p-3 font-mono text-xs leading-5 text-destructive">
+          <pre className="mt-2 max-h-[30vh] overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-md border border-destructive/20 bg-background/70 p-3 font-mono text-xs leading-5 text-destructive">
             {job.error_message}
           </pre>
         </div>
