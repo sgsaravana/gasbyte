@@ -279,7 +279,9 @@ export function sqlLiteral(value: JsonValue | undefined, schema: JsonSchema): st
   const type = bigQueryType(schema);
   if (value === null || value === undefined) return `CAST(NULL AS ${type})`;
   if (type === "JSON") {
-    return `JSON '${escapeString(typeof value === "string" ? value : JSON.stringify(value))}'`;
+    // JSON numbers are stored as FLOAT64, so high-precision decimals (e.g. Postgres
+    // NUMERIC inside JSONB) must round instead of failing the default 'exact' mode.
+    return `PARSE_JSON('${escapeString(typeof value === "string" ? value : JSON.stringify(value))}', wide_number_mode => 'round')`;
   }
   if (type === "TIMESTAMP") return `TIMESTAMP '${escapeString(String(value))}'`;
   if (type === "DATE") return `DATE '${escapeString(String(value))}'`;
@@ -341,7 +343,7 @@ function jsonPath(name: string): string {
 
 function jsonFieldExpression(field: BigQueryField): string {
   const value = `JSON_VALUE(row, '${escapeString(jsonPath(field.name))}')`;
-  if (field.type === "JSON") return `PARSE_JSON(${value})`;
+  if (field.type === "JSON") return `PARSE_JSON(${value}, wide_number_mode => 'round')`;
   if (field.type === "STRING") return value;
   return `SAFE_CAST(${value} AS ${field.type})`;
 }
