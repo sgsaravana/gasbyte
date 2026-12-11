@@ -2618,12 +2618,18 @@ function JobLogs({ jobId }: { jobId: string }) {
               <span className="mono text-foreground">{job ? jobDuration(job, now) : "—"}</span>
             </span>
           </div>
-          <p className="muted small mt-1">
-            Started <span className="mono text-foreground">{startedAt}</span>
+          <p className="muted small mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>
+              Started <span className="mono text-foreground">{startedAt}</span>
+            </span>
             {finishedAt ? (
               <>
-                {" · "}
-                Ended <span className="mono text-foreground">{finishedAt}</span>
+                <span aria-hidden="true" className="text-muted-foreground/50">
+                  |
+                </span>
+                <span>
+                  Ended <span className="mono text-foreground">{finishedAt}</span>
+                </span>
               </>
             ) : null}
           </p>
