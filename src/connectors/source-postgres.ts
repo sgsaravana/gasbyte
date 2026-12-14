@@ -71,6 +71,15 @@ interface IncrementalState {
   primary_key?: unknown[];
 }
 
+/** The in-progress full-refresh position, or null when the next run starts over. */
+function fullRefreshCheckpoint(state: StreamState | undefined): FullRefreshState | null {
+  if (!state?.data || typeof state.data !== "object" || Array.isArray(state.data)) return null;
+  const data = state.data as { full_refresh?: FullRefreshState };
+  const checkpoint = data.full_refresh;
+  if (!checkpoint || checkpoint.done) return null;
+  return checkpoint;
+}
+
 const spec: ConnectorSpec = {
   name: "source-postgres",
   actorType: "source",
@@ -538,6 +547,36 @@ async function countRecords(
       } else {
         params.push(String(lastCursor));
         where = `where ${cursorIdent} > $1`;
+      }
+    } else {
+      const checkpoint = fullRefreshCheckpoint(state);
+      if (checkpoint) {
+        const primaryKey = stream.primaryKey[0] ?? [];
+        const schemaProps = stream.jsonSchema.properties ?? {};
+        const keyColumns = primaryKey.filter((field) => schemaProps[field] !== undefined);
+        if (checkpoint.ctid !== undefined && stream.isResumable) {
+          where = "where ctid > $1::tid";
+          params.push(checkpoint.ctid);
+        } else if (
+          Array.isArray(checkpoint.key) &&
+          Array.isArray(checkpoint.pk) &&
+          keyColumns.length > 0 &&
+          keyColumns.length === primaryKey.length &&
+          checkpoint.pk.length === keyColumns.length &&
+          checkpoint.pk.every((name, index) => name === keyColumns[index]) &&
+          checkpoint.key.length === keyColumns.length
+        ) {
+          const idents = keyColumns.map(quoteIdent).join(", ");
+          const placeholders = keyColumns.map((_, index) => `$${index + 1}`).join(", ");
+          where = `where (${idents}) > (${placeholders})`;
+          params.push(...checkpoint.key);
+        } else if (checkpoint.offset !== undefined && !stream.isResumable) {
+          const result = await client.query<{ count: string }>(
+            `select greatest(count(*)::bigint - $1::bigint, 0)::text as count from ${table}`,
+            [checkpoint.offset],
+          );
+          return Number(result.rows[0]?.count ?? 0);
+        }
       }
     }
     const result = await client.query<{ count: string }>(

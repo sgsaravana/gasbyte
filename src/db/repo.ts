@@ -103,6 +103,8 @@ export interface AttemptRow {
   started_at: Date;
   finished_at: Date | null;
   records: number;
+  /** Source records the attempt expects to read; null when the source cannot count them. */
+  planned_records: number | null;
   bytes: number;
   error_class: string | null;
   error_message: string | null;

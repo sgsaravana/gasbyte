@@ -8,6 +8,12 @@ export const MAX_ATTEMPTS = 10;
 
 export interface JobWithConnection extends JobRow {
   connection_name: string;
+  /** Records committed by the latest attempt. */
+  progress_done: number | null;
+  /** Records the latest attempt expects to read; null when unknown. */
+  progress_total: number | null;
+  attempt_number: number | null;
+  attempt_status: AttemptRow["status"] | null;
 }
 
 export interface EnqueueOptions {
@@ -210,8 +216,20 @@ export async function scheduleRetry(
 
 export async function getJob(db: Db, workspaceId: string, jobId: string): Promise<JobWithConnection | null> {
   const row = await db.query<JobWithConnection>(
-    `select j.*, c.name as connection_name from jobs j
+    `select j.*, c.name as connection_name,
+       a.records::double precision as progress_done,
+       a.planned_records::double precision as progress_total,
+       a.n as attempt_number,
+       a.status as attempt_status
+     from jobs j
      join connections c on c.id = j.connection_id
+     left join lateral (
+       select n, status, records, planned_records
+       from attempts
+       where job_id = j.id
+       order by n desc
+       limit 1
+     ) a on true
      where j.workspace_id = $1 and j.id = $2`,
     [workspaceId, jobId],
   );
@@ -232,8 +250,20 @@ export async function listJobs(
   const offset = Math.max(options.offset ?? 0, 0);
   const [rows, total] = await Promise.all([
     db.query<JobWithConnection>(
-      `select j.*, c.name as connection_name from jobs j
+      `select j.*, c.name as connection_name,
+         a.records::double precision as progress_done,
+         a.planned_records::double precision as progress_total,
+         a.n as attempt_number,
+         a.status as attempt_status
+       from jobs j
        join connections c on c.id = j.connection_id
+       left join lateral (
+         select n, status, records, planned_records
+         from attempts
+         where job_id = j.id
+         order by n desc
+         limit 1
+       ) a on true
        where j.workspace_id = $1 and ($2::uuid is null or j.connection_id = $2::uuid)
        order by j.created_at desc, j.id desc
        limit $3 offset $4`,
@@ -338,14 +368,36 @@ export async function finishAttempt(
   db: Queryable,
   attemptId: string,
   status: "succeeded" | "failed" | "cancelled",
-  stats: { records: number; bytes: number },
+  stats: { records: number; bytes: number; plannedRecords?: number | null },
   error?: { class: string; message: string },
 ): Promise<void> {
   await db.query(
     `update attempts
-     set status = $2, finished_at = now(), records = $3, bytes = $4, error_class = $5, error_message = $6
+     set status = $2, finished_at = now(), records = $3, bytes = $4,
+         planned_records = coalesce($7, planned_records), error_class = $5, error_message = $6
      where id = $1`,
-    [attemptId, status, stats.records, stats.bytes, error?.class ?? null, error?.message ?? null],
+    [
+      attemptId,
+      status,
+      stats.records,
+      stats.bytes,
+      error?.class ?? null,
+      error?.message ?? null,
+      stats.plannedRecords ?? null,
+    ],
+  );
+}
+
+/** Persist live counters without changing the attempt's terminal status. */
+export async function updateAttemptProgress(
+  db: Queryable,
+  attemptId: string,
+  progress: { records: number; plannedRecords: number | null },
+): Promise<void> {
+  await db.query(
+    `update attempts set records = $2, planned_records = $3
+     where id = $1 and status = 'running'`,
+    [attemptId, progress.records, progress.plannedRecords],
   );
 }
 
