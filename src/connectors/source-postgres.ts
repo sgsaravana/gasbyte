@@ -7,6 +7,7 @@ import type {
   ConnectorSpec,
   JsonObject,
   JsonSchema,
+  JsonValue,
   ReadBatch,
   SourceConnector,
   StreamSchema,
@@ -58,6 +59,10 @@ interface RelationRow {
 interface FullRefreshState {
   ctid?: string;
   offset?: number;
+  /** Ordered primary-key values of the last emitted row for an indexed full refresh. */
+  key?: JsonValue[];
+  /** Columns `key` belongs to, so a changed key configuration does not resume at the wrong position. */
+  pk?: string[];
   done?: boolean;
 }
 
@@ -223,6 +228,55 @@ async function* readStream(
   yield* readFullRefresh(client, table, selectList, batchSize, stream, state, ctx);
 }
 
+/**
+ * A full refresh can page by primary key only when a unique, ascending btree index
+ * covers exactly those NOT NULL columns. Then `(pk) > (last)` is a total order the
+ * index can seek, instead of re-sorting the remaining table for every page.
+ */
+async function hasUniqueIndex(
+  client: pg.Client,
+  stream: ConfiguredStream,
+  columns: string[],
+): Promise<boolean> {
+  const result = await client.query(
+    `select 1
+     from pg_index i
+     join pg_class t on t.oid = i.indrelid
+     join pg_class ic on ic.oid = i.indexrelid
+     join pg_am am on am.oid = ic.relam
+     join pg_namespace n on n.oid = t.relnamespace
+     where n.nspname = $1
+       and t.relname = $2
+       and am.amname = 'btree'
+       and i.indisunique
+       and i.indisvalid
+       and i.indisready
+       and i.indpred is null
+       and i.indexprs is null
+       and i.indnkeyatts = $3
+       and not exists (
+         select 1
+         from unnest(i.indoption::int2[]) with ordinality as o(opt, ord)
+         where o.ord <= i.indnkeyatts and o.opt <> 0
+       )
+       and not exists (
+         select 1
+         from unnest(i.indkey::int2[]) with ordinality as u(attnum, ord)
+         join pg_attribute a on a.attrelid = i.indrelid and a.attnum = u.attnum
+         where u.ord <= i.indnkeyatts and not a.attnotnull
+       )
+       and (
+         select array_agg(a.attname::text order by u.ord)
+         from unnest(i.indkey::int2[]) with ordinality as u(attnum, ord)
+         join pg_attribute a on a.attrelid = i.indrelid and a.attnum = u.attnum
+         where u.ord <= i.indnkeyatts
+       ) = $4::text[]
+     limit 1`,
+    [stream.namespace, stream.name, columns.length, columns],
+  );
+  return result.rows.length > 0;
+}
+
 async function* readFullRefresh(
   client: pg.Client,
   table: string,
@@ -239,25 +293,90 @@ async function* readFullRefresh(
     if (data.full_refresh && !data.full_refresh.done) fullState = data.full_refresh;
   }
 
-  const useCtid = stream.isResumable;
+  const schemaProps = stream.jsonSchema.properties ?? {};
+  const configuredKey = stream.primaryKey[0] ?? [];
+  const keyColumns = configuredKey.filter((field) => schemaProps[field] !== undefined);
+
+  const storedKey = Array.isArray(fullState.key) ? fullState.key : undefined;
+  const resumableKey =
+    storedKey !== undefined &&
+    storedKey.length === keyColumns.length &&
+    Array.isArray(fullState.pk) &&
+    fullState.pk.length === keyColumns.length &&
+    fullState.pk.every((name, index) => name === keyColumns[index]);
+
+  let mode: "keyset" | "ctid" | "offset";
+  if (fullState.ctid !== undefined && stream.isResumable) {
+    // Continue an interrupted ctid refresh instead of rewinding it; the next fresh
+    // refresh switches to the key.
+    mode = "ctid";
+  } else if (fullState.offset !== undefined && !stream.isResumable) {
+    mode = "offset";
+  } else if (resumableKey) {
+    // The checkpoint is already a total order; finish it even if its index was dropped.
+    mode = "keyset";
+  } else if (
+    keyColumns.length === configuredKey.length &&
+    keyColumns.length > 0 &&
+    (await hasUniqueIndex(client, stream, keyColumns))
+  ) {
+    mode = "keyset";
+  } else if (stream.isResumable) {
+    mode = "ctid";
+  } else {
+    mode = "offset";
+  }
+
+  let key: JsonValue[] | undefined;
+  if (mode === "keyset") {
+    if (storedKey !== undefined && resumableKey) {
+      key = storedKey;
+    } else if (storedKey !== undefined) {
+      ctx.logger(
+        "WARN",
+        `stream ${stream.name}: full-refresh checkpoint does not match primary key (${keyColumns.join(", ")}); restarting`,
+      );
+    }
+  }
+
   let ctid = fullState.ctid ?? "(0,0)";
   let offset = fullState.offset ?? 0;
-  let first = fullState.ctid === undefined;
+  let first = mode === "ctid" ? fullState.ctid === undefined : key === undefined;
 
   for (;;) {
     if (ctx.signal.aborted) throw new CancelledError();
-    const rows = useCtid
-      ? await client.query<Record<string, unknown>>(
-          `select ctid::text as "__ctid", ${selectList} from ${table}
-           where ctid ${first ? ">=" : ">"} $1::tid
-           order by ctid
-           limit $2`,
-          [ctid, batchSize],
-        )
-      : await client.query<Record<string, unknown>>(
-          `select ${selectList} from ${table} order by 1 limit $1 offset $2`,
-          [batchSize, offset],
+    let rows: { rows: Record<string, unknown>[] };
+    if (mode === "keyset") {
+      const pkIdents = keyColumns.map(quoteIdent).join(", ");
+      if (key === undefined) {
+        rows = await client.query<Record<string, unknown>>(
+          `select ${selectList} from ${table} order by ${pkIdents} limit $1`,
+          [batchSize],
         );
+      } else {
+        const placeholders = keyColumns.map((_, index) => `$${index + 1}`).join(", ");
+        rows = await client.query<Record<string, unknown>>(
+          `select ${selectList} from ${table}
+           where (${pkIdents}) > (${placeholders})
+           order by ${pkIdents}
+           limit $${keyColumns.length + 1}`,
+          [...key, batchSize],
+        );
+      }
+    } else if (mode === "ctid") {
+      rows = await client.query<Record<string, unknown>>(
+        `select ctid::text as "__ctid", ${selectList} from ${table}
+         where ctid ${first ? ">=" : ">"} $1::tid
+         order by ctid
+         limit $2`,
+        [ctid, batchSize],
+      );
+    } else {
+      rows = await client.query<Record<string, unknown>>(
+        `select ${selectList} from ${table} order by 1 limit $1 offset $2`,
+        [batchSize, offset],
+      );
+    }
     if (rows.rows.length === 0) {
       yield { records: [], state: { version: 1, data: { full_refresh: { done: true } } } };
       return;
@@ -276,7 +395,11 @@ async function* readFullRefresh(
         meta: ctidValue === undefined ? undefined : { ctid: String(ctidValue) },
       };
     });
-    if (useCtid) {
+    if (mode === "keyset") {
+      const lastRow = rows.rows[rows.rows.length - 1]!;
+      key = keyColumns.map((field) => toJsonValue(scalarValue(lastRow[field])));
+      fullState = { key, pk: keyColumns };
+    } else if (mode === "ctid") {
       ctid = String(rows.rows[rows.rows.length - 1]!.__ctid);
       fullState = { ctid };
     } else {

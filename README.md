@@ -351,6 +351,9 @@ full-refresh connection:
   single-connection reference numbers, not a cluster benchmark.
 - Set-based Postgres writes measured 2.06 s at batch 5,000 versus 3.26 s with the legacy
   parameterized inserts.
+- Postgres full refresh pages by the stream's primary key when a unique ascending btree index
+  covers exactly those NOT NULL columns, keeping the source read linear. Tables without such a
+  key fall back to `ctid`, and views still use offset paging.
 - Raising the batch size from 1,000 to 10,000 cuts sync time by roughly half. Going from 5,000 to
   10,000 is nearly flat for more peak memory, so 5,000 is the balanced choice.
 - The prefetch pipeline overlaps the next source page with the destination write. With set-based
