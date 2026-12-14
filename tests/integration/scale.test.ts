@@ -10,7 +10,7 @@ import { runSync } from "../../src/runtime/engine.ts";
 import { processNextJob } from "../../src/runtime/worker.ts";
 import { createDestination, loadStates, saveState } from "../../src/db/repo.ts";
 import { exportWorkspace, importWorkspace } from "../../src/runtime/backup.ts";
-import { claimJob, enqueueJob, finishJob } from "../../src/db/queue.ts";
+import { claimJob, enqueueJob, finishJob, getJob } from "../../src/db/queue.ts";
 import { FileBlobStore } from "../../src/runtime/blob-store.ts";
 import { buildServer } from "../../src/api/server.ts";
 import type { ConnectionBundle } from "../../src/db/repo.ts";
@@ -130,6 +130,17 @@ describe("phase 4: scale and reliability", () => {
       batchSize: 5,
     });
     expect(processed.status).toBe("succeeded");
+
+    const attempt = await env.db.query<{ records: string; planned_records: string | null }>(
+      "select records, planned_records from attempts where job_id = $1 order by n desc limit 1",
+      [queued.job.id],
+    );
+    expect(Number(attempt.rows[0]?.records)).toBe(50);
+    expect(Number(attempt.rows[0]?.planned_records)).toBe(50);
+    const finishedJob = await getJob(env.db, env.workspace.id, queued.job.id);
+    expect(finishedJob?.progress_done).toBe(50);
+    expect(finishedJob?.progress_total).toBe(50);
+    expect(finishedJob?.attempt_number).toBe(1);
 
     const api: FastifyInstance = await buildServer({
       db: env.db,

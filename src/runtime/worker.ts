@@ -11,6 +11,7 @@ import {
   reapExpiredLeases,
   scheduleRetry,
   startAttempt,
+  updateAttemptProgress,
 } from "../db/queue.ts";
 import type { SecretBox } from "../core/crypto.ts";
 import type { BlobStore } from "./blob-store.ts";
@@ -68,6 +69,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   }
 
   const attempt = await startAttempt(deps.db, job);
+  const progress = { done: 0, total: null as number | null };
 
   let logTail: Promise<void> = Promise.resolve();
   const log = (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string): void => {
@@ -136,11 +138,32 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
       })
       .catch(() => undefined);
   }, 2_000);
+  let persistedDone = -1;
+  let persistedTotal: number | null | undefined;
+  const progressTimer = setInterval(() => {
+    if (progress.done === persistedDone && progress.total === persistedTotal) return;
+    persistedDone = progress.done;
+    persistedTotal = progress.total;
+    void updateAttemptProgress(deps.db, attempt.id, {
+      records: progress.done,
+      plannedRecords: progress.total,
+    }).catch(() => undefined);
+  }, 2_000);
 
   let result: AttemptResult;
   try {
     result = await runSync(
-      { db: deps.db, secretBox: deps.secretBox, logger: log, batchSize: deps.batchSize, blobs: deps.blobs },
+      {
+        db: deps.db,
+        secretBox: deps.secretBox,
+        logger: log,
+        batchSize: deps.batchSize,
+        blobs: deps.blobs,
+        onProgress: (next) => {
+          progress.done = next.done;
+          progress.total = next.total;
+        },
+      },
       job,
       controller.signal,
     );
@@ -159,6 +182,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     clearTimeout(timeoutTimer);
     clearInterval(heartbeatTimer);
     clearInterval(cancelTimer);
+    clearInterval(progressTimer);
   }
 
   if (timedOut) {
@@ -173,7 +197,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     };
   }
 
-  const stats = { records: result.records, bytes: result.bytes };
+  const stats = { records: result.records, bytes: result.bytes, plannedRecords: progress.total };
 
   const durationMs = job.started_at === null ? null : Date.now() - new Date(job.started_at).getTime();
   const jobDuration = {

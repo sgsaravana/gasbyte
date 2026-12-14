@@ -36,6 +36,13 @@ import type { BlobStore } from "./blob-store.ts";
 import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
 import { runTransforms, type TransformRunSummary } from "./transforms.ts";
 
+export interface SyncProgress {
+  /** Records committed to the destination by this attempt. */
+  done: number;
+  /** Records the attempt expects to read; null when any stream cannot be counted. */
+  total: number | null;
+}
+
 export interface EngineDeps {
   db: Db;
   secretBox: SecretBox;
@@ -46,6 +53,7 @@ export interface EngineDeps {
   blobs?: BlobStore;
   stateBlobThreshold?: number;
   piiSalt?: string;
+  onProgress?: (progress: SyncProgress) => void;
   hooks?: {
     afterBatch?: (info: { stream: string; records: number; state: StreamState | null }) => Promise<void>;
   };
@@ -130,9 +138,14 @@ export async function runSync(
   let streamCount = 0;
   let failedStream: string | undefined;
   let secretValues: string[] = [];
+  let progressTotal = 0;
+  let progressUnknown = false;
 
   const send = (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string): void => {
     deps.logger?.(level, redact(message, secretValues));
+  };
+  const reportProgress = (): void => {
+    deps.onProgress?.({ done: records, total: progressUnknown ? null : progressTotal });
   };
 
   try {
@@ -144,6 +157,7 @@ export async function runSync(
     secretValues = resolved.secretValues;
     const source = await resolveSourceConnector(deps.db, bundle.source.connector);
     const destination = getDestinationConnector(bundle.destination.connector);
+    if (!source.countRecords) progressUnknown = true;
 
     const checked = await maybeCheckSchema({ db: deps.db }, bundle, () => source.discover(resolved.sourceConfig));
     bundle = checked.bundle;
@@ -258,6 +272,9 @@ export async function runSync(
               );
             }
           }
+          if (total === null) progressUnknown = true;
+          else progressTotal += total;
+          reportProgress();
           const totalText =
             total === null
               ? "record count unavailable"
@@ -329,6 +346,7 @@ export async function runSync(
             batches += 1;
             records += batch.records.length;
             for (const record of batch.records) bytes += jsonByteLength(record.data);
+            reportProgress();
             send("INFO", `stream ${label}: committed ${batch.records.length} records`);
           }
           if (batch.state) {

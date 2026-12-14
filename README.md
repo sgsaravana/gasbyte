@@ -94,7 +94,8 @@ and event triggers.
   role checks.
 - Web UI for connections, schema-driven connector forms, secret management, stream editing and
   removal, advanced column selection and destination renaming, schedules, schema review, jobs
-  (including stopping an active job), logs, quality, transforms, usage, and the admin audit log,
+  (including live records/percentage progress and stopping an active job), logs, quality,
+  transforms, usage, and the admin audit log,
   with hash-based routes and working back/forward navigation.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.

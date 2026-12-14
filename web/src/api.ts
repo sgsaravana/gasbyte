@@ -174,6 +174,10 @@ export interface Job {
   connection_name?: string;
   status: "pending" | "claimed" | "running" | "succeeded" | "failed" | "cancelled";
   attempts: number;
+  progress_done?: number | null;
+  progress_total?: number | null;
+  attempt_number?: number | null;
+  attempt_status?: "running" | "succeeded" | "failed" | "cancelled" | null;
   error_class?: string | null;
   error_message?: string | null;
   created_at: string;

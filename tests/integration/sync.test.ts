@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { TestEnv } from "../helpers/env.ts";
 import { addItems, createPgEndpoints, destCount, fakeJob, seedItems, startEnv, tableExists } from "../helpers/env.ts";
 import { createConnectionFromSelection, refreshCatalog } from "../../src/runtime/connections.ts";
-import { runSync } from "../../src/runtime/engine.ts";
+import { runSync, type SyncProgress } from "../../src/runtime/engine.ts";
 import { createDestination } from "../../src/db/repo.ts";
 import type { ConnectionBundle } from "../../src/db/repo.ts";
 import type { StreamState } from "../../src/core/types.ts";
@@ -49,9 +49,16 @@ async function sync(
   target: Target,
   batchSize = 100,
   afterBatch?: (info: { stream: string; records: number; state: StreamState | null }) => Promise<void>,
+  onProgress?: (progress: SyncProgress) => void,
 ) {
   return runSync(
-    { db: env.db, secretBox: env.secretBox, batchSize, hooks: afterBatch ? { afterBatch } : undefined },
+    {
+      db: env.db,
+      secretBox: env.secretBox,
+      batchSize,
+      hooks: afterBatch ? { afterBatch } : undefined,
+      onProgress,
+    },
     fakeJob(target.bundle.connection.id, env.workspace.id),
     new AbortController().signal,
   );
@@ -405,5 +412,32 @@ describe("sync engine against real Postgres", () => {
     };
     expect(typeof data.full_refresh?.ctid).toBe("string");
     expect(data.full_refresh?.key).toBeUndefined();
+  }, 120_000);
+
+  it("reports progress against the remaining full-refresh records", async () => {
+    const total = Number(
+      (await env.db.query<{ n: string }>("select count(*)::text as n from src.items")).rows[0]?.n,
+    );
+    const target = await connection("progress-resume", "full_refresh", "append");
+    const first: SyncProgress[] = [];
+    const crashed = await sync(
+      target,
+      10,
+      async () => {
+        throw new Error("simulated crash after checkpoint");
+      },
+      (progress) => first.push(progress),
+    );
+    expect(crashed.status).toBe("failed");
+    expect(first[0]).toEqual({ done: 0, total });
+    expect(first.at(-1)).toEqual({ done: 10, total });
+
+    const resumed: SyncProgress[] = [];
+    const result = await sync(target, 10, undefined, (progress) => resumed.push(progress));
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(total - 10);
+    expect(resumed[0]).toEqual({ done: 0, total: total - 10 });
+    expect(resumed.at(-1)).toEqual({ done: total - 10, total: total - 10 });
+    expect(await destCount(env, "items", target.schema)).toBe(total);
   }, 120_000);
 });

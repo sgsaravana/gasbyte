@@ -55,6 +55,7 @@ import {
   splitConnectionUrl,
 } from "./config-form.ts";
 import { PrimaryKeyPicker } from "./components/primary-key-picker.tsx";
+import { JobProgress } from "./components/job-progress.tsx";
 import { MultiSelect } from "./components/multi-select.tsx";
 import { RunSyncDialog } from "./components/run-sync-dialog.tsx";
 import { Button } from "./components/ui/button.tsx";
@@ -1027,28 +1028,40 @@ function JobsView(props: {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {jobs.map((job) => (
-              <TableRow
-                key={job.id}
-                className="cursor-pointer"
-                data-state={job.id === props.activeJob ? "selected" : undefined}
-                onClick={() => props.onSelectJob(job.id)}
-              >
-                <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
-                <TableCell>
-                  <StatusBadge status={job.status} />
-                  {job.error_message ? (
-                    <div className="mt-1 text-xs text-destructive">Click to view the error</div>
-                  ) : null}
-                </TableCell>
-                <TableCell className="tabular-nums">{job.attempts}</TableCell>
-                <TableCell className="tabular-nums text-muted-foreground">{jobDuration(job)}</TableCell>
-                <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
-                <TableCell className="text-muted-foreground">
-                  {job.finished_at ? new Date(job.finished_at).toLocaleString() : "—"}
-                </TableCell>
-              </TableRow>
-            ))}
+            {jobs.map((job) => {
+              const active = job.status === "claimed" || job.status === "running";
+              return (
+                <TableRow
+                  key={job.id}
+                  className="cursor-pointer"
+                  data-state={job.id === props.activeJob ? "selected" : undefined}
+                  onClick={() => props.onSelectJob(job.id)}
+                >
+                  <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
+                  <TableCell>
+                    <StatusBadge status={job.status} />
+                    {active ? (
+                      <JobProgress
+                        compact
+                        done={job.progress_done}
+                        total={job.progress_total}
+                        status={job.status}
+                        attempt={job.attempt_number}
+                      />
+                    ) : null}
+                    {job.error_message ? (
+                      <div className="mt-1 text-xs text-destructive">Click to view the error</div>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="tabular-nums">{job.attempts}</TableCell>
+                  <TableCell className="tabular-nums text-muted-foreground">{jobDuration(job)}</TableCell>
+                  <TableCell className="text-muted-foreground">{new Date(job.created_at).toLocaleString()}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {job.finished_at ? new Date(job.finished_at).toLocaleString() : "—"}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
             {jobs.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
@@ -2730,6 +2743,14 @@ function JobLogs({ jobId }: { jobId: string }) {
               </>
             ) : null}
           </p>
+          {job ? (
+            <JobProgress
+              done={job.progress_done}
+              total={job.progress_total}
+              status={job.status}
+              attempt={job.attempt_number}
+            />
+          ) : null}
         </div>
         <div className="row">
           {canCancel ? (
