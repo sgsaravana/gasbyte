@@ -236,6 +236,32 @@ export async function getJob(db: Db, workspaceId: string, jobId: string): Promis
   return row.rows[0] ?? null;
 }
 
+export interface JobAttempt {
+  n: number;
+  status: AttemptRow["status"];
+  started_at: Date;
+  finished_at: Date | null;
+  records: number;
+  bytes: number;
+  error_class: string | null;
+  error_message: string | null;
+}
+
+/** Full attempt history, including the errors a later cancellation overwrote on the job row. */
+export async function listAttempts(db: Db, jobId: string): Promise<JobAttempt[]> {
+  const rows = await db.query<JobAttempt>(
+    `select n, status, started_at, finished_at,
+            records::double precision as records,
+            bytes::double precision as bytes,
+            error_class, error_message
+     from attempts
+     where job_id = $1
+     order by n`,
+    [jobId],
+  );
+  return rows.rows;
+}
+
 export interface JobPage {
   jobs: JobWithConnection[];
   total: number;

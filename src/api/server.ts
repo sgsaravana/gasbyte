@@ -80,6 +80,7 @@ import {
   enqueueJob,
   getJob,
   jobStats,
+  listAttempts,
   listJobs as listJobRows,
   requestCancel,
 } from "../db/queue.ts";
@@ -1530,7 +1531,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const job = await getJob(options.db, options.workspaceId, id);
     if (!job) throw new ConnectorError("config", "job not found");
-    return { job };
+    return { job, attempts: await listAttempts(options.db, job.id) };
   });
   app.post("/api/jobs/:id/cancel", async (request) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
