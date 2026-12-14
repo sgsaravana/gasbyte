@@ -20,6 +20,7 @@ async function connection(
   read: "full_refresh" | "incremental",
   write: "append" | "overwrite" | "append_deduped" | "overwrite_deduped",
   destinationConfig: Record<string, unknown> = {},
+  primaryKeys: string[] = ["id"],
 ): Promise<Target> {
   const schema = `dest_${name.replaceAll("-", "_")}`;
   const destination = await createDestination(env.db, env.workspace.id, {
@@ -37,7 +38,7 @@ async function connection(
         read,
         write,
         cursor: read === "incremental" ? "updated_at" : null,
-        primaryKeys: ["id"],
+        primaryKeys,
       },
     ],
   });
@@ -66,7 +67,7 @@ async function fullRefreshFailure(
   const baseline = await destCount(env, "items", target.schema);
 
   const failRow = await env.db.query<{ id: string }>(
-    "select id::text as id from src.items order by ctid offset 14 limit 1",
+    "select id::text as id from src.items order by src.items.id offset 14 limit 1",
   );
   const failId = Number(failRow.rows[0]?.id);
   await env.db.query(
@@ -366,5 +367,43 @@ describe("sync engine against real Postgres", () => {
 
   it("restarts overwrite_deduped full refresh after a destination failure", async () => {
     await fullRefreshFailure("overwrite_deduped", "fail-overwrite-deduped");
+  }, 120_000);
+
+  it("full refresh checkpoints with the primary-key keyset", async () => {
+    const target = await connection("keyset-checkpoint", "full_refresh", "append");
+    const seen: StreamState[] = [];
+    const crashed = await sync(target, 10, async (info) => {
+      if (info.records === 0) return;
+      seen.push(info.state!);
+      throw new Error("simulated crash after checkpoint");
+    });
+    expect(crashed.status).toBe("failed");
+    const data = seen[0]?.data as {
+      full_refresh?: { key?: unknown; pk?: unknown; ctid?: unknown };
+    };
+    expect(data.full_refresh?.key).toEqual(["10"]);
+    expect(data.full_refresh?.pk).toEqual(["id"]);
+    expect(data.full_refresh?.ctid).toBeUndefined();
+
+    const total = Number(
+      (await env.db.query<{ n: string }>("select count(*)::text as n from src.items")).rows[0]?.n,
+    );
+    const resumed = await sync(target, 10);
+    expect(resumed.status).toBe("succeeded");
+    expect(await destCount(env, "items", target.schema)).toBe(total);
+  }, 120_000);
+
+  it("full refresh falls back to ctid when the key is not uniquely indexed", async () => {
+    const target = await connection("ctid-fallback", "full_refresh", "append", {}, ["name"]);
+    const seen: StreamState[] = [];
+    const result = await sync(target, 10, async (info) => {
+      if (info.records > 0) seen.push(info.state!);
+    });
+    expect(result.status).toBe("succeeded");
+    const data = seen[0]?.data as {
+      full_refresh?: { key?: unknown; pk?: unknown; ctid?: unknown };
+    };
+    expect(typeof data.full_refresh?.ctid).toBe("string");
+    expect(data.full_refresh?.key).toBeUndefined();
   }, 120_000);
 });
