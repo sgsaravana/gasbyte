@@ -127,8 +127,13 @@ describe("REST API", () => {
     expect(processed.status).toBe("succeeded");
 
     const jobResponse = await app.inject({ method: "GET", url: `/api/jobs/${job.id}`, headers: auth });
-    const finalJob = (await json(jobResponse)).job as { status: string };
-    expect(finalJob.status).toBe("succeeded");
+    const finalJob = (await json(jobResponse)) as {
+      job: { status: string };
+      attempts: Array<{ n: number; status: string }>;
+    };
+    expect(finalJob.job.status).toBe("succeeded");
+    expect(finalJob.attempts).toHaveLength(1);
+    expect(finalJob.attempts[0]).toMatchObject({ n: 1, status: "succeeded" });
 
     const logsResponse = await app.inject({ method: "GET", url: `/api/jobs/${job.id}/logs`, headers: auth });
     const logs = (await json(logsResponse)).logs as Array<{ message: string }>;
@@ -140,6 +145,36 @@ describe("REST API", () => {
     const connections = await app.inject({ method: "GET", url: "/api/connections", headers: auth });
     const list = (await json(connections)).connections as Array<{ name: string; stream_count: number }>;
     expect(list.find((entry) => entry.name === "api-sync")?.stream_count).toBe(1);
+  }, 120_000);
+
+  it("returns every attempt error, including one overwritten by cancellation", async () => {
+    const connection = await env.db.query<{ id: string }>(
+      "select id from connections where workspace_id = $1 and name = 'api-sync'",
+      [env.workspace.id],
+    );
+    const jobId = randomUUID();
+    await env.db.query(
+      `insert into jobs (id, workspace_id, connection_id, status, attempts, error_class, error_message)
+       values ($1, $2, $3, 'cancelled', 2, 'cancelled', 'cancelled')`,
+      [jobId, env.workspace.id, connection.rows[0]!.id],
+    );
+    await env.db.query(
+      `insert into attempts (id, job_id, n, status, error_class, error_message)
+       values ($1, $3, 1, 'failed', 'platform', 'job timed out after 86400s'),
+              ($2, $3, 2, 'cancelled', 'cancelled', 'cancelled')`,
+      [randomUUID(), randomUUID(), jobId],
+    );
+
+    const response = await app.inject({ method: "GET", url: `/api/jobs/${jobId}`, headers: auth });
+    const body = (await json(response)) as {
+      job: { status: string };
+      attempts: Array<{ n: number; status: string; error_message: string | null }>;
+    };
+    expect(body.job.status).toBe("cancelled");
+    expect(body.attempts.map((attempt) => [attempt.n, attempt.status, attempt.error_message])).toEqual([
+      [1, "failed", "job timed out after 86400s"],
+      [2, "cancelled", "cancelled"],
+    ]);
   }, 120_000);
 
   it("accepts a manual stream selection", async () => {

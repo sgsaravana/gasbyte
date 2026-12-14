@@ -25,6 +25,8 @@ import type {
   DestinationRow,
   Identity,
   Job,
+  JobAttempt,
+  JobDetail,
   JobPage,
   JobStats,
   JobStatsRange,
@@ -1049,7 +1051,7 @@ function JobsView(props: {
                         attempt={job.attempt_number}
                       />
                     ) : null}
-                    {job.error_message ? (
+                    {job.status === "failed" && job.error_message ? (
                       <div className="mt-1 text-xs text-destructive">Click to view the error</div>
                     ) : null}
                   </TableCell>
@@ -2626,18 +2628,49 @@ function Endpoints(props: {
   );
 }
 
+const TERMINAL_JOB_STATUSES: Partial<Record<Job["status"], true>> = {
+  succeeded: true,
+  failed: true,
+  cancelled: true,
+};
+
 function JobLogs({ jobId }: { jobId: string }) {
   const [lines, setLines] = useState<LogLine[]>([]);
   const [job, setJob] = useState<Job | null>(null);
+  const [attempts, setAttempts] = useState<JobAttempt[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const status = job?.status ?? "";
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelState, setCancelState] = useState<"idle" | "requesting" | "requested">("idle");
   const [cancelMessage, setCancelMessage] = useState<string | null>(null);
-  const bottom = useRef<HTMLDivElement>(null);
+  const pane = useRef<HTMLPreElement>(null);
+  const stickToBottom = useRef(true);
+  const initialScroll = useRef(true);
+  const lastScrollTop = useRef(0);
   const canCancel = ["pending", "claimed", "running"].includes(status);
   const startedAt = job?.started_at ? new Date(job.started_at).toLocaleString() : "—";
   const finishedAt = job?.finished_at ? new Date(job.finished_at).toLocaleString() : null;
+  const errors = attempts
+    .filter((attempt) => attempt.status === "failed" || attempt.status === "cancelled")
+    .map((attempt) => ({
+      key: `attempt-${attempt.n}`,
+      tone: attempt.status === "failed" ? ("failed" as const) : ("cancelled" as const),
+      title: `Attempt ${attempt.n} · ${attempt.status}`,
+      message:
+        attempt.status === "cancelled"
+          ? attempt.error_message && attempt.error_message !== "cancelled"
+            ? attempt.error_message
+            : "Cancelled"
+          : attempt.error_message ?? "No error message recorded",
+    }));
+  if (errors.length === 0 && job?.error_message) {
+    errors.push({
+      key: "job",
+      tone: job.status === "cancelled" ? ("cancelled" as const) : ("failed" as const),
+      title: job.status === "cancelled" ? "Job cancelled" : "Job error",
+      message: job.status === "cancelled" ? "Cancelled" : job.error_message,
+    });
+  }
 
   useEffect(() => {
     if (!canCancel) {
@@ -2652,19 +2685,45 @@ function JobLogs({ jobId }: { jobId: string }) {
   useEffect(() => {
     setLines([]);
     setJob(null);
+    setAttempts([]);
     setNow(Date.now());
     setConfirmCancel(false);
     setCancelState("idle");
     setCancelMessage(null);
+    stickToBottom.current = true;
+    initialScroll.current = true;
+    lastScrollTop.current = 0;
+    const jobUrl = `/jobs/${jobId}`;
     let after = 0;
     let stopped = false;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let busy = false;
+    let timer: number | undefined;
+
+    const drain = async (): Promise<LogLine[]> => {
+      const collected: LogLine[] = [];
+      for (;;) {
+        const response = await api<{ logs: LogLine[] }>(`/jobs/${jobId}/logs?after=${after}&limit=2000`);
+        if (response.logs.length === 0) break;
+        after = response.logs[response.logs.length - 1]!.id;
+        collected.push(...response.logs);
+        if (response.logs.length < 2000) break;
+      }
+      return collected;
+    };
+    const stop = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
 
     const tick = async () => {
+      if (busy) return;
+      busy = true;
       try {
         const [logResponse, jobResponse] = await Promise.all([
-          api<{ logs: LogLine[] }>(`/jobs/${jobId}/logs?after=${after}&limit=500`),
-          api<{ job: Job }>(`/jobs/${jobId}`),
+          api<{ logs: LogLine[] }>(`/jobs/${jobId}/logs?after=${after}&limit=2000`),
+          api<JobDetail>(jobUrl),
         ]);
         if (stopped) return;
         if (logResponse.logs.length > 0) {
@@ -2672,15 +2731,49 @@ function JobLogs({ jobId }: { jobId: string }) {
           setLines((previous) => [...previous, ...logResponse.logs]);
         }
         setJob(jobResponse.job);
+        setAttempts(jobResponse.attempts ?? []);
+        if (!TERMINAL_JOB_STATUSES[jobResponse.job.status]) return;
+
+        stop();
+        // The worker writes its final line just after the terminal status; let it flush.
+        const flush = Promise.withResolvers<void>();
+        setTimeout(flush.resolve, 500);
+        await flush.promise;
+        if (stopped) return;
+        const [remaining, finalJob] = await Promise.all([drain(), api<JobDetail>(jobUrl)]);
+        if (stopped) return;
+        if (remaining.length > 0) setLines((previous) => [...previous, ...remaining]);
+        setJob(finalJob.job);
+        setAttempts(finalJob.attempts ?? []);
       } catch {
         // transient
+      } finally {
+        busy = false;
       }
     };
-    void tick();
-    timer = setInterval(() => void tick(), 1000);
+
+    const start = async () => {
+      try {
+        const jobResponse = await api<JobDetail>(jobUrl);
+        if (stopped) return;
+        setJob(jobResponse.job);
+        setAttempts(jobResponse.attempts ?? []);
+        if (TERMINAL_JOB_STATUSES[jobResponse.job.status]) {
+          const logs = await drain();
+          if (stopped) return;
+          setLines(logs);
+          return;
+        }
+        timer = window.setInterval(() => void tick(), 1000);
+        await tick();
+      } catch {
+        if (!stopped && timer === undefined) timer = window.setInterval(() => void tick(), 1000);
+      }
+    };
+    void start();
     return () => {
       stopped = true;
-      clearInterval(timer);
+      stop();
     };
   }, [jobId]);
 
@@ -2713,7 +2806,17 @@ function JobLogs({ jobId }: { jobId: string }) {
   };
 
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
+    const element = pane.current;
+    if (!element || lines.length === 0) return;
+    if (initialScroll.current) {
+      element.scrollTop = element.scrollHeight;
+      initialScroll.current = false;
+      stickToBottom.current = true;
+      lastScrollTop.current = element.scrollTop;
+      return;
+    }
+    if (!stickToBottom.current) return;
+    element.scrollTop = element.scrollHeight;
   }, [lines]);
 
   return (
@@ -2743,7 +2846,8 @@ function JobLogs({ jobId }: { jobId: string }) {
               </>
             ) : null}
           </p>
-          {job ? (
+          {job &&
+          (job.status === "running" || job.status === "claimed" || (job.progress_done ?? 0) > 0) ? (
             <JobProgress
               done={job.progress_done}
               total={job.progress_total}
@@ -2796,7 +2900,20 @@ function JobLogs({ jobId }: { jobId: string }) {
       ) : cancelMessage ? (
         <p className="mb-3 shrink-0 text-sm text-muted-foreground">{cancelMessage}</p>
       ) : null}
-      <pre className="logs min-h-0 flex-1 overscroll-contain">
+      <pre
+        ref={pane}
+        className="logs min-h-0 flex-1 overscroll-contain"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+          if (atBottom) {
+            stickToBottom.current = true;
+          } else if (element.scrollTop < lastScrollTop.current) {
+            stickToBottom.current = false;
+          }
+          lastScrollTop.current = element.scrollTop;
+        }}
+      >
         {lines.map((line) => (
           <div key={line.id}>
             <span className="py-10 text-center text-muted-foreground">{new Date(line.ts).toLocaleTimeString()}</span>{" "}
@@ -2804,14 +2921,38 @@ function JobLogs({ jobId }: { jobId: string }) {
           </div>
         ))}
         {lines.length === 0 ? <span className="py-10 text-center text-muted-foreground">Waiting for logs…</span> : null}
-        <div ref={bottom} />
       </pre>
-      {job?.error_message ? (
-        <div className="mt-4 shrink-0 rounded-lg border border-destructive/30 bg-destructive/10 p-4">
-          <h3 className="text-sm font-semibold text-destructive">Job error</h3>
-          <pre className="mt-2 max-h-[30vh] overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-md border border-destructive/20 bg-background/70 p-3 font-mono text-xs leading-5 text-destructive">
-            {job.error_message}
-          </pre>
+      {errors.length > 0 ? (
+        <div className="mt-4 max-h-[40vh] shrink-0 space-y-3 overflow-auto overscroll-contain">
+          {errors.map((entry) => (
+            <div
+              key={entry.key}
+              className={
+                entry.tone === "failed"
+                  ? "rounded-lg border border-destructive/30 bg-destructive/10 p-4"
+                  : "rounded-lg border bg-muted/40 p-4"
+              }
+            >
+              <h3
+                className={
+                  entry.tone === "failed"
+                    ? "text-sm font-semibold text-destructive"
+                    : "text-sm font-semibold text-muted-foreground"
+                }
+              >
+                {entry.title}
+              </h3>
+              <pre
+                className={
+                  entry.tone === "failed"
+                    ? "mt-2 max-h-[20vh] overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-md border border-destructive/20 bg-background/70 p-3 font-mono text-xs leading-5 text-destructive"
+                    : "mt-2 max-h-[20vh] overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-md border bg-background/70 p-3 font-mono text-xs leading-5"
+                }
+              >
+                {entry.message}
+              </pre>
+            </div>
+          ))}
         </div>
       ) : null}
     </div>

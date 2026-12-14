@@ -185,6 +185,22 @@ export interface Job {
   finished_at: string | null;
 }
 
+export interface JobAttempt {
+  n: number;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  started_at: string;
+  finished_at: string | null;
+  records: number;
+  bytes: number;
+  error_class: string | null;
+  error_message: string | null;
+}
+
+export interface JobDetail {
+  job: Job;
+  attempts?: JobAttempt[];
+}
+
 export interface JobPage {
   jobs: Job[];
   total: number;
