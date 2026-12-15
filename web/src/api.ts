@@ -229,6 +229,8 @@ export interface Catalog {
 export interface ConnectionSummary {
   id: string;
   name: string;
+  source_id: string;
+  destination_id: string;
   source_name: string;
   destination_name: string;
   stream_count: number;

@@ -153,6 +153,8 @@ export function App() {
   const [tab, setTab] = useState<Tab>(initialRoute.tab);
   const [sources, setSources] = useState<SourceRow[]>([]);
   const [destinations, setDestinations] = useState<DestinationRow[]>([]);
+  const sourcesById = useMemo(() => new Map(sources.map((row) => [row.id, row])), [sources]);
+  const destinationsById = useMemo(() => new Map(destinations.map((row) => [row.id, row])), [destinations]);
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [connectors, setConnectors] = useState<ConnectorSpec[]>([]);
   const [secrets, setSecrets] = useState<SecretInfo[]>([]);
@@ -539,6 +541,7 @@ export function App() {
                     <TableHead>Source</TableHead>
                     <TableHead>Destination</TableHead>
                     <TableHead>Streams</TableHead>
+                    <TableHead title="Source batch size → destination batch size">Batch size</TableHead>
                     <TableHead>Trigger</TableHead>
                     <TableHead>Next run</TableHead>
                     <TableHead>Last run</TableHead>
@@ -547,7 +550,16 @@ export function App() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {connections.map((connection) => (
+                  {connections.map((connection) => {
+                    const source =
+                      sourcesById.get(connection.source_id) ??
+                      sources.find((row) => row.name === connection.source_name);
+                    const destination =
+                      destinationsById.get(connection.destination_id) ??
+                      destinations.find((row) => row.name === connection.destination_name);
+                    const sourceBatch = source ? endpointBatchSize(source, connectors) : "—";
+                    const destinationBatch = destination ? endpointBatchSize(destination, connectors) : "—";
+                    return (
                     <TableRow
                       key={connection.id}
                       className="cursor-pointer"
@@ -557,6 +569,11 @@ export function App() {
                       <TableCell>{connection.source_name}</TableCell>
                       <TableCell>{connection.destination_name}</TableCell>
                       <TableCell className="tabular-nums">{connection.stream_count}</TableCell>
+                      <TableCell className="tabular-nums whitespace-nowrap">
+                        <span title="Source batch size">{sourceBatch}</span>
+                        <span className="text-muted-foreground"> → </span>
+                        <span title="Destination batch size">{destinationBatch}</span>
+                      </TableCell>
                       <TableCell>{SCHEDULE_TYPE_LABELS[connection.schedule.type]}</TableCell>
                       <TableCell className="text-muted-foreground">
                         {connection.schedule.type === "manual"
@@ -586,10 +603,11 @@ export function App() {
                         </Button>
                       </TableCell>
                     </TableRow>
-                  ))}
+                    );
+                  })}
                   {connections.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={9} className="py-10 text-center text-muted-foreground">
+                      <TableCell colSpan={10} className="py-10 text-center text-muted-foreground">
                         No connections yet.
                       </TableCell>
                     </TableRow>
@@ -1421,6 +1439,16 @@ function Secrets(props: {
   );
 }
 
+function endpointBatchSize(row: SourceRow | DestinationRow, connectors: ConnectorSpec[]): string {
+  const configured = row.config.batch_size;
+  if (typeof configured === "number" && Number.isFinite(configured)) return String(configured);
+  if (typeof configured === "string" && configured.trim() !== "") return configured.trim();
+  const schemaDefault = connectors.find((item) => item.name === row.connector)?.connectionSpecification
+    .properties?.batch_size?.default;
+  if (typeof schemaDefault === "number" && Number.isFinite(schemaDefault)) return String(schemaDefault);
+  return "—";
+}
+
 function Endpoints(props: {
   kind: "sources" | "destinations";
   connectors: ConnectorSpec[];
@@ -1630,6 +1658,7 @@ function Endpoints(props: {
               <TableRow>
                 <TableHead>Name</TableHead>
                 <TableHead>Connector</TableHead>
+                <TableHead>Batch size</TableHead>
                 <TableHead>Connection</TableHead>
                 <TableHead>Created</TableHead>
                 <TableHead>Created by</TableHead>
@@ -1641,6 +1670,7 @@ function Endpoints(props: {
                 <TableRow key={row.id}>
                   <TableCell>{row.name}</TableCell>
                   <TableCell>{connectorLabel(row.connector)}</TableCell>
+                  <TableCell className="tabular-nums">{endpointBatchSize(row, props.connectors)}</TableCell>
                   <TableCell>{checkBadge(row)}</TableCell>
                   <TableCell className="text-muted-foreground">
                     {new Date(row.created_at).toLocaleString()}
@@ -1673,7 +1703,7 @@ function Endpoints(props: {
               ))}
               {props.rows.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                  <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
                     No {props.kind} yet.
                   </TableCell>
                 </TableRow>
