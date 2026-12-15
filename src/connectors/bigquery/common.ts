@@ -65,10 +65,11 @@ export function bigQueryInformationSchema(config: BigQueryConfig, dataset: strin
 
 export function destinationTableName(
   config: JsonObject,
-  stream: string,
+  stream: string | { namespace?: string; stream: string },
 ): { schema: string; table: string } {
   const parsed = parseBigQueryConfig(config);
-  return { schema: parsed.dataset, table: bigQueryTableId(parsed, stream) };
+  const name = typeof stream === "string" ? stream : stream.stream;
+  return { schema: parsed.dataset, table: bigQueryTableId(parsed, name) };
 }
 
 export function quoteIdent(name: string): string {

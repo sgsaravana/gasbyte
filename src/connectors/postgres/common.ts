@@ -25,7 +25,24 @@ export function parsePgConnection(config: JsonObject): PgConnectionConfig {
   return pgConnectionSchema.parse(config);
 }
 
-export async function connectPg(config: PgConnectionConfig): Promise<pg.Client> {
+export const DEFAULT_CONNECTOR_STATEMENT_TIMEOUT_MS = 300_000;
+const MAX_CONNECTOR_STATEMENT_TIMEOUT_MS = 2_147_483_647;
+
+/** Server and client query timeout shared by Postgres and MySQL connectors. */
+export function connectorStatementTimeoutMs(
+  raw: string | undefined = process.env.GASBYTE_CONNECTOR_STATEMENT_TIMEOUT_MS,
+): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_CONNECTOR_STATEMENT_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_CONNECTOR_STATEMENT_TIMEOUT_MS;
+  return Math.min(Math.max(Math.floor(value), 1), MAX_CONNECTOR_STATEMENT_TIMEOUT_MS);
+}
+
+export async function connectPg(
+  config: PgConnectionConfig,
+  options: { statementTimeoutMs?: number } = {},
+): Promise<pg.Client> {
+  const statementTimeoutMs = options.statementTimeoutMs ?? connectorStatementTimeoutMs();
   const client = new Client({
     connectionString: config.url,
     host: config.url ? undefined : config.host,
@@ -36,6 +53,8 @@ export async function connectPg(config: PgConnectionConfig): Promise<pg.Client> 
     ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
     application_name: "gasbyte-connector",
     connectionTimeoutMillis: 10_000,
+    statement_timeout: statementTimeoutMs,
+    query_timeout: Math.min(statementTimeoutMs + 5_000, MAX_CONNECTOR_STATEMENT_TIMEOUT_MS),
     // Keep the database's microsecond timestamp text so incremental cursors are
     // not rounded to JavaScript millisecond precision at page boundaries.
     types: {
@@ -52,6 +71,39 @@ export async function connectPg(config: PgConnectionConfig): Promise<pg.Client> 
     throw new ConnectorError("config", `could not connect to Postgres: ${message}`, { cause: error });
   }
   return client;
+}
+
+/**
+ * Destroy an in-flight pg client when the signal aborts. Returns a cleanup
+ * function that removes the abort listener without closing the client.
+ */
+export function bindPgAbort(client: pg.Client, signal?: AbortSignal): () => void {
+  if (!signal) return () => undefined;
+  const abort = (): void => {
+    try {
+      const ended = client.end();
+      if (ended && typeof (ended as Promise<unknown>).catch === "function") {
+        void (ended as Promise<unknown>).catch(() => undefined);
+      }
+    } catch {
+      // The client may already be closed; fall through to socket teardown.
+    }
+    const internals = client as unknown as {
+      connection?: { stream?: { destroy?: () => void; destroyed?: boolean } };
+    };
+    const stream = internals.connection?.stream;
+    try {
+      if (stream && typeof stream.destroy === "function" && !stream.destroyed) stream.destroy();
+    } catch {
+      // Best effort teardown.
+    }
+  };
+  if (signal.aborted) {
+    abort();
+    return () => undefined;
+  }
+  signal.addEventListener("abort", abort, { once: true });
+  return () => signal.removeEventListener("abort", abort);
 }
 
 export function quoteIdent(name: string): string {

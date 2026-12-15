@@ -3,7 +3,10 @@ import type { ConnectionBundle, ConnectionRow, StreamConfigRow } from "../db/rep
 import {
   audit,
   clearPendingSchema,
+  getConnection,
   getConnectionBundle,
+  getDestination,
+  getSource,
   insertStreamConfigIfMissing,
   setConnectionStatus,
   setLastSchemaCheck,
@@ -97,6 +100,38 @@ async function applyCatalog(
   return schemaHash;
 }
 
+async function withSchemaLock<T>(
+  db: Db,
+  connectionId: string,
+  fn: (db: Db) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (client) => {
+    await client.query(
+      "select pg_advisory_xact_lock(hashtext('gasbyte:schema:' || $1::text))",
+      [connectionId],
+    );
+    return fn(client as unknown as Db);
+  });
+}
+
+/** Read a bundle on a single transaction client without concurrent queries. */
+async function loadBundleOnClient(
+  db: Db,
+  workspaceId: string,
+  connectionRef: string,
+): Promise<ConnectionBundle | null> {
+  const connection = await getConnection(db, workspaceId, connectionRef);
+  if (!connection) return null;
+  const source = await getSource(db, workspaceId, connection.source_id);
+  const destination = await getDestination(db, workspaceId, connection.destination_id);
+  if (!source || !destination) return null;
+  const streams = await db.query<StreamConfigRow>(
+    "select * from stream_configs where connection_id = $1 order by namespace, stream",
+    [connection.id],
+  );
+  return { connection, source, destination, streams: streams.rows };
+}
+
 /**
  * Evaluate discovered catalog against the connection's policy.
  * `manual` stores a pending diff; `pause` pauses on any change; breaking changes always pause.
@@ -106,11 +141,24 @@ export async function evaluateCatalog(
   bundle: ConnectionBundle,
   catalog: Catalog,
 ): Promise<SchemaEvaluation> {
+  return withSchemaLock(deps.db, bundle.connection.id, async (db) => {
+    const current =
+      (await loadBundleOnClient(db, bundle.connection.workspace_id, bundle.connection.id)) ?? bundle;
+    return evaluateCatalogLocked({ db }, current, catalog);
+  });
+}
+
+async function evaluateCatalogLocked(
+  deps: SchemaDeps,
+  bundle: ConnectionBundle,
+  catalog: Catalog,
+): Promise<SchemaEvaluation> {
   const diff = diffFor(bundle, catalog);
   const schemaHash = stableHash(toJsonValue(catalog));
   const policy = bundle.connection.schema_policy;
 
   if (diff.changes.length === 0) {
+    if (bundle.connection.pending_catalog) await clearPendingSchema(deps.db, bundle.connection.id);
     await setLastSchemaCheck(deps.db, bundle.connection.id, new Date());
     return { status: "clean", diff, catalog, schemaHash };
   }
@@ -199,39 +247,43 @@ export async function applyPendingSchema(
   connectionRef: string,
   includeNewStreams = false,
 ): Promise<{ bundle: ConnectionBundle; evaluation: SchemaEvaluation }> {
-  const bundle = await getConnectionBundle(deps.db, workspaceId, connectionRef);
-  if (!bundle) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
-  if (!bundle.connection.pending_catalog) {
-    throw new ConnectorError("config", "no pending schema changes to apply");
-  }
-  const catalog = bundle.connection.pending_catalog;
-  const diff = diffFor(bundle, catalog);
-  const schemaHash = await applyCatalog(deps.db, bundle, catalog, {
-    includeNewStreams,
-    deselectRemoved: false,
+  const initial = await getConnectionBundle(deps.db, workspaceId, connectionRef);
+  if (!initial) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
+  return withSchemaLock(deps.db, initial.connection.id, async (db) => {
+    const bundle = await loadBundleOnClient(db, workspaceId, connectionRef);
+    if (!bundle) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
+    if (!bundle.connection.pending_catalog) {
+      throw new ConnectorError("config", "no pending schema changes to apply");
+    }
+    const catalog = bundle.connection.pending_catalog;
+    const diff = diffFor(bundle, catalog);
+    const schemaHash = await applyCatalog(db, bundle, catalog, {
+      includeNewStreams,
+      deselectRemoved: false,
+    });
+    await audit(db, {
+      workspaceId,
+      action: "schema.approve",
+      objectType: "connection",
+      objectId: bundle.connection.id,
+      detail: { changes: diff.changes.length, includeNewStreams },
+    });
+    await emitEventSafe(db, {
+      type: "schema.change_applied",
+      workspaceId,
+      connectionId: bundle.connection.id,
+      data: {
+        connection: { id: bundle.connection.id, name: bundle.connection.name },
+        status: "applied",
+        changes: diff.changes.length,
+        breaking: diff.breaking,
+        diff: diff as unknown as JsonObject,
+      },
+    });
+    const updated = await loadBundleOnClient(db, workspaceId, connectionRef);
+    if (!updated) throw new ConnectorError("platform", "connection disappeared while applying schema");
+    return { bundle: updated, evaluation: { status: "applied", diff, catalog, schemaHash } };
   });
-  await audit(deps.db, {
-    workspaceId,
-    action: "schema.approve",
-    objectType: "connection",
-    objectId: bundle.connection.id,
-    detail: { changes: diff.changes.length, includeNewStreams },
-  });
-  await emitEventSafe(deps.db, {
-    type: "schema.change_applied",
-    workspaceId,
-    connectionId: bundle.connection.id,
-    data: {
-      connection: { id: bundle.connection.id, name: bundle.connection.name },
-      status: "applied",
-      changes: diff.changes.length,
-      breaking: diff.breaking,
-      diff: diff as unknown as JsonObject,
-    },
-  });
-  const updated = await getConnectionBundle(deps.db, workspaceId, connectionRef);
-  if (!updated) throw new ConnectorError("platform", "connection disappeared while applying schema");
-  return { bundle: updated, evaluation: { status: "applied", diff, catalog, schemaHash } };
 }
 
 /**
@@ -243,6 +295,12 @@ export async function maybeCheckSchema(
   bundle: ConnectionBundle,
   discover: () => Promise<Catalog>,
 ): Promise<{ bundle: ConnectionBundle; evaluation: SchemaEvaluation | null }> {
+  if (bundle.connection.pending_catalog) {
+    throw new ConnectorError(
+      "schema",
+      "source schema changed; review the pending diff and apply it (gb connection apply-schema or the UI)",
+    );
+  }
   const intervalSeconds = Number(process.env.GASBYTE_SCHEMA_CHECK_SECONDS ?? 86_400);
   const last = bundle.connection.last_schema_check_at?.getTime() ?? 0;
   if (Date.now() - last < intervalSeconds * 1000) return { bundle, evaluation: null };

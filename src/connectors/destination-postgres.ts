@@ -11,10 +11,10 @@ import type {
   JsonValue,
   RecordMessage,
 } from "../core/types.ts";
-import { ConnectorError } from "../core/errors.ts";
+import { CancelledError, ConnectorError } from "../core/errors.ts";
 import { pickFields } from "../core/json.ts";
 import { jsonSchemaToSqlType, safeTableName } from "../core/catalog.ts";
-import { connectPg, parsePgConnection, pgConnectionSchema, qualified, quoteIdent } from "./postgres/common.ts";
+import { bindPgAbort, connectPg, parsePgConnection, pgConnectionSchema, qualified, quoteIdent } from "./postgres/common.ts";
 
 const destinationConfigSchema = pgConnectionSchema.and(
   z.object({
@@ -75,6 +75,12 @@ function parseConfig(config: JsonObject): DestinationConfig {
   return destinationConfigSchema.parse(config);
 }
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new CancelledError();
+}
+
+type StreamSelector = string | { namespace?: string; stream: string };
+
 function tableNames(
   config: DestinationConfig,
   stream: ConfiguredStream,
@@ -84,9 +90,19 @@ function tableNames(
 }
 
 /** Resolve the typed destination table for a stream without connecting. */
-export function destinationTableName(config: JsonObject, stream: string): { schema: string; table: string } {
+export function destinationTableName(
+  config: JsonObject,
+  stream: StreamSelector,
+): { schema: string; table: string } {
   const parsed = parseConfig(config);
-  return { schema: parsed.schema, table: safeTableName(`${parsed.prefix}${stream}`) };
+  const name = typeof stream === "string" ? stream : stream.stream;
+  return { schema: parsed.schema, table: safeTableName(`${parsed.prefix}${name}`) };
+}
+
+/** Stable identity of the destination table a stream writes to. */
+export function resolveTarget(config: JsonObject, stream: ConfiguredStream): string {
+  const names = tableNames(parseConfig(config), stream);
+  return `${names.schema}.${names.table}`;
 }
 
 function columnsOf(stream: ConfiguredStream): string[] {
@@ -234,6 +250,7 @@ async function writeBatchLegacy(
   ctx: ConnectorContext,
 ): Promise<void> {
   if (records.length === 0) return;
+  throwIfAborted(ctx.signal);
   const names = tableNames(config, stream);
   const columns = columnsOf(stream);
   const primaryKey = stream.primaryKey[0] ?? [];
@@ -243,9 +260,11 @@ async function writeBatchLegacy(
   const rowsPerStatement = Math.max(1, Math.floor(MAX_PARAMS / (columns.length + 3)));
   const chunks = chunk(records, Math.min(rowsPerStatement, ctx.batchSize ?? config.batch_size));
 
-  await client.query("BEGIN");
   try {
+    await client.query("BEGIN");
+    throwIfAborted(ctx.signal);
     for (const batch of chunks) {
+      throwIfAborted(ctx.signal);
       const normal = batch.filter((record) => record.meta?.deleted !== true);
       const deleted = batch.filter((record) => record.meta?.deleted === true);
       const extractedAt = normal.map((record) => record.emittedAt);
@@ -337,23 +356,28 @@ async function writeBatchLegacy(
             primaryKey.includes(column) ? (record.data[column] ?? null) : null,
           );
           const placeholders = columns.map((_, index) => `$${index + 1}`).join(", ");
+          const tombstoneConflict =
+            dedupe && primaryKey.length > 0
+              ? `on conflict (${primaryKey.map(quoteIdent).join(", ")}) do update set
+                   ${quoteIdent("_deleted")} = true,
+                   ${quoteIdent("_deleted_at")} = now(),
+                   ${quoteIdent("_extracted_at")} = excluded.${quoteIdent("_extracted_at")}`
+              : "";
           await client.query(
             `insert into ${qualified(names.schema, names.table)}
                (${columns.map(quoteIdent).join(", ")}, ${quoteIdent("_extracted_at")},
                 ${quoteIdent("_deleted")}, ${quoteIdent("_deleted_at")})
-             values (${placeholders}, $${columns.length + 1}::timestamptz, true, now())
-             on conflict (${primaryKey.map(quoteIdent).join(", ")}) do update set
-               ${quoteIdent("_deleted")} = true,
-               ${quoteIdent("_deleted_at")} = now(),
-               ${quoteIdent("_extracted_at")} = excluded.${quoteIdent("_extracted_at")}`,
+             values (${placeholders}, $${columns.length + 1}::timestamptz, true, now()) ${tombstoneConflict}`,
             [...values, record.emittedAt],
           );
         }
       }
     }
+    throwIfAborted(ctx.signal);
     await client.query("COMMIT");
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => undefined);
+    if (ctx.signal.aborted) throw new CancelledError();
     throw error;
   }
 }
@@ -378,6 +402,7 @@ async function writeBatchSetBased(
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> {
+  throwIfAborted(ctx.signal);
   const names = tableNames(config, stream);
   const columns = columnsOf(stream);
   const types = columns.map((column) => columnType(stream, column));
@@ -408,9 +433,11 @@ async function writeBatchSetBased(
                 where excluded.${quoteIdent("_extracted_at")} >= ${quoteIdent(names.table)}.${quoteIdent("_extracted_at")}`;
   }
 
-  await client.query("BEGIN");
   try {
+    await client.query("BEGIN");
+    throwIfAborted(ctx.signal);
     for (const batch of chunks) {
+      throwIfAborted(ctx.signal);
       const normal = batch.filter((record) => record.meta?.deleted !== true);
       const deleted = batch.filter((record) => record.meta?.deleted === true);
 
@@ -501,23 +528,29 @@ async function writeBatchSetBased(
             row._meta = { deleted: true };
             return row;
           });
+          const tombstoneConflict =
+            dedupe && primaryKey.length > 0
+              ? `on conflict (${primaryKey.map(quoteIdent).join(", ")}) do update set
+                   ${quoteIdent("_deleted")} = true,
+                   ${quoteIdent("_deleted_at")} = now(),
+                   ${quoteIdent("_extracted_at")} = excluded.${quoteIdent("_extracted_at")}`
+              : "";
           await client.query(
             `insert into ${qualified(names.schema, names.table)}
                (${typedColumns}, ${quoteIdent("_deleted")}, ${quoteIdent("_deleted_at")})
              select ${typedSelects}, x.${quoteIdent("_extracted_at")}, x.${quoteIdent("_meta")}, true, now()
              from jsonb_to_recordset($1::jsonb) as x(${typedDefinitions})
-             on conflict (${primaryKey.map(quoteIdent).join(", ")}) do update set
-               ${quoteIdent("_deleted")} = true,
-               ${quoteIdent("_deleted_at")} = now(),
-               ${quoteIdent("_extracted_at")} = excluded.${quoteIdent("_extracted_at")}`,
+             ${tombstoneConflict}`,
             [JSON.stringify(tombstones)],
           );
         }
       }
     }
+    throwIfAborted(ctx.signal);
     await client.query("COMMIT");
   } catch (error) {
-    await client.query("ROLLBACK");
+    await client.query("ROLLBACK").catch(() => undefined);
+    if (ctx.signal.aborted) throw new CancelledError();
     throw error;
   }
 }
@@ -529,6 +562,7 @@ async function writeBatch(
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> {
+  throwIfAborted(ctx.signal);
   if (records.length === 0) return;
   if (config.set_based_writes) {
     await writeBatchSetBased(client, config, stream, records, ctx);
@@ -548,15 +582,29 @@ const check = async (config: JsonObject): Promise<CheckResult> => {
   }
 };
 
-const beginStream = async (config: JsonObject, stream: ConfiguredStream): Promise<void> => {
+const beginStream = async (
+  config: JsonObject,
+  stream: ConfiguredStream,
+  ctx?: ConnectorContext,
+  options: { reset?: boolean } = {},
+): Promise<void> => {
+  throwIfAborted(ctx?.signal);
   const parsed = parseConfig(config);
   const client = await connectPg(parsed);
+  const detach = bindPgAbort(client, ctx?.signal);
   try {
+    throwIfAborted(ctx?.signal);
     await client.query("BEGIN");
+    throwIfAborted(ctx?.signal);
     // Parallel streams share a destination schema; serialize DDL to avoid CREATE SCHEMA races.
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`gasbyte-ddl:${parsed.schema}`]);
+    throwIfAborted(ctx?.signal);
     await ensureTables(client, parsed, stream);
-    if (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") {
+    throwIfAborted(ctx?.signal);
+    if (
+      (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") &&
+      options.reset !== false
+    ) {
       const names = tableNames(parsed, stream);
       const tables = [names.table, names.history];
       if (parsed.write_raw) tables.push(names.raw);
@@ -564,19 +612,28 @@ const beginStream = async (config: JsonObject, stream: ConfiguredStream): Promis
         `truncate table ${tables.map((table) => qualified(names.schema, table)).join(", ")}`,
       );
     }
+    throwIfAborted(ctx?.signal);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
+    if (ctx?.signal.aborted) throw new CancelledError();
     throw error;
   } finally {
-    await client.end();
+    detach();
+    await client.end().catch(() => undefined);
   }
 };
 
+interface StreamClient {
+  client: pg.Client;
+  detach: () => void;
+}
+
 /** One connection per stream for the lifetime of a stream's sync. */
-const clients = new WeakMap<ConnectorContext, Map<string, pg.Client>>();
+const clients = new WeakMap<ConnectorContext, Map<string, StreamClient>>();
 
 async function clientFor(config: DestinationConfig, stream: ConfiguredStream, ctx: ConnectorContext): Promise<pg.Client> {
+  throwIfAborted(ctx.signal);
   let byStream = clients.get(ctx);
   if (!byStream) {
     byStream = new Map();
@@ -584,9 +641,17 @@ async function clientFor(config: DestinationConfig, stream: ConfiguredStream, ct
   }
   const key = `${stream.namespace}.${stream.name}`;
   const existing = byStream.get(key);
-  if (existing) return existing;
+  if (existing) {
+    throwIfAborted(ctx.signal);
+    return existing.client;
+  }
   const client = await connectPg(config);
-  byStream.set(key, client);
+  if (ctx.signal.aborted) {
+    await client.end().catch(() => undefined);
+    throw new CancelledError();
+  }
+  const detach = bindPgAbort(client, ctx.signal);
+  byStream.set(key, { client, detach });
   return client;
 }
 
@@ -596,39 +661,54 @@ const write = async (
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> => {
+  throwIfAborted(ctx.signal);
   const parsed = parseConfig(config);
   const client = await clientFor(parsed, stream, ctx);
   await writeBatch(client, parsed, stream, records, ctx);
 };
 
-const finishStream = async (config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> => {
+const finishStream = async (_config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> => {
   const byStream = clients.get(ctx);
   const key = `${stream.namespace}.${stream.name}`;
-  const client = byStream?.get(key);
-  if (!client) return;
+  const entry = byStream?.get(key);
+  if (!entry) return;
   byStream!.delete(key);
-  await client.end();
+  entry.detach();
+  await entry.client.end().catch(() => undefined);
 };
 
-const clearStream = async (config: JsonObject, stream: ConfiguredStream): Promise<void> => {
+const clearStream = async (
+  config: JsonObject,
+  stream: ConfiguredStream,
+  ctx?: ConnectorContext,
+): Promise<void> => {
+  throwIfAborted(ctx?.signal);
   const parsed = parseConfig(config);
   const client = await connectPg(parsed);
+  const detach = bindPgAbort(client, ctx?.signal);
   try {
+    throwIfAborted(ctx?.signal);
     await client.query("BEGIN");
+    throwIfAborted(ctx?.signal);
     await client.query("select pg_advisory_xact_lock(hashtext($1))", [`gasbyte-ddl:${parsed.schema}`]);
+    throwIfAborted(ctx?.signal);
     await ensureTables(client, parsed, stream);
+    throwIfAborted(ctx?.signal);
     const names = tableNames(parsed, stream);
     const tables = [names.table, names.history];
     if (parsed.write_raw) tables.push(names.raw);
     await client.query(
       `truncate table ${tables.map((table) => qualified(names.schema, table)).join(", ")}`,
     );
+    throwIfAborted(ctx?.signal);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
+    if (ctx?.signal.aborted) throw new CancelledError();
     throw error;
   } finally {
-    await client.end();
+    detach();
+    await client.end().catch(() => undefined);
   }
 };
 
@@ -639,4 +719,5 @@ export const destinationPostgres: DestinationConnector = {
   writeBatch: write,
   finishStream,
   clearStream,
+  resolveTarget,
 };

@@ -93,7 +93,12 @@ export function createObjectStorageDestination<C extends ObjectStorageConfig>(
       }
     },
 
-    async beginStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> {
+    async beginStream(
+      config: JsonObject,
+      stream: ConfiguredStream,
+      ctx: ConnectorContext,
+      beginOptions: { reset?: boolean } = {},
+    ): Promise<void> {
       if (stream.syncMode.write.includes("deduped")) {
         throw new ConnectorError(
           "config",
@@ -101,9 +106,13 @@ export function createObjectStorageDestination<C extends ObjectStorageConfig>(
         );
       }
       const parsed = parse(config);
+      let byStream = runs.get(ctx);
+      const key = streamKey(stream);
+      const existing = byStream?.get(key);
+      if (existing && beginOptions.reset === false) return;
       const store = options.createStore(parsed, ctx);
       const prefix = streamPrefix(parsed, stream);
-      if (stream.syncMode.write === "overwrite") {
+      if (stream.syncMode.write === "overwrite" && beginOptions.reset !== false) {
         try {
           await store.deletePrefix(prefix);
         } catch (error) {
@@ -111,18 +120,22 @@ export function createObjectStorageDestination<C extends ObjectStorageConfig>(
           throw error;
         }
       }
-      let byStream = runs.get(ctx);
       if (!byStream) {
         byStream = new Map();
         runs.set(ctx, byStream);
       }
-      byStream.set(streamKey(stream), {
+      existing?.store.close?.();
+      byStream.set(key, {
         store,
         prefix,
         runId: randomUUID(),
         sequence: 0,
         compression: parsed.compression,
       });
+    },
+
+    resolveTarget(config: JsonObject, stream: ConfiguredStream): string {
+      return streamPrefix(parse(config), stream);
     },
 
     async writeBatch(

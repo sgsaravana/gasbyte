@@ -158,8 +158,23 @@ export interface DestinationConnector {
   check(config: JsonObject): Promise<CheckResult>;
   /** Account connection budget used to cap sync stream concurrency. */
   connectionBudget?(config: JsonObject): ConnectionBudget | undefined;
-  /** Called once per stream before the first batch. Handles overwrite truncation and DDL. */
-  beginStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void>;
+  /**
+   * Called once per stream before the first batch. Handles DDL and, when
+   * `options.reset` is true (the default), overwrite truncation. Schema
+   * evolution calls with `reset: false` so existing data is preserved.
+   */
+  beginStream(
+    config: JsonObject,
+    stream: ConfiguredStream,
+    ctx: ConnectorContext,
+    options?: { reset?: boolean },
+  ): Promise<void>;
+  /**
+   * Stable destination identity for a stream (for example schema.table or a
+   * prefix). Used to reject two selected streams that would overwrite the same
+   * destination target before any truncation or writes.
+   */
+  resolveTarget?(config: JsonObject, stream: ConfiguredStream): string;
   /** Must durably commit all records before resolving. */
   writeBatch(
     config: JsonObject,

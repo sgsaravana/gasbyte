@@ -157,6 +157,7 @@ describe("workspace backup and restore", () => {
       api_tokens: 1,
       quality_checks: 1,
       transform_models: 1,
+      inbound_triggers: 0,
     });
 
     const restoredSource = await getSource(env.db, env.workspace.id, source.id);

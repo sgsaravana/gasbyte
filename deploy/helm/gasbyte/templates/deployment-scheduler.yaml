@@ -16,6 +16,8 @@ spec:
       labels:
         {{- include "gasbyte.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: scheduler
+      annotations:
+        checksum/secret: {{ if .Values.existingSecret }}{{ .Values.secretChecksum | default "" | quote }}{{ else }}{{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum | quote }}{{ end }}
     spec:
       terminationGracePeriodSeconds: {{ .Values.scheduler.terminationGraceSeconds }}
       automountServiceAccountToken: false

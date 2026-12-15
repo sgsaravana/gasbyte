@@ -8,8 +8,6 @@ import {
   getSource,
   insertStreamConfigIfMissing,
   loadSecrets,
-  updateDiscoveredCatalog,
-  updateStreamSchema,
   type NewStreamConfig,
 } from "../db/repo.ts";
 import type {
@@ -24,19 +22,14 @@ import type {
   WriteMode,
 } from "../core/types.ts";
 import { ConnectorError, publicError } from "../core/errors.ts";
-import {
-  assertModeSupported,
-  buildConfiguredStream,
-  diffCatalog,
-  flattenPrimaryKey,
-  type CatalogDiff,
-} from "../core/catalog.ts";
+import { assertModeSupported, buildConfiguredStream, flattenPrimaryKey } from "../core/catalog.ts";
 import { stableHash, toJsonValue } from "../core/json.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { collectSecretValues, redact, resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
 import { assertRequiredConfig } from "../core/config.ts";
 import type { SecretBox } from "../core/crypto.ts";
 import { getDestinationConnector, resolveSourceConnector } from "../connectors/registry.ts";
+import { evaluateCatalog, type SchemaEvaluation } from "./schema.ts";
 
 export interface ServiceDeps {
   db: Db;
@@ -156,38 +149,23 @@ export async function refreshCatalog(
   deps: ServiceDeps,
   workspaceId: string,
   connectionRef: string,
-): Promise<{ catalog: Catalog; diff: CatalogDiff; schemaHash: string }> {
+): Promise<SchemaEvaluation> {
   const bundle = await getConnectionBundle(deps.db, workspaceId, connectionRef);
   if (!bundle) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
-  const { sourceConfig } = await resolvedConfigs(deps, workspaceId, bundle.source, bundle.destination);
+  const { sourceConfig, secretValues } = await resolvedConfigs(
+    deps,
+    workspaceId,
+    bundle.source,
+    bundle.destination,
+  );
   const sourceConnector = await resolveSourceConnector(deps.db, bundle.source.connector);
-  const catalog = await sourceConnector.discover(sourceConfig);
-  const configured: ConfiguredStream[] = bundle.streams.map((row) => ({
-    name: row.stream,
-    namespace: row.namespace,
-    jsonSchema: row.schema,
-    primaryKey: row.primary_keys.length > 0 ? [row.primary_keys] : [],
-    cursor: row.cursor_field,
-    selectedFields: row.selected_fields,
-    columnRenames: row.column_renames,
-    isResumable: row.is_resumable,
-    syncMode: { read: row.read_mode, write: row.write_mode },
-  }));
-  const diff = diffCatalog(bundle.connection.discovered_catalog, catalog, configured);
-  const schemaHash = stableHash(toJsonValue(catalog));
-  await updateDiscoveredCatalog(deps.db, bundle.connection.id, catalog, schemaHash);
-  // Keep each configured stream bound to the latest discovered schema (additive drift).
-  for (const stream of catalog.streams) {
-    await updateStreamSchema(
-      deps.db,
-      bundle.connection.id,
-      stream.namespace,
-      stream.name,
-      stream.jsonSchema,
-      stream.isResumable,
-    );
+  let catalog: Catalog;
+  try {
+    catalog = await sourceConnector.discover(sourceConfig);
+  } catch (error) {
+    throw new ConnectorError("config", redact(publicError(error), secretValues), { cause: error });
   }
-  return { catalog, diff, schemaHash };
+  return evaluateCatalog({ db: deps.db }, bundle, catalog);
 }
 
 function buildStreamConfig(
@@ -348,7 +326,9 @@ export async function addStreamsToConnection(
   if (selections.length === 0) throw new ConnectorError("config", "select at least one stream");
   const bundle = await getConnectionBundle(deps.db, workspaceId, connectionRef);
   if (!bundle) throw new ConnectorError("config", `connection "${connectionRef}" not found`);
-  const catalog = bundle.connection.discovered_catalog;
+  // A pending catalog is the freshest reviewed source view; adding a stream is an
+  // explicit opt-in, while existing stream changes remain subject to policy approval.
+  const catalog = bundle.connection.pending_catalog ?? bundle.connection.discovered_catalog;
   if (!catalog) {
     throw new ConnectorError("config", "refresh the source catalog before adding streams");
   }

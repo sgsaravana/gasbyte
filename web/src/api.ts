@@ -58,6 +58,15 @@ export function setToken(token: string): void {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
+const unauthorizedListeners = new Set<() => void>();
+
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
   const response = await fetch(`/api${path}`, {
@@ -69,7 +78,11 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...init.headers,
     },
   });
-  if (response.status === 401) throw new Unauthorized();
+  if (response.status === 401) {
+    setToken("");
+    for (const listener of unauthorizedListeners) listener();
+    throw new Unauthorized();
+  }
   const text = await response.text();
   if (!response.ok) {
     let message = text || `HTTP ${response.status}`;
@@ -414,7 +427,7 @@ export interface SchemaEvaluation {
   status: "clean" | "applied" | "pending" | "paused";
   diff: { changes: SchemaChange[]; breaking: boolean };
   catalog: Catalog;
-  connection: ConnectionDetailRow;
+  schemaHash?: string;
 }
 
 export interface CertifyCheck {

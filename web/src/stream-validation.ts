@@ -113,6 +113,13 @@ export function validateStreamSettings(input: StreamValidationInput): string[] {
     errors.push("CDC requires a primary key.");
   }
   if (
+    input.read === "cdc" &&
+    input.write !== "append_deduped" &&
+    input.write !== "overwrite_deduped"
+  ) {
+    errors.push("CDC requires a deduplicated write mode.");
+  }
+  if (
     (input.write === "append_deduped" || input.write === "overwrite_deduped") &&
     primaryKey.length === 0
   ) {

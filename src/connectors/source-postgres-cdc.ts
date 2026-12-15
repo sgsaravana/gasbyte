@@ -1,3 +1,8 @@
+import { createReadStream } from "node:fs";
+import { mkdtemp, open as openFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { z } from "zod";
 import { LogicalReplicationService, PgoutputPlugin, type Pgoutput } from "pg-logical-replication";
 import type pg from "pg";
@@ -10,6 +15,7 @@ import type {
   JsonObject,
   JsonSchema,
   ReadBatch,
+  RecordMessage,
   SourceConnector,
   StreamSchema,
   StreamState,
@@ -210,6 +216,112 @@ async function discover(config: JsonObject): Promise<Catalog> {
   return { streams };
 }
 
+async function spoolSnapshotTable(
+  client: pg.Client,
+  stream: ConfiguredStream,
+  batchSize: number,
+  ctx: ConnectorContext,
+  filePath: string,
+): Promise<void> {
+  const primaryKey = stream.primaryKey[0] ?? [];
+  if (primaryKey.length === 0) {
+    throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
+  }
+  const table = qualified(stream.namespace, stream.name);
+  const pkIdents = primaryKey.map(quoteIdent);
+  const order = pkIdents.join(", ");
+  let lastPk: unknown[] | undefined;
+  const handle = await openFile(filePath, "w");
+  try {
+    for (;;) {
+      if (ctx.signal.aborted) throw new CancelledError();
+      let rows: Record<string, unknown>[];
+      if (lastPk === undefined) {
+        rows = (
+          await client.query<Record<string, unknown>>(
+            `select * from ${table} order by ${order} limit $1`,
+            [batchSize],
+          )
+        ).rows;
+      } else {
+        const placeholders = primaryKey.map((_, index) => `$${index + 1}`).join(", ");
+        rows = (
+          await client.query<Record<string, unknown>>(
+            `select * from ${table}
+             where (${pkIdents.join(", ")}) > (${placeholders})
+             order by ${order}
+             limit $${primaryKey.length + 1}`,
+            [...lastPk, batchSize],
+          )
+        ).rows;
+      }
+      if (rows.length === 0) break;
+
+      lastPk = primaryKey.map((column) => rows[rows.length - 1]![column]);
+      const chunk = rows.map((row) => `${JSON.stringify(toJsonObject(row))}\n`).join("");
+      const buffer = Buffer.from(chunk, "utf8");
+      let offset = 0;
+      while (offset < buffer.length) {
+        if (ctx.signal.aborted) throw new CancelledError();
+        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset, null);
+        if (bytesWritten <= 0) {
+          throw new ConnectorError("platform", `failed to write snapshot spool for ${stream.name}`);
+        }
+        offset += bytesWritten;
+      }
+      if (rows.length < batchSize) break;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function* snapshotBatchesFromSpool(
+  stream: ConfiguredStream,
+  filePath: string,
+  batchSize: number,
+  ctx: ConnectorContext,
+  snapshotLsn: string,
+  slot: string,
+): AsyncGenerator<ReadBatch> {
+  const input = createReadStream(filePath, { encoding: "utf8" });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let records: RecordMessage[] = [];
+  try {
+    for await (const line of lines) {
+      if (ctx.signal.aborted) throw new CancelledError();
+      if (line.trim() === "") continue;
+      records.push({
+        stream: stream.name,
+        namespace: stream.namespace,
+        data: toJsonObject(JSON.parse(line)),
+        emittedAt: new Date().toISOString(),
+        meta: { op: "r", snapshot: true },
+      });
+      if (records.length >= batchSize) {
+        yield {
+          stream: { namespace: stream.namespace, name: stream.name },
+          records,
+          state: null,
+          stats: { lsn: snapshotLsn, lagSeconds: 0, slot },
+        };
+        records = [];
+      }
+    }
+    if (records.length > 0) {
+      yield {
+        stream: { namespace: stream.namespace, name: stream.name },
+        records,
+        state: null,
+        stats: { lsn: snapshotLsn, lagSeconds: 0, slot },
+      };
+    }
+  } finally {
+    lines.close();
+    input.destroy();
+  }
+}
+
 async function* readCdc(
   config: JsonObject,
   streams: ConfiguredStream[],
@@ -226,59 +338,72 @@ async function* readCdc(
   };
 
   const client = await connectPg(parsed);
+  let spoolDir: string | null = null;
+  const spooled: Array<{ stream: ConfiguredStream; file: string }> = [];
+  let needsSnapshot: ConfiguredStream[] = [];
+  let snapshotLsn = "";
   let targetLsn: string;
   try {
-    const { createdSlot } = await ensureSetup(client, parsed, streams);
-    // A newly created slot has no usable position, so every stream starts from a snapshot.
-    const needsSnapshot = createdSlot ? streams : streams.filter((stream) => storedPhase(stream) !== "stream");
-    if (needsSnapshot.length > 0) {
-      if (!parsed.snapshot) throw new ConnectorError("config", "no checkpoint and snapshot=false");
-      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-      let snapshotLsn = "";
-      try {
+    try {
+      const { createdSlot } = await ensureSetup(client, parsed, streams);
+      // A newly created slot has no usable position, so every stream starts from a snapshot.
+      needsSnapshot = createdSlot ? streams : streams.filter((stream) => storedPhase(stream) !== "stream");
+      if (needsSnapshot.length > 0) {
+        if (!parsed.snapshot) throw new ConnectorError("config", "no checkpoint and snapshot=false");
+        // Capture the WAL position before opening the snapshot. Commits between the
+        // LSN and the snapshot are replayed and deduplicated; reading the LSN after
+        // the snapshot could skip commits that are not in the snapshot.
         const lsnRow = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
         snapshotLsn = lsnRow.rows[0]!.lsn;
-        for (const stream of needsSnapshot) {
-          const primaryKey = stream.primaryKey[0] ?? [];
-          if (primaryKey.length === 0) {
-            throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
+        spoolDir = await mkdtemp(join(tmpdir(), "gasbyte-pg-cdc-"));
+        await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        try {
+          for (let index = 0; index < needsSnapshot.length; index++) {
+            const stream = needsSnapshot[index]!;
+            const file = join(spoolDir, `snapshot-${index}.ndjson`);
+            await spoolSnapshotTable(client, stream, batchSize, ctx, file);
+            spooled.push({ stream, file });
           }
-          const table = qualified(stream.namespace, stream.name);
-          const order = primaryKey.map(quoteIdent).join(", ");
-          for (let offset = 0; ; offset += batchSize) {
-            if (ctx.signal.aborted) throw new CancelledError();
-            const rows = await client.query<Record<string, unknown>>(
-              `select * from ${table} order by ${order} limit $1 offset $2`,
-              [batchSize, offset],
-            );
-            if (rows.rows.length === 0) break;
-            yield {
-              stream: { namespace: stream.namespace, name: stream.name },
-              records: rows.rows.map((row) => ({
-                stream: stream.name,
-                namespace: stream.namespace,
-                data: toJsonObject(row),
-                emittedAt: new Date().toISOString(),
-                meta: { op: "r", snapshot: true },
-              })),
-              state: null,
-              stats: { lsn: snapshotLsn, lagSeconds: 0, slot: parsed.slot },
-            };
-            if (rows.rows.length < batchSize) break;
-          }
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK").catch(() => undefined);
+          throw error;
         }
-        await client.query("COMMIT");
-      } catch (error) {
-        await client.query("ROLLBACK").catch(() => undefined);
-        throw error;
+        // A single-stream sync can move the slot past its snapshot immediately. With several
+        // streams, the slot may still hold changes for streams that are already streaming, so
+        // only a slot created for this snapshot is safe to advance.
+        if (createdSlot || streams.length === 1) {
+          await client.query("select pg_replication_slot_advance($1, $2)", [parsed.slot, snapshotLsn]);
+        }
       }
-      // A single-stream sync can move the slot past its snapshot immediately. With several
-      // streams, the slot may still hold changes for streams that are already streaming, so
-      // only a slot created for this snapshot is safe to advance.
-      if (createdSlot || streams.length === 1) {
-        await client.query("select pg_replication_slot_advance($1, $2)", [parsed.slot, snapshotLsn]);
+
+      const current = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
+      targetLsn = current.rows[0]!.lsn;
+    } finally {
+      await client.end();
+    }
+
+    if (needsSnapshot.length > 0) {
+      try {
+        for (const item of spooled) {
+          yield* snapshotBatchesFromSpool(
+            item.stream,
+            item.file,
+            batchSize,
+            ctx,
+            snapshotLsn,
+            parsed.slot,
+          );
+        }
+      } finally {
+        if (spoolDir) {
+          const dir = spoolDir;
+          spoolDir = null;
+          await rm(dir, { recursive: true, force: true });
+        }
       }
       for (const stream of needsSnapshot) {
+        if (ctx.signal.aborted) throw new CancelledError();
         yield {
           stream: { namespace: stream.namespace, name: stream.name },
           records: [],
@@ -288,13 +413,10 @@ async function* readCdc(
       }
     }
 
-    const current = await client.query<{ lsn: string }>("select pg_current_wal_lsn()::text as lsn");
-    targetLsn = current.rows[0]!.lsn;
+    yield* streamChanges(parsed, streams, ctx, targetLsn);
   } finally {
-    await client.end();
+    if (spoolDir) await rm(spoolDir, { recursive: true, force: true });
   }
-
-  yield* streamChanges(parsed, streams, ctx, targetLsn);
 }
 
 interface QueuedMessage {

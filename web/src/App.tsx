@@ -36,7 +36,7 @@ import type {
   SourceRow,
   StreamSchema,
 } from "./api.ts";
-import { Unauthorized, api, getToken, setToken } from "./api.ts";
+import { Unauthorized, api, getToken, onUnauthorized, setToken } from "./api.ts";
 import { DELETE_MODES, READ_MODES, WRITE_MODES, modeLabel } from "./stream-modes.ts";
 import { jobDuration } from "./job-duration.ts";
 import {
@@ -369,6 +369,16 @@ export function App() {
     setIdentity(identityResponse);
   }, []);
 
+  useEffect(() => {
+    return onUnauthorized(() => {
+      setToken("");
+      setTokenValue("");
+      setAuthed(false);
+      setIdentity(null);
+      setError((previous) => previous ?? "Your session is no longer valid. Sign in again.");
+    });
+  }, []);
+
   const start = useCallback(async () => {
     try {
       await load();
@@ -377,6 +387,8 @@ export function App() {
     } catch (caught) {
       if (caught instanceof Unauthorized) {
         setAuthed(false);
+        setIdentity(null);
+        setError("Authentication failed. Check your credentials and try again.");
         return;
       }
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -390,6 +402,8 @@ export function App() {
       .catch((caught) => {
         if (caught instanceof Unauthorized) {
           setAuthed(false);
+          setIdentity(null);
+          setError((previous) => previous ?? "Your session is no longer valid. Sign in again.");
           return;
         }
         setError(caught instanceof Error ? caught.message : String(caught));
@@ -467,7 +481,13 @@ export function App() {
             className="flex gap-2"
             onSubmit={(event) => {
               event.preventDefault();
-              setToken(token.trim());
+              const nextToken = token.trim();
+              if (!nextToken) {
+                setError("Enter an API token.");
+                return;
+              }
+              setError(null);
+              setToken(nextToken);
               void start();
             }}
           >
@@ -559,12 +579,12 @@ export function App() {
               variant="ghost"
               className="justify-start gap-2"
               onClick={() => {
-                if (authConfig?.sign_out_url) {
-                  window.location.assign(authConfig.sign_out_url);
-                  return;
-                }
                 setToken("");
+                setTokenValue("");
                 setAuthed(false);
+                setIdentity(null);
+                setError(null);
+                if (authConfig?.sign_out_url) window.location.assign(authConfig.sign_out_url);
               }}
             >
               <LogOut className="h-4 w-4" />
@@ -586,6 +606,7 @@ export function App() {
         {tab === "connections" ? (
           selectedConnection ? (
             <ConnectionDetail
+              key={selectedConnection}
               id={selectedConnection}
               onClose={() => setSelectedConnection(null)}
               onChanged={load}
@@ -4757,6 +4778,7 @@ function ConnectionDetail(props: {
   const [bundle, setBundle] = useState<ConnectionBundle | null>(null);
   const [evaluation, setEvaluation] = useState<SchemaEvaluation | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<"active" | "paused">("active");
   const [policy, setPolicy] = useState<ConnectionDetailRow["schema_policy"]>("manual");
   const [schedule, setSchedule] = useState<Schedule>({ type: "manual" });
@@ -4766,9 +4788,30 @@ function ConnectionDetail(props: {
   const [drafts, setDrafts] = useState<Record<string, StreamDraft>>({});
   const [savingAll, setSavingAll] = useState(false);
   const [selectionCommand, setSelectionCommand] = useState<{ selected: boolean; nonce: number } | null>(null);
+  const activeIdRef = useRef<string | null>(id);
+  const aliveRef = useRef(true);
+  const loadSequence = useRef(0);
 
-  const load = useCallback(async () => {
-    const next = await api<ConnectionBundle>(`/connections/${id}`);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeIdRef.current = id;
+    return () => {
+      if (activeIdRef.current === id) activeIdRef.current = null;
+    };
+  }, [id]);
+
+  const isActive = useCallback(
+    () => aliveRef.current && activeIdRef.current === id,
+    [id],
+  );
+
+  const applyBundle = useCallback((next: ConnectionBundle) => {
     setBundle(next);
     setStatus(next.connection.status);
     setPolicy(next.connection.schema_policy);
@@ -4779,25 +4822,73 @@ function ConnectionDetail(props: {
       const remaining = Object.entries(previous).filter(([key]) => keys.has(key));
       return remaining.length === Object.keys(previous).length ? previous : Object.fromEntries(remaining);
     });
-  }, [id]);
+  }, []);
+
+  const load = useCallback(async (): Promise<ConnectionBundle | null> => {
+    if (!aliveRef.current || activeIdRef.current !== id) return null;
+    const request = ++loadSequence.current;
+    setLoading(true);
+    try {
+      const next = await api<ConnectionBundle>(`/connections/${id}`);
+      if (!aliveRef.current || activeIdRef.current !== id || request !== loadSequence.current) return null;
+      applyBundle(next);
+      return next;
+    } catch (caught) {
+      if (!aliveRef.current || activeIdRef.current !== id || request !== loadSequence.current) return null;
+      throw caught;
+    } finally {
+      if (aliveRef.current && activeIdRef.current === id && request === loadSequence.current) {
+        setLoading(false);
+      }
+    }
+  }, [id, applyBundle]);
 
   useEffect(() => {
+    loadSequence.current += 1;
+    setBundle(null);
     setEvaluation(null);
-    void load().catch((caught) => onError(caught instanceof Error ? caught.message : String(caught)));
-  }, [load, onError]);
-
-  useEffect(() => {
+    setStatus("active");
+    setPolicy("manual");
+    setSchedule({ type: "manual" });
+    setAutoBackfill(false);
+    setAdding(false);
+    setAddCatalog(null);
     setDrafts({});
     setSavingAll(false);
-  }, [id]);
+    setBusy(false);
+    setSelectionCommand(null);
+    setLoading(true);
+    void load().catch((caught) => {
+      if (aliveRef.current && activeIdRef.current === id && !(caught instanceof Unauthorized)) {
+        onError(caught instanceof Error ? caught.message : String(caught));
+      }
+    });
+    return () => {
+      loadSequence.current += 1;
+    };
+  }, [id, load, onError]);
 
-  const fail = (caught: unknown) => onError(caught instanceof Error ? caught.message : String(caught));
+  const fail = useCallback(
+    (caught: unknown) => {
+      if (!isActive() || caught instanceof Unauthorized) return;
+      onError(caught instanceof Error ? caught.message : String(caught));
+    },
+    [isActive, onError],
+  );
+
+  const reportError = useCallback(
+    (message: string) => {
+      if (isActive() && message !== "unauthorized") onError(message);
+    },
+    [isActive, onError],
+  );
 
   const setAllStreamsSelected = (selected: boolean) => {
     setSelectionCommand((previous) => ({ selected, nonce: (previous?.nonce ?? 0) + 1 }));
   };
 
   const reportDraft = useCallback((key: string, draft: StreamDraft | null) => {
+    if (!isActive()) return;
     setDrafts((previous) => {
       if (!draft) {
         if (!(key in previous)) return previous;
@@ -4815,9 +4906,10 @@ function ConnectionDetail(props: {
       }
       return { ...previous, [key]: draft };
     });
-  }, []);
+  }, [isActive]);
 
   const saveAllStreams = async () => {
+    if (!isActive() || loading || busy || !bundle || bundle.connection.id !== id) return;
     const pending = Object.values(drafts);
     if (pending.length === 0) return;
     if (pending.some((draft) => draft.errors.length > 0)) {
@@ -4827,6 +4919,7 @@ function ConnectionDetail(props: {
     setSavingAll(true);
     try {
       for (const draft of pending) {
+        if (!isActive()) return;
         await api(
           `/connections/${id}/streams/${encodeURIComponent(draft.namespace)}/${encodeURIComponent(draft.stream)}`,
           {
@@ -4834,14 +4927,16 @@ function ConnectionDetail(props: {
             body: JSON.stringify(draft.body),
           },
         );
+        if (!isActive()) return;
       }
       setDrafts({});
-      await load();
+      const next = await load();
+      if (!isActive() || !next) return;
       await onChanged();
     } catch (caught) {
       fail(caught);
     } finally {
-      setSavingAll(false);
+      if (isActive()) setSavingAll(false);
     }
   };
 
@@ -4849,69 +4944,85 @@ function ConnectionDetail(props: {
   const draftsInvalid = Object.values(drafts).some((draft) => draft.errors.length > 0);
 
   const saveSettings = async () => {
+    if (!isActive() || loading || busy || !bundle || bundle.connection.id !== id) return;
     setBusy(true);
     try {
       await api(`/connections/${id}`, {
         method: "PATCH",
         body: JSON.stringify({ status, schemaPolicy: policy, schedule, autoBackfill }),
       });
-      await load();
+      if (!isActive()) return;
+      const next = await load();
+      if (!isActive() || !next) return;
       await onChanged();
     } catch (caught) {
       fail(caught);
     } finally {
-      setBusy(false);
+      if (isActive()) setBusy(false);
     }
   };
 
   const refreshSchema = async () => {
+    if (!isActive() || loading || busy || !bundle || bundle.connection.id !== id) return;
     setBusy(true);
     try {
       const result = await api<SchemaEvaluation>(`/connections/${id}/discover`, { method: "POST" });
+      if (!isActive()) return;
       setEvaluation(result);
-      await load();
+      const next = await load();
+      if (!isActive() || !next) return;
       await onChanged();
     } catch (caught) {
       fail(caught);
     } finally {
-      setBusy(false);
+      if (isActive()) setBusy(false);
     }
   };
 
   const openAddStreams = async () => {
+    if (!isActive() || loading || busy || !bundle || bundle.connection.id !== id) return;
     setBusy(true);
     try {
       const result = await api<SchemaEvaluation>(`/connections/${id}/discover`, { method: "POST" });
+      if (!isActive()) return;
       setEvaluation(result);
       setAddCatalog(result.catalog);
       setAdding(true);
-      await load();
+      const next = await load();
+      if (!isActive() || !next) return;
       await onChanged();
     } catch (caught) {
       fail(caught);
     } finally {
-      setBusy(false);
+      if (isActive()) setBusy(false);
     }
   };
 
   const applySchema = async () => {
+    if (!isActive() || loading || busy || !bundle || bundle.connection.id !== id) return;
     setBusy(true);
     try {
-      await api(`/connections/${id}/schema/apply`, {
-        method: "POST",
-        body: JSON.stringify({ includeNewStreams: false }),
-      });
-      setEvaluation(null);
-      await load();
+      const result = await api<{ bundle: ConnectionBundle; evaluation: SchemaEvaluation }>(
+        `/connections/${id}/schema/apply`,
+        {
+          method: "POST",
+          body: JSON.stringify({ includeNewStreams: false }),
+        },
+      );
+      if (!isActive()) return;
+      applyBundle(result.bundle);
+      setEvaluation(result.evaluation);
+      const next = await load();
+      if (!isActive() || !next) return;
       await onChanged();
     } catch (caught) {
       fail(caught);
     } finally {
-      setBusy(false);
+      if (isActive()) setBusy(false);
     }
   };
 
-  if (!bundle) {
+  if (!bundle || bundle.connection.id !== id) {
     return (
       <section>
         <div className="section-head">
@@ -4934,6 +5045,14 @@ function ConnectionDetail(props: {
         (row) => row.namespace === stream.namespace && row.stream === stream.name,
       ),
   );
+  const controlsDisabled = loading || busy || bundle.connection.id !== id;
+  const evaluationNeedsApply =
+    evaluation !== null &&
+    evaluation.status !== "applied" &&
+    (evaluation.status === "pending" ||
+      evaluation.status === "paused" ||
+      evaluation.diff.changes.length > 0);
+  const canApplySchema = Boolean(bundle.connection.pending_catalog) || evaluationNeedsApply;
 
   return (
     <div className="card detail">
@@ -4991,19 +5110,19 @@ function ConnectionDetail(props: {
       </div>
       <ScheduleEditor value={schedule} onChange={setSchedule} />
       <div className="row">
-        <Button disabled={busy} onClick={() => void saveSettings()}>
+        <Button disabled={controlsDisabled} onClick={() => void saveSettings()}>
           Save settings
         </Button>
-        <Button variant="outline" disabled={busy} onClick={() => void refreshSchema()}>
+        <Button variant="outline" disabled={controlsDisabled} onClick={() => void refreshSchema()}>
           <RefreshCw className="h-4 w-4" />
           Refresh schema
         </Button>
-        <Button variant="outline" disabled={busy} onClick={() => void openAddStreams()}>
+        <Button variant="outline" disabled={controlsDisabled} onClick={() => void openAddStreams()}>
           <Plus className="h-4 w-4" />
           Add streams
         </Button>
-        {bundle.connection.pending_catalog ? (
-          <Button disabled={busy} onClick={() => void applySchema()}>
+        {canApplySchema ? (
+          <Button disabled={controlsDisabled} onClick={() => void applySchema()}>
             Apply pending changes
           </Button>
         ) : null}
@@ -5014,13 +5133,16 @@ function ConnectionDetail(props: {
           connectionId={id}
           streams={availableStreams}
           onAdded={async () => {
-            await load();
+            if (!isActive()) return;
+            const next = await load();
+            if (!isActive() || !next) return;
             await onChanged();
+            if (!isActive()) return;
             setAdding(false);
             setAddCatalog(null);
           }}
           onClose={() => setAdding(false)}
-          onError={onError}
+          onError={reportError}
         />
       ) : null}
 
@@ -5032,8 +5154,13 @@ function ConnectionDetail(props: {
               {evaluation.diff.changes.length} changes
               {evaluation.diff.breaking ? " (breaking)" : ""}
             </span>
-            {evaluation.status === "pending" || evaluation.status === "paused" ? (
-              <Button variant="outline" size="sm" disabled={busy} onClick={() => void applySchema()}>
+            {evaluationNeedsApply ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={controlsDisabled}
+                onClick={() => void applySchema()}
+              >
                 Apply
               </Button>
             ) : null}
@@ -5077,7 +5204,7 @@ function ConnectionDetail(props: {
         </p>
         <Button
           size="sm"
-          disabled={savingAll || dirtyCount === 0 || draftsInvalid}
+          disabled={controlsDisabled || savingAll || dirtyCount === 0 || draftsInvalid}
           onClick={() => void saveAllStreams()}
         >
           {savingAll ? "Saving…" : dirtyCount > 0 ? `Save all (${dirtyCount})` : "Save all"}
@@ -5137,10 +5264,12 @@ function ConnectionDetail(props: {
                 discoveredPrimaryKey={discovered?.primaryKey ?? []}
                 onDraftChange={reportDraft}
                 onSaved={async () => {
-                  await load();
+                  if (!isActive()) return;
+                  const next = await load();
+                  if (!isActive() || !next) return;
                   await onChanged();
                 }}
-                onError={onError}
+                onError={reportError}
               />
             );
           })}
@@ -5153,7 +5282,7 @@ function ConnectionDetail(props: {
         canEdit={props.canEdit}
         onOpenTriggers={props.onOpenTriggers}
         secrets={props.secrets}
-        onError={onError}
+        onError={reportError}
       />
     </div>
   );
@@ -5726,6 +5855,11 @@ function Connectors(props: {
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const selectedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    selectedRef.current = selected;
+  }, [selected]);
 
   const visible = props.connectors.filter((connector) => connector.actorType === actorType);
   const fail = (caught: unknown) => props.onError(caught instanceof Error ? caught.message : String(caught));
@@ -5782,13 +5916,16 @@ function Connectors(props: {
     }
   };
 
-  const remove = async () => {
-    if (!selected) return;
+  const remove = async (name: string) => {
+    if (!name) return;
     setBusy(true);
     try {
-      await api(`/connectors/${encodeURIComponent(selected)}`, { method: "DELETE" });
-      setSelected(null);
-      setManifest(SAMPLE_MANIFEST);
+      await api(`/connectors/${encodeURIComponent(name)}`, { method: "DELETE" });
+      if (selectedRef.current === name) {
+        setSelected(null);
+        setManifest(SAMPLE_MANIFEST);
+        setResult(null);
+      }
       await props.onChanged();
     } catch (caught) {
       fail(caught);
@@ -5866,10 +6003,10 @@ function Connectors(props: {
                       size="icon"
                       className="text-destructive hover:text-destructive"
                       aria-label={`Delete ${connector.name}`}
+                      disabled={busy}
                       onClick={(event) => {
                         event.stopPropagation();
-                        setSelected(connector.name);
-                        void remove();
+                        void remove(connector.name);
                       }}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -5916,7 +6053,9 @@ function Connectors(props: {
             disabled={busy || !selected}
             variant="ghost"
             className="text-destructive hover:text-destructive"
-            onClick={() => void remove()}
+            onClick={() => {
+              if (selected) void remove(selected);
+            }}
           >
             <Trash2 className="h-4 w-4" />
             Delete

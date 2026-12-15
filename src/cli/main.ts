@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { Command } from "commander";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, chmodSync } from "node:fs";
 import { ApiClient, resolveCliConfig } from "./client.ts";
 import type { JobRow } from "../db/repo.ts";
 import { VERSION } from "../core/version.ts";
@@ -330,7 +330,7 @@ token
       name: options.name,
       role: options.role,
     });
-    console.log(`token (shown once): `);
+    console.log(`token (shown once): ${response.token}`);
     print(response.token_info);
   });
 token.command("list").action(async () => {
@@ -853,7 +853,8 @@ admin
       await migrate(db);
       const workspace = await ensureDefaultWorkspace(db);
       const bundle = await exportWorkspace(db, workspace, blobStoreFromEnv());
-      await Bun.write(options.out, JSON.stringify(bundle, null, 2));
+      writeFileSync(options.out, JSON.stringify(bundle, null, 2), { mode: 0o600 });
+      chmodSync(options.out, 0o600);
       const total = Object.values(bundle.tables).reduce((sum, table) => sum + table.length, 0);
       console.log(`exported ${total} rows to ${options.out}`);
     } finally {

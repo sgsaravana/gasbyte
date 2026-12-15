@@ -54,6 +54,9 @@ secretKey: ""
 # three values above. It must hold DATABASE_URL and GASBYTE_SECRET_KEY, plus GASBYTE_API_TOKEN when
 # auth.mode=token or auth.allowToken=true.
 existingSecret: ""
+# Optional. When existingSecret is set, change this value (for example a hash or revision marker)
+# to roll pods after the external Secret changes.
+# secretChecksum: ""
 
 # Authentication mode: token (default), proxy, or none.
 # proxy trusts an identity header injected by an authenticating ingress.

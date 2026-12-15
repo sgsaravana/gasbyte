@@ -58,6 +58,13 @@ describeMysql("MySQL destination against a real server", () => {
     return Number(rows[0]?.n ?? 0);
   }
 
+  async function dropStreamTables(streamName: string): Promise<void> {
+    const base = `${prefix}${streamName}`;
+    for (const table of [base, `_raw_${base}`, `${base}__history`]) {
+      await client.query(`drop table if exists \`${database}\`.\`${table}\``);
+    }
+  }
+
   beforeAll(async () => {
     client = await createConnection(mysqlUrl!);
     for (const table of [typedTable, rawTable, historyTable]) {
@@ -147,5 +154,113 @@ describeMysql("MySQL destination against a real server", () => {
     expect(await count(typedTable)).toBe(0);
     expect(await count(rawTable)).toBe(0);
     expect(await count(historyTable)).toBe(0);
+  }, 60_000);
+
+  it("keeps overwrite data on schema evolution with reset:false and truncates with reset:true", async () => {
+    await dropStreamTables("reset_items");
+    const resetStream = stream({
+      name: "reset_items",
+      syncMode: { read: "full_refresh", write: "overwrite" },
+    });
+    await destinationMysql.beginStream(config, resetStream, ctx);
+    await destinationMysql.writeBatch(
+      config,
+      resetStream,
+      [record(1, "one", "2026-01-01T00:00:00.000Z")],
+      ctx,
+    );
+    const table = `${prefix}reset_items`;
+    expect(await count(table)).toBe(1);
+
+    const evolved: ConfiguredStream = {
+      ...resetStream,
+      jsonSchema: {
+        ...resetStream.jsonSchema,
+        properties: { ...(resetStream.jsonSchema.properties ?? {}), extra: { type: "string" } },
+      },
+    };
+    await destinationMysql.beginStream(config, evolved, ctx, { reset: false });
+    const [columns] = await client.query<RowDataPacket[]>(
+      `select column_name from information_schema.columns
+       where table_schema = ? and table_name = ? and column_name = 'extra'`,
+      [database, table],
+    );
+    expect(columns).toHaveLength(1);
+    expect(await count(table)).toBe(1);
+
+    await destinationMysql.beginStream(config, evolved, ctx, { reset: true });
+    expect(await count(table)).toBe(0);
+    await destinationMysql.finishStream?.(config, evolved, ctx);
+    await dropStreamTables("reset_items");
+  }, 60_000);
+
+  it("soft-deletes in append mode without a unique index for both write paths", async () => {
+    for (const setBased of [true, false]) {
+      const label = setBased ? "set" : "legacy";
+      const name = `soft_${label}_items`;
+      const cfg = { ...config, set_based_writes: setBased };
+      await dropStreamTables(name);
+      const appendStream = stream({
+        name,
+        syncMode: { read: "full_refresh", write: "append" },
+        deleteMode: "soft",
+      });
+      await destinationMysql.beginStream(cfg, appendStream, ctx);
+      await destinationMysql.writeBatch(
+        cfg,
+        appendStream,
+        [record(1, "one", "2026-01-01T00:00:00.000Z")],
+        ctx,
+      );
+      await destinationMysql.writeBatch(
+        cfg,
+        appendStream,
+        [{ ...record(1, "one", "2026-01-02T00:00:00.000Z"), meta: { deleted: true } }],
+        ctx,
+      );
+      const table = `${prefix}${name}`;
+      expect(await count(table)).toBe(2);
+      const [rows] = await client.query<RowDataPacket[]>(
+        `select _deleted from \`${database}\`.\`${table}\` where id = 1 order by _deleted`,
+      );
+      expect(rows.map((row) => Number(row._deleted))).toEqual([0, 1]);
+      await destinationMysql.finishStream?.(cfg, appendStream, ctx);
+      await dropStreamTables(name);
+    }
+  }, 60_000);
+
+  it("updates the existing row on soft delete in dedupe mode for both write paths", async () => {
+    for (const setBased of [true, false]) {
+      const label = setBased ? "set" : "legacy";
+      const name = `dedupe_${label}_items`;
+      const cfg = { ...config, set_based_writes: setBased };
+      await dropStreamTables(name);
+      const dedupeStream = stream({
+        name,
+        syncMode: { read: "full_refresh", write: "append_deduped" },
+        deleteMode: "soft",
+      });
+      await destinationMysql.beginStream(cfg, dedupeStream, ctx);
+      await destinationMysql.writeBatch(
+        cfg,
+        dedupeStream,
+        [record(1, "one", "2026-01-01T00:00:00.000Z")],
+        ctx,
+      );
+      await destinationMysql.writeBatch(
+        cfg,
+        dedupeStream,
+        [{ ...record(1, "one", "2026-01-02T00:00:00.000Z"), meta: { deleted: true } }],
+        ctx,
+      );
+      const table = `${prefix}${name}`;
+      expect(await count(table)).toBe(1);
+      const [rows] = await client.query<RowDataPacket[]>(
+        `select _deleted from \`${database}\`.\`${table}\` where id = 1`,
+      );
+      expect(Number(rows[0]?._deleted)).toBe(1);
+      await destinationMysql.finishStream?.(cfg, dedupeStream, ctx);
+      await dropStreamTables(name);
+    }
   }, 60_000);
 });

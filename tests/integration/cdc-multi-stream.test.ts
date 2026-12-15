@@ -139,6 +139,14 @@ describe("Postgres logical CDC with multiple streams", () => {
     });
     expect(refresh.statusCode).toBe(200);
 
+    const applied = await api.inject({
+      method: "POST",
+      url: `/api/connections/${bundle.connection.id}/schema/apply`,
+      headers: auth,
+      payload: { includeNewStreams: false },
+    });
+    expect(applied.statusCode).toBe(200);
+
     const add = await api.inject({
       method: "POST",
       url: `/api/connections/${bundle.connection.id}/streams`,
@@ -165,5 +173,63 @@ describe("Postgres logical CDC with multiple streams", () => {
       "select id::int as id from cdc_multi_dest.cdc_events order by id",
     );
     expect(after.rows.map((row) => row.id)).toEqual([100, 101, 102]);
+  }, 60_000);
+
+  it("snapshots many rows across keyset pages with a composite numeric primary key", async () => {
+    await env.db.query(`
+      create table src.cdc_big (
+        tenant integer not null,
+        id numeric(10,2) not null,
+        name text,
+        primary key (tenant, id)
+      )
+    `);
+    await env.db.query(`
+      insert into src.cdc_big (tenant, id, name)
+      select 1, g::numeric / 2, 'row-' || g from generate_series(1, 25) g
+    `);
+
+    const source = await createSource(env.db, env.workspace.id, {
+      connector: "source-postgres-cdc",
+      name: "cdc-big-source",
+      config: {
+        url: env.url,
+        schemas: ["src"],
+        publication: "pub_cdc_big",
+        slot: "slot_cdc_big",
+        idle_ms: 150,
+        batch_size: 3,
+      },
+    });
+    const destination = await createDestination(env.db, env.workspace.id, {
+      connector: "destination-postgres",
+      name: "cdc-big-dw",
+      config: { url: env.url, schema: "cdc_big_dest" },
+    });
+    const bigBundle = await createConnectionFromSelection(
+      { db: env.db, secretBox: env.secretBox },
+      env.workspace.id,
+      {
+        name: "cdc-big",
+        source: source.id,
+        destination: destination.id,
+        streams: [{ namespace: "src", stream: "cdc_big", read: "cdc", write: "append_deduped" }],
+      },
+    );
+
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 4 },
+      fakeJob(bigBundle.connection.id, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(25);
+
+    const destinationRows = await env.db.query<{ name: string }>(
+      "select name from cdc_big_dest.cdc_big order by tenant, id",
+    );
+    expect(destinationRows.rows.map((row) => row.name)).toEqual(
+      Array.from({ length: 25 }, (_, index) => `row-${index + 1}`),
+    );
   }, 60_000);
 });

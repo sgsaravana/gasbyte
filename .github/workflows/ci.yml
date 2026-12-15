@@ -12,7 +12,17 @@ on:
       - "research/**"
       - "perf/**"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to verify (defaults to the triggering commit)"
+        required: false
+        type: string
   workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to verify"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -40,7 +50,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.release.tag_name || github.sha }}
+          ref: ${{ inputs.ref || github.event.release.tag_name || github.sha }}
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@v2

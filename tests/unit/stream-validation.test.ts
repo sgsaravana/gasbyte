@@ -38,6 +38,21 @@ describe("stream validation", () => {
     ).toEqual([]);
   });
 
+  it("requires a deduplicated write mode for CDC", () => {
+    for (const write of ["append", "overwrite"]) {
+      expect(
+        validateStreamSettings(
+          input({ read: "cdc", write, pk: "id", supportedReadModes: ["cdc"] }),
+        ),
+      ).toContain("CDC requires a deduplicated write mode.");
+    }
+    expect(
+      validateStreamSettings(
+        input({ read: "cdc", write: "overwrite_deduped", pk: "id", supportedReadModes: ["cdc"] }),
+      ),
+    ).toEqual([]);
+  });
+
   it("rejects unsupported read modes and unknown fields", () => {
     expect(
       validateStreamSettings(input({ read: "cdc" })),

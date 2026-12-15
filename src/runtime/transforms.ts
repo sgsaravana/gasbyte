@@ -2,8 +2,8 @@ import type { Db } from "../db/client.ts";
 import type { TransformModelRow, TransformResult, TransformRunRow } from "../db/transform-repo.ts";
 import { createTransformRun, listEnabledTransformModels } from "../db/transform-repo.ts";
 import type { JsonObject } from "../core/types.ts";
-import { CancelledError, ConnectorError, publicError } from "../core/errors.ts";
-import { connectPg } from "../connectors/postgres/common.ts";
+import { CancelledError, ConnectorError, isCancelled, publicError } from "../core/errors.ts";
+import { bindPgAbort, connectPg } from "../connectors/postgres/common.ts";
 import { emitEventSafe } from "../db/event-repo.ts";
 
 export interface TransformRunInput {
@@ -181,13 +181,16 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
   let failed = 0;
   let skipped = 0;
   let firstError: string | null = null;
-  const client = await connectPg(input.destinationConfig);
-  let locked = false;
   const configuredTimeout = Number(process.env.GASBYTE_TRANSFORM_STATEMENT_TIMEOUT_MS ?? 300_000);
   const statementTimeoutMs =
     Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 300_000;
+  const client = await connectPg(input.destinationConfig, { statementTimeoutMs });
+  const unbind = bindPgAbort(client, input.signal);
+  let locked = false;
   try {
+    if (input.signal?.aborted) throw new CancelledError();
     await client.query("select set_config('statement_timeout', $1, false)", [String(statementTimeoutMs)]);
+    if (input.signal?.aborted) throw new CancelledError();
     const lock = await client.query<{ locked: boolean }>(
       "select pg_try_advisory_lock(hashtext($1)) as locked",
       [`gasbyte:transforms:${input.connectionId}`],
@@ -218,11 +221,13 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
       try {
         assertSingleSqlStatement(model.sql);
         await client.query(model.sql);
+        if (input.signal?.aborted) throw new CancelledError();
         const durationMs = Date.now() - modelStart;
         succeeded += 1;
         results.push({ name: model.name, status: "succeeded", duration_ms: durationMs });
         input.log?.("INFO", `transform ${model.name}: succeeded in ${durationMs}ms`);
       } catch (error) {
+        if (input.signal?.aborted || isCancelled(error)) throw new CancelledError();
         const message = publicError(error);
         failed += 1;
         firstError ??= `${model.name}: ${message}`;
@@ -230,7 +235,13 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
         input.log?.("ERROR", `transform ${model.name}: failed (${message})`);
       }
     }
+    if (input.signal?.aborted) throw new CancelledError();
+  } catch (error) {
+    if (isCancelled(error)) throw error;
+    if (input.signal?.aborted) throw new CancelledError();
+    throw error;
   } finally {
+    unbind();
     if (locked) {
       await client.query("select pg_advisory_unlock(hashtext($1))", [`gasbyte:transforms:${input.connectionId}`]).catch(
         () => undefined,

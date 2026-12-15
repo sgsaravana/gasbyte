@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { TestEnv } from "../helpers/env.ts";
 import { addItems, createPgEndpoints, destCount, fakeJob, seedItems, startEnv, tableExists } from "../helpers/env.ts";
 import { createConnectionFromSelection, refreshCatalog } from "../../src/runtime/connections.ts";
+import { applyPendingSchema } from "../../src/runtime/schema.ts";
 import { runSync, type SyncProgress } from "../../src/runtime/engine.ts";
 import { createDestination } from "../../src/db/repo.ts";
 import type { ConnectionBundle } from "../../src/db/repo.ts";
@@ -239,7 +240,20 @@ describe("sync engine against real Postgres", () => {
       env.workspace.id,
       target.bundle.connection.id,
     );
+    expect(refreshed.status).toBe("pending");
     expect(refreshed.diff.changes.some((change) => change.kind === "field_added" && change.field === "note")).toBe(true);
+
+    const blocked = await sync(target);
+    expect(blocked.status).toBe("failed");
+    expect(blocked.errorClass).toBe("schema");
+
+    const applied = await applyPendingSchema(
+      { db: env.db },
+      env.workspace.id,
+      target.bundle.connection.id,
+      false,
+    );
+    expect(applied.evaluation.status).toBe("applied");
 
     await env.db.query(
       `insert into src.items (name, amount, updated_at, note)

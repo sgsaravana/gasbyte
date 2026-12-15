@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.3.7`. The automated suite has 344 tests across 40 files; 314 pass locally and the 30 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.3.7`. The automated suite has 409 tests across 52 files; 376 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -27,10 +27,14 @@ and event triggers.
   and prefix cleanup. Writes are at-least-once; overwrite clears the stream prefix before the run.
   Deduplicated write modes are not supported.
 - Destination-committed checkpoints; interrupted full refreshes resume when safe, while overwrite
-  runs restart from the beginning.
+  runs restart from the beginning. Schema evolution after a stream has started adds columns without
+  re-truncating overwrite tables, and selected streams that resolve to the same destination
+  table/prefix are rejected before any truncate or write.
 - Change data capture: Postgres logical replication and MySQL/MariaDB row-based binlog replication.
   Consistent snapshot handoff, bounded streaming runs, commit-ordered cursor advancement, delete
-  policies, additive schema changes, and lag reporting. Postgres requires
+  policies, additive schema changes, and lag reporting. CDC requires a deduplicated write mode;
+  snapshots page by primary key and commit before destination writes, and MySQL per-stream
+  checkpoints prevent already-covered commits from being re-emitted. Postgres requires
   `wal_level=logical` plus a publication/slot; MySQL requires `log_bin`, `binlog_format=ROW`,
   `binlog_row_image=FULL`, and replication privileges. Preflight reports missing prerequisites with
   remediation text.
@@ -45,21 +49,29 @@ and event triggers.
 
 ### Operations
 
-- Durable queue with leases, retries with backoff, cancellation, timeouts, and log retention.
+- Durable queue with lease-token fencing, retries with backoff, immediate cancellation of queued
+  jobs, timeouts, and log retention. Lease recovery and log pruning run in a dedicated maintenance
+  loop independent of job processing.
 - Manual, interval, and calendar schedules with leader election and stale-run policy; the cron
   editor previews the next five runs and uses a grouped IANA timezone picker.
-- Schema policy per connection: manual approval, additive propagation, or pause on change.
+- Schema policy per connection: manual approval, additive propagation, or pause on change. Manual
+  discovery stores a pending diff instead of bypassing policy; a pending diff blocks every sync
+  until approved, including when the periodic schema check interval has not elapsed.
 - Event triggers for queued, started, retrying, succeeded, failed, and cancelled syncs plus quality,
   transform, schema, connection, and CDC events. Reusable trigger definitions, connection bindings,
   filters, signed HTTP/chat/incident delivery, object-storage JSONL archives, delivery history, and
   replay.
 - Authenticated inbound webhooks that enqueue a sync with a hashed token, idempotency key, and
-  per-minute rate limit.
+  per-minute rate limit. Idempotency lookup, rate-limit accounting, job enqueue, and last-used
+  tracking commit atomically.
 - Legacy alert delivery for failed jobs, schema changes, paused connections, successful syncs,
   quality failures, and transform failures.
 - Encrypted secrets with immutable reference keys, editable readable names, optional descriptions,
   value-updated-by/at details, reference resolution, and log redaction.
-- Backup and restore of configuration, secrets, checkpoints, quality checks, and transform models.
+- Backup and restore of configuration, secrets, checkpoints, quality checks, transform models, and
+  inbound trigger definitions. Export reads one repeatable-read snapshot and writes the CLI file
+  with mode `0600`; import stages immutable blobs and preserves existing operational history
+  (jobs, attempts, logs, quality results, and inbound request history) instead of cascade-deleting it.
 - Role-based access for read-only, operator, and administrative roles.
 - Request audit trail for every API action, including reads, authentication failures, denials, and
   failures, with an admin-only filtered view in the web UI.
@@ -68,9 +80,13 @@ and event triggers.
 
 - Quality checks: row count, freshness, null fraction, and duplicate count.
 - Configurable thresholds, observed values, failure samples, last-good timestamps, and alerts.
-- Checks run after a successful sync and on demand.
+- Checks run after a successful sync and on demand, only for the streams selected in that job, and
+  follow destination column renames.
 - SQL transform models scoped to a connection, with declared dependencies and topological execution.
-- Independent models continue after a failure; dependents are skipped.
+  Transforms run only for Postgres destinations and are skipped on partial-stream syncs.
+- Quality checks and transforms query with statement timeouts and are interrupted on cancel; other
+  destination types log an explicit skip instead of failing silently.
+- Independent models continue after failure; dependents are skipped.
 - Transform and quality failures are recorded separately and do not roll back committed data.
 
 ### Lineage and usage
@@ -96,7 +112,9 @@ and event triggers.
   removal, advanced column selection and destination renaming, schedules, schema review, jobs
   (including live records/percentage progress and stopping an active job), logs, quality,
   transforms, usage, and the admin audit log,
-  with hash-based routes and working back/forward navigation.
+  with hash-based routes and working back/forward navigation. Connection switches guard against
+  stale async responses and draft writes; sign-out clears the stored token; connector deletion
+  targets the clicked row; empty select values are supported safely.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.
@@ -240,13 +258,21 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_WORKER_CONCURRENCY` | `1` | Concurrent jobs per worker process |
 | `GASBYTE_STREAM_CONCURRENCY` | `4` | Streams per job, capped at 32; each adds a source/destination connection and batch memory |
 | `GASBYTE_PREFETCH_BATCHES` | `1` | Source batches read ahead while the current batch writes; `0` disables, capped at 8 |
-| `GASBYTE_BLOB_DIR` | `data/blobs` | Large-state blob root |
+| `GASBYTE_BLOB_BACKEND` | `file` | Large-state backend: `file`, `s3`, or `gcs` |
+| `GASBYTE_BLOB_DIR` | `data/blobs` | Large-state blob root when backend is `file` |
+| `GASBYTE_BLOB_S3_BUCKET` / `GASBYTE_BLOB_S3_REGION` | required for `s3` | S3 bucket and region (or `AWS_REGION`) |
+| `GASBYTE_BLOB_S3_PREFIX` | empty | Key prefix for S3 blobs |
+| `GASBYTE_BLOB_GCS_BUCKET` / `GASBYTE_BLOB_GCS_PROJECT_ID` | bucket required for `gcs` | GCS bucket and optional project |
+| `GASBYTE_BLOB_GCS_PREFIX` | empty | Key prefix for GCS blobs |
 | `GASBYTE_STATE_BLOB_THRESHOLD` | `65536` | State size before offload |
 | `GASBYTE_PII_SALT` | workspace id | HMAC key for configured hashed fields |
 | `GASBYTE_MAX_QUEUE_DEPTH` | `1000` | Pending jobs before enqueue fails |
 | `GASBYTE_LOG_RETENTION_DAYS` | `14` | Job log pruning |
+| `GASBYTE_LOG_RETENTION_INTERVAL_MS` | `3600000` | Log-retention maintenance interval |
+| `GASBYTE_REAPER_INTERVAL_MS` | `30000` | Expired-lease reaper maintenance interval |
 | `GASBYTE_SCHEMA_CHECK_SECONDS` | `86400` | Pre-sync schema discovery interval |
 | `GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK` | `false` | Allow HTTP/declarative/Typeform connectors to reach loopback, private, link-local, and metadata addresses |
+| `GASBYTE_CONNECTOR_STATEMENT_TIMEOUT_MS` | `300000` | Per-query timeout for Postgres/MySQL connectors, destinations, and quality checks |
 | `GASBYTE_TRANSFORM_STATEMENT_TIMEOUT_MS` | `300000` | Per-session statement timeout for SQL transform models |
 | `GASBYTE_SCHEDULER_INTERVAL_MS` | `15000` | Scheduler pass interval |
 | `GASBYTE_SCHEDULE_GRACE_SECONDS` | `300` | Missed-run skip threshold |
@@ -330,14 +356,20 @@ connection cannot impersonate a user even if the network policy is missing.
 - API replicas are stateless. Readiness is `GET /api/ready`; it returns `503` while draining and
   checks the metadata database. Liveness stays on `GET /api/health`. On SIGTERM the API flips
   readiness, waits `GASBYTE_DRAIN_MS`, then closes the listener so in-flight requests finish.
-- Workers claim jobs with a 90-second lease and heartbeat every 15 seconds. Every completion,
-  retry, and heartbeat is fenced by the job attempt, so a worker whose lease expired cannot
-  overwrite the job after a peer reclaims it.
+- Workers claim jobs with a 90-second lease, a fresh lease UUID, and heartbeat every 15 seconds.
+  Heartbeats, state checkpoints, progress, completions, and retries are fenced by both attempt
+  number and lease UUID, so a worker that loses its lease (including heartbeat failure) cannot
+  overwrite state or the job after a peer reclaims it. Expired leases are reaped in a dedicated
+  maintenance loop with an advisory lock, not inside a job loop.
 - Scheduler replicas coordinate through a PostgreSQL advisory lock. If the lock holder exits,
   another replica takes the next pass; missed runs are skipped rather than replayed in a burst.
 - The Helm chart defaults to one replica per workload. Raise `api.replicas`, `worker.replicas`,
   and `scheduler.replicas` to scale; all replicas share the metadata database and require no
-  sticky sessions. More than one worker needs a `ReadWriteMany` worker volume.
+  sticky sessions. The Helm chart requires a `ReadWriteMany` worker volume for more than one
+  worker replica; process deployments can instead use the shared S3/GCS blob backend.
+- Chart-managed Secret changes roll API, worker, and scheduler pods through a pod-template
+  `checksum/secret` annotation. With `existingSecret`, bump `secretChecksum` when the external
+  Secret changes to trigger the same rollout.
 - Verification status for 1.0: failover between replicas is verified at process level with real
   Postgres processes, and single-replica rolling restarts are verified on a cluster. Failover
   between replicas on a cluster has not been verified yet.
@@ -412,7 +444,7 @@ Automatic pruning:
 |---|---|
 | Job logs | Pruned hourly by the maintenance worker to `GASBYTE_LOG_RETENTION_DAYS` (default 14). |
 | Jobs, attempts, usage history | No automatic pruning; delete manually when no longer needed. |
-| Checkpoints and offloaded state | Latest state per connection/stream, overwritten on each commit. Blob files for removed streams or connections are not garbage-collected. |
+| Checkpoints and offloaded state | Latest state per connection/stream, written under immutable content-addressed blob keys. Old/new blob files for removed streams or connections are not garbage-collected. |
 | Quality checks | Configuration, included in `gb admin export`. |
 | Quality results and samples | No automatic pruning; up to five samples per failed check. Excluded from `gb admin export`. |
 | Audit log | No pruning; see [Audit retention and export](#audit-retention-and-export). |
@@ -422,11 +454,15 @@ Backup cadence and disaster recovery:
 - The metadata database is the source of truth for configuration, tokens, jobs, checkpoints,
   quality results, and audit. Back it up with the database's native snapshot or point-in-time
   mechanism on a cadence that matches your recovery point objective, and always before an upgrade.
-- If state offload is enabled, back up `GASBYTE_BLOB_DIR` (default `data/blobs`) together with the
-  metadata database; otherwise large checkpoints cannot be resumed after a restore.
+- If state offload is enabled with the file backend, back up `GASBYTE_BLOB_DIR` (default
+  `data/blobs`) together with the metadata database; otherwise large checkpoints cannot be resumed
+  after a restore. Set `GASBYTE_BLOB_BACKEND=s3` or `gcs` (with the bucket/region variables above)
+  to keep shared state in object storage for multi-process or multi-replica deployments.
 - `gb admin export` is a portable configuration/checkpoint bundle for moving or restoring one
-  workspace with the same secret key. It intentionally excludes jobs, attempts, logs, quality
-  results, and audit.
+  workspace with the same secret key. It reads one repeatable-read snapshot and writes the output
+  file with mode `0600`. It intentionally excludes jobs, attempts, logs, quality results, and audit;
+  import restores configuration and checkpoints while preserving the workspace's existing
+  operational history instead of cascade-deleting it.
 - Destination data stays in the target database or warehouse; Gasbyte does not back it up. A
   restore resumes from the last committed checkpoint. Deduplicated modes replay safely; append-only
   streams may repeat the interrupted batch.
@@ -458,10 +494,11 @@ The repository's package scripts cover:
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **295 pass locally; 30 live-service tests run in CI**,
-**end-to-end smoke pass**, **process-level HA kill/failover pass**, production UI build passes. The
-benchmark harness reports 26k–49k rows/s for 100k rows on the 4 vCPU reference host, with roughly
-112–150 MB peak process memory; see [Performance and capacity](#performance-and-capacity).
+Current results: type check clean, **376 pass locally; 33 live-service tests run in CI**
+(409 tests across 52 files), **end-to-end smoke pass**, **process-level HA kill/failover pass**,
+production UI build passes. The benchmark harness reports 26k–49k rows/s for 100k rows on the
+4 vCPU reference host, with roughly 112–150 MB peak process memory; see
+[Performance and capacity](#performance-and-capacity).
 
 ---
 
@@ -470,10 +507,11 @@ benchmark harness reports 26k–49k rows/s for 100k rows on the 4 vCPU reference
 - Browser interaction, container orchestration, and cluster lifecycle are not verified in the
   current environment. Process-level control-plane kill/failover is verified by
   `bun run verify:ha-process`.
-- Change data capture is implemented for one relational engine; additional engines, replay from an
-  arbitrary position, and multiple active change streams per connection remain future work.
+- Change data capture supports Postgres logical replication and MySQL/MariaDB row-based binlog
+  replication; additional engines and replay from an arbitrary position remain future work.
 - SQL transforms and quality checks currently target the Postgres destination and run after a sync or
-  on demand; the MySQL and BigQuery destinations are sync-only for now.
+  on demand; other destinations log an explicit skip. Transforms are skipped for partial-stream
+  runs; quality checks apply only to the streams selected in that job.
 - Event-trigger email/SMTP and message-broker sinks are not implemented. Delivery is at least once
   with no strict ordering guarantee; consumers should deduplicate by event ID. Inbound webhooks start
   a sync but do not accept record payloads.

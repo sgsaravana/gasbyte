@@ -2,8 +2,8 @@ import type { Db } from "../db/client.ts";
 import type { QualityCheckRow, QualityResultRow } from "../db/quality-repo.ts";
 import { insertQualityResult, lastPassedAt, listEnabledQualityChecks } from "../db/quality-repo.ts";
 import type { JsonObject } from "../core/types.ts";
-import { CancelledError, publicError } from "../core/errors.ts";
-import { connectPg, qualified, quoteIdent } from "../connectors/postgres/common.ts";
+import { CancelledError, isCancelled, publicError } from "../core/errors.ts";
+import { bindPgAbort, connectPg, qualified, quoteIdent } from "../connectors/postgres/common.ts";
 import { destinationTableName } from "../connectors/destination-postgres.ts";
 import { emitEventSafe } from "../db/event-repo.ts";
 
@@ -20,7 +20,7 @@ export interface QualityRunInput {
   connectionId: string;
   jobId: string | null;
   destinationConfig: JsonObject;
-  streams: Array<{ namespace: string; stream: string }>;
+  streams: Array<{ namespace: string; stream: string; columnRenames?: Record<string, string> }>;
   signal?: AbortSignal;
 }
 
@@ -34,12 +34,14 @@ function numberConfig(config: JsonObject, key: string): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function columnsConfig(check: QualityCheckRow): string[] {
+function columnsConfig(check: QualityCheckRow, renames: Record<string, string>): string[] {
   const value = check.config.columns;
   if (Array.isArray(value)) {
-    return value.filter((column): column is string => typeof column === "string" && column.length > 0);
+    return value
+      .filter((column): column is string => typeof column === "string" && column.length > 0)
+      .map((column) => renames[column] ?? column);
   }
-  return check.column_name ? [check.column_name] : [];
+  return check.column_name ? [renames[check.column_name] ?? check.column_name] : [];
 }
 
 function activeClause(): string {
@@ -93,6 +95,7 @@ async function evaluate(
   client: Awaited<ReturnType<typeof connectPg>>,
   check: QualityCheckRow,
   table: string,
+  renames: Record<string, string>,
 ): Promise<{ status: "passed" | "failed"; observed: number | null; message: string; sample: unknown }> {
   const active = activeClause();
   if (check.kind === "row_count") {
@@ -107,8 +110,8 @@ async function evaluate(
   }
 
   if (check.kind === "freshness") {
-    const column = check.column_name;
-    if (!column) throw new Error("freshness check requires a column");
+    if (!check.column_name) throw new Error("freshness check requires a column");
+    const column = renames[check.column_name] ?? check.column_name;
     const result = await client.query<{ value: number | null }>(
       `select extract(epoch from (now() - max(${quoteIdent(column)})))::float8 as value
        from ${table} where ${active}`,
@@ -123,8 +126,8 @@ async function evaluate(
   }
 
   if (check.kind === "null_fraction") {
-    const column = check.column_name;
-    if (!column) throw new Error("null_fraction check requires a column");
+    if (!check.column_name) throw new Error("null_fraction check requires a column");
+    const column = renames[check.column_name] ?? check.column_name;
     const result = await client.query<{ value: number | null }>(
       `select avg(case when ${quoteIdent(column)} is null then 1.0 else 0 end)::float8 as value
        from ${table} where ${active}`,
@@ -147,7 +150,7 @@ async function evaluate(
     };
   }
 
-  const columns = columnsConfig(check);
+  const columns = columnsConfig(check, renames);
   if (columns.length === 0) throw new Error("duplicate_count check requires at least one column");
   const key = columns.map(quoteIdent).join(", ");
   const allowed = numberConfig(check.config, "max_duplicates") ?? 0;
@@ -184,14 +187,23 @@ async function evaluate(
 }
 
 export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput): Promise<QualityRunSummary> {
-  const checks = await listEnabledQualityChecks(deps.db, input.connectionId);
+  const renamesByStream = new Map<string, Record<string, string>>();
+  for (const stream of input.streams) {
+    renamesByStream.set(`${stream.namespace}\u0000${stream.stream}`, stream.columnRenames ?? {});
+  }
+  const checks = (await listEnabledQualityChecks(deps.db, input.connectionId)).filter((check) =>
+    renamesByStream.has(`${check.namespace}\u0000${check.stream}`),
+  );
   const summary: QualityRunSummary = { checks: checks.length, passed: 0, failed: 0, errors: 0, results: [] };
   if (checks.length === 0) return summary;
+  if (input.signal?.aborted) throw new CancelledError();
 
   const client = await connectPg(input.destinationConfig);
+  const unbind = bindPgAbort(client, input.signal);
   try {
     for (const check of checks) {
       if (input.signal?.aborted) throw new CancelledError();
+      const renames = renamesByStream.get(`${check.namespace}\u0000${check.stream}`) ?? {};
       let status: "passed" | "failed" | "error" = "error";
       let observed: number | null = null;
       let message = "";
@@ -199,15 +211,22 @@ export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput
       let previousGood: Date | null = null;
       try {
         previousGood = await lastPassedAt(deps.db, check.id);
-        const table = destinationTableName(input.destinationConfig, check.stream);
-        const result = await evaluate(client, check, qualified(table.schema, table.table));
+        if (input.signal?.aborted) throw new CancelledError();
+        const table = destinationTableName(input.destinationConfig, {
+          namespace: check.namespace,
+          stream: check.stream,
+        });
+        const result = await evaluate(client, check, qualified(table.schema, table.table), renames);
+        if (input.signal?.aborted) throw new CancelledError();
         status = result.status;
         observed = result.observed;
         message = result.message;
         sample = result.sample;
       } catch (error) {
+        if (input.signal?.aborted || isCancelled(error)) throw new CancelledError();
         message = publicError(error);
       }
+      if (input.signal?.aborted) throw new CancelledError();
 
       const lastGoodAt = status === "passed" ? new Date() : previousGood;
       const row = await deps.db.transaction(async (client) => {
@@ -258,7 +277,9 @@ export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput
         `quality ${check.stream}.${check.name}: ${status}${message ? ` (${message})` : ""}`,
       );
     }
+    if (input.signal?.aborted) throw new CancelledError();
   } finally {
+    unbind();
     await client.end().catch(() => undefined);
   }
   return summary;

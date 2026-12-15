@@ -1,5 +1,6 @@
 import type { Db } from "../db/client.ts";
 import { appendLog, deleteLogsBefore } from "../db/repo.ts";
+import type { LeaseFence } from "../db/repo.ts";
 import {
   backoffSeconds,
   claimJob,
@@ -44,10 +45,13 @@ function sleep(ms: number): Promise<void> {
 export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   const job = await claimJob(deps.db);
   if (!job) return { processed: false };
+  const leaseId = job.lease_id;
+  if (!leaseId) throw new Error(`claimed job ${job.id} is missing a lease id`);
+  const fence: LeaseFence = { jobId: job.id, attempt: job.attempts, leaseId };
 
   if (job.cancel_requested) {
     await deps.db.transaction(async (client) => {
-      if (await finishJob(client, job.id, "cancelled", undefined, job.attempts)) {
+      if (await finishJob(client, job.id, "cancelled", undefined, job.attempts, leaseId)) {
         await emitEventSafe(
           client,
           {
@@ -82,7 +86,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   };
 
   const started = await deps.db.transaction(async (client) => {
-    const result = await markRunningWithStart(client, job.id, job.attempts);
+    const result = await markRunningWithStart(client, job.id, job.attempts, leaseId);
     if (result.ok && result.firstStart) {
       await emitEventSafe(
         client,
@@ -109,15 +113,20 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   });
   if (!started) {
     log("WARN", "lease lost before the attempt started");
-    await finishAttempt(deps.db, attempt.id, "failed", { records: 0, bytes: 0 }, {
-      class: "platform",
-      message: "lease lost before run",
-    });
+    await finishAttempt(
+      deps.db,
+      attempt.id,
+      "failed",
+      { records: 0, bytes: 0 },
+      { class: "platform", message: "lease lost before run" },
+      fence,
+    );
     await logTail;
     return { processed: true, jobId: job.id, status: "failed", attempts: job.attempts };
   }
 
   const controller = new AbortController();
+  let leaseLost = false;
   const timeoutSeconds = Math.max(1, job.timeout_seconds ?? 86_400);
   let timedOut = false;
   const timeoutTimer = setTimeout(() => {
@@ -125,11 +134,25 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     controller.abort();
   }, Math.min(timeoutSeconds * 1000, 2_147_483_647));
   const heartbeatTimer = setInterval(() => {
-    void heartbeat(deps.db, job.id, job.attempts)
+    void heartbeat(deps.db, job.id, job.attempts, leaseId)
       .then((held) => {
-        if (!held) controller.abort();
+        if (!held) {
+          leaseLost = true;
+          controller.abort();
+        }
       })
-      .catch(() => undefined);
+      .catch((error) => {
+        leaseLost = true;
+        controller.abort();
+        console.error(
+          JSON.stringify({
+            level: "WARN",
+            msg: "lease heartbeat failed",
+            job: job.id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      });
   }, 15_000);
   const cancelTimer = setInterval(() => {
     void isCancelRequested(deps.db, job.id)
@@ -144,10 +167,15 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     if (progress.done === persistedDone && progress.total === persistedTotal) return;
     persistedDone = progress.done;
     persistedTotal = progress.total;
-    void updateAttemptProgress(deps.db, attempt.id, {
-      records: progress.done,
-      plannedRecords: progress.total,
-    }).catch(() => undefined);
+    void updateAttemptProgress(
+      deps.db,
+      attempt.id,
+      {
+        records: progress.done,
+        plannedRecords: progress.total,
+      },
+      fence,
+    ).catch(() => undefined);
   }, 2_000);
 
   let result: AttemptResult;
@@ -159,6 +187,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
         logger: log,
         batchSize: deps.batchSize,
         blobs: deps.blobs,
+        fence,
         onProgress: (next) => {
           progress.done = next.done;
           progress.total = next.total;
@@ -205,10 +234,12 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     duration: durationMs === null ? null : formatDuration(durationMs),
   };
 
-  if (result.status === "succeeded") {
+  if (leaseLost) {
+    log("WARN", `lease lost during attempt ${attempt.n}; skipping terminal write`);
+  } else if (result.status === "succeeded") {
     const finished = await deps.db.transaction(async (client) => {
-      await finishAttempt(client, attempt.id, "succeeded", stats);
-      if (!(await finishJob(client, job.id, "succeeded", undefined, job.attempts))) return false;
+      await finishAttempt(client, attempt.id, "succeeded", stats, undefined, fence);
+      if (!(await finishJob(client, job.id, "succeeded", undefined, job.attempts, leaseId))) return false;
       await emitEventSafe(
         client,
         {
@@ -264,8 +295,24 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     }
   } else if (result.status === "cancelled") {
     const finished = await deps.db.transaction(async (client) => {
-      await finishAttempt(client, attempt.id, "cancelled", stats, { class: "cancelled", message: "cancelled" });
-      if (!(await finishJob(client, job.id, "cancelled", { class: "cancelled", message: "cancelled" }, job.attempts))) {
+      await finishAttempt(
+        client,
+        attempt.id,
+        "cancelled",
+        stats,
+        { class: "cancelled", message: "cancelled" },
+        fence,
+      );
+      if (
+        !(await finishJob(
+          client,
+          job.id,
+          "cancelled",
+          { class: "cancelled", message: "cancelled" },
+          job.attempts,
+          leaseId,
+        ))
+      ) {
         return false;
       }
       await emitEventSafe(
@@ -286,7 +333,11 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
       );
       return true;
     });
-    if (finished) log("WARN", `attempt ${attempt.n} cancelled`);
+    if (finished) {
+      log("WARN", `attempt ${attempt.n} cancelled`);
+    } else {
+      log("WARN", `attempt ${attempt.n} cancelled but the lease was lost; another worker owns the job`);
+    }
   } else {
     const error = { class: result.errorClass ?? "platform", message: result.message ?? "unknown error" };
     const retryable = result.retryable === true && job.attempts < job.max_attempts;
@@ -297,9 +348,11 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
         ? "non_retryable"
         : "max_attempts";
     const outcome = await deps.db.transaction(async (client) => {
-      await finishAttempt(client, attempt.id, "failed", stats, error);
+      await finishAttempt(client, attempt.id, "failed", stats, error, fence);
       if (retryable && delay !== null) {
-        if (!(await scheduleRetry(client, job.id, error, delay, job.attempts))) return "lost" as const;
+        if (!(await scheduleRetry(client, job.id, error, delay, job.attempts, leaseId))) {
+          return "lost" as const;
+        }
         await emitEventSafe(
           client,
           {
@@ -320,7 +373,9 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
         );
         return "retry" as const;
       }
-      if (!(await finishJob(client, job.id, "failed", error, job.attempts))) return "lost" as const;
+      if (!(await finishJob(client, job.id, "failed", error, job.attempts, leaseId))) {
+        return "lost" as const;
+      }
       await emitEventSafe(
         client,
         {
@@ -365,100 +420,168 @@ export interface WorkerLoopOptions extends WorkerDeps {
   concurrency?: number;
 }
 
-async function workerLoop(options: WorkerLoopOptions, maintenance: boolean): Promise<void> {
+function envIntervalMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+async function reapAndEmit(options: WorkerLoopOptions): Promise<void> {
+  try {
+    const reaped = await options.db.transaction(async (client) => {
+      const lock = await client.query<{ locked: boolean }>(
+        "select pg_try_advisory_xact_lock(hashtext('gasbyte.reaper')) as locked",
+      );
+      if (!lock.rows[0]?.locked) return null;
+      const result = await reapExpiredLeases(client);
+      for (const job of result.failedJobs) {
+        await emitEventSafe(
+          client,
+          {
+            type: "sync.failed",
+            workspaceId: job.workspace_id,
+            connectionId: job.connection_id,
+            jobId: job.id,
+            data: {
+              connection: { id: job.connection_id },
+              job: {
+                id: job.id,
+                trigger: job.trigger,
+                attempts: job.attempts,
+                max_attempts: job.max_attempts,
+              },
+              error: {
+                class: "platform",
+                message: "lease expired after maximum attempts",
+                reason: "lease_expired",
+                retryable: false,
+              },
+              reason: "lease_expired",
+            },
+          },
+          { savepoint: true },
+        );
+      }
+      for (const job of result.requeuedJobs) {
+        await emitEventSafe(
+          client,
+          {
+            type: "sync.retrying",
+            workspaceId: job.workspace_id,
+            connectionId: job.connection_id,
+            jobId: job.id,
+            data: {
+              connection: { id: job.connection_id },
+              job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
+              attempt: { n: job.attempts },
+              error: {
+                class: "platform",
+                message: "lease expired",
+                reason: "lease_expired",
+                retryable: true,
+              },
+              delay_seconds: 5,
+              next_attempt_at: new Date(Date.now() + 5_000).toISOString(),
+            },
+          },
+          { savepoint: true },
+        );
+      }
+      for (const job of result.cancelledJobs) {
+        await emitEventSafe(
+          client,
+          {
+            type: "sync.cancelled",
+            workspaceId: job.workspace_id,
+            connectionId: job.connection_id,
+            jobId: job.id,
+            data: {
+              connection: { id: job.connection_id },
+              job: {
+                id: job.id,
+                trigger: job.trigger,
+                attempts: job.attempts,
+                max_attempts: job.max_attempts,
+              },
+              reason: "cancel_requested",
+            },
+          },
+          { savepoint: true },
+        );
+      }
+      return result;
+    });
+    if (!reaped) return;
+    if (reaped.failed > 0 || reaped.requeued > 0 || reaped.cancelled > 0) {
+      console.log(
+        JSON.stringify({
+          level: "INFO",
+          msg: "reaped expired leases",
+          failed: reaped.failed,
+          requeued: reaped.requeued,
+          cancelled: reaped.cancelled,
+        }),
+      );
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "WARN",
+        msg: "lease reaper failed",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}
+
+async function pruneLogs(options: WorkerLoopOptions): Promise<void> {
+  try {
+    const days = Number(process.env.GASBYTE_LOG_RETENTION_DAYS ?? 14);
+    const deleted = await options.db.transaction(async (client) => {
+      const lock = await client.query<{ locked: boolean }>(
+        "select pg_try_advisory_xact_lock(hashtext('gasbyte.retention')) as locked",
+      );
+      if (!lock.rows[0]?.locked) return 0;
+      return deleteLogsBefore(client, days);
+    });
+    if (deleted > 0) {
+      console.log(JSON.stringify({ level: "INFO", msg: "pruned job logs", deleted, retention_days: days }));
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        level: "WARN",
+        msg: "log retention failed",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}
+
+async function maintenanceLoop(options: WorkerLoopOptions): Promise<void> {
+  const reapInterval = envIntervalMs("GASBYTE_REAPER_INTERVAL_MS", 30_000);
+  const retentionInterval = envIntervalMs("GASBYTE_LOG_RETENTION_INTERVAL_MS", 3_600_000);
   let lastReap = 0;
   let lastRetention = 0;
   while (!options.shouldStop?.()) {
-    if (maintenance && Date.now() - lastReap > 30_000) {
-      try {
-        const reaped = await options.db.transaction(async (client) => {
-          const result = await reapExpiredLeases(client);
-          for (const job of result.failedJobs) {
-            await emitEventSafe(
-              client,
-              {
-                type: "sync.failed",
-                workspaceId: job.workspace_id,
-                connectionId: job.connection_id,
-                jobId: job.id,
-                data: {
-                  connection: { id: job.connection_id },
-                  job: {
-                    id: job.id,
-                    trigger: job.trigger,
-                    attempts: job.attempts,
-                    max_attempts: job.max_attempts,
-                  },
-                  error: {
-                    class: "platform",
-                    message: "lease expired after maximum attempts",
-                    reason: "lease_expired",
-                    retryable: false,
-                  },
-                  reason: "lease_expired",
-                },
-              },
-              { savepoint: true },
-            );
-          }
-          for (const job of result.requeuedJobs) {
-            await emitEventSafe(
-              client,
-              {
-                type: "sync.retrying",
-                workspaceId: job.workspace_id,
-                connectionId: job.connection_id,
-                jobId: job.id,
-                data: {
-                  connection: { id: job.connection_id },
-                  job: { id: job.id, trigger: job.trigger, attempts: job.attempts },
-                  attempt: { n: job.attempts },
-                  error: {
-                    class: "platform",
-                    message: "lease expired",
-                    reason: "lease_expired",
-                    retryable: true,
-                  },
-                  delay_seconds: 5,
-                  next_attempt_at: new Date(Date.now() + 5_000).toISOString(),
-                },
-              },
-              { savepoint: true },
-            );
-          }
-          return result;
-        });
-        if (reaped.failed > 0 || reaped.requeued > 0) {
-          console.log(
-            JSON.stringify({
-              level: "INFO",
-              msg: "reaped expired leases",
-              failed: reaped.failed,
-              requeued: reaped.requeued,
-            }),
-          );
-        }
-      } catch (error) {
-        console.error(
-          JSON.stringify({ level: "WARN", msg: "lease reaper failed", error: error instanceof Error ? error.message : String(error) }),
-        );
-      }
+    if (Date.now() - lastReap >= reapInterval) {
+      await reapAndEmit(options);
       lastReap = Date.now();
     }
-    if (maintenance && Date.now() - lastRetention > 3_600_000) {
-      try {
-        const days = Number(process.env.GASBYTE_LOG_RETENTION_DAYS ?? 14);
-        const deleted = await deleteLogsBefore(options.db, days);
-        if (deleted > 0) {
-          console.log(JSON.stringify({ level: "INFO", msg: "pruned job logs", deleted, retention_days: days }));
-        }
-      } catch (error) {
-        console.error(
-          JSON.stringify({ level: "WARN", msg: "log retention failed", error: error instanceof Error ? error.message : String(error) }),
-        );
-      }
+    if (!options.shouldStop?.() && Date.now() - lastRetention >= retentionInterval) {
+      await pruneLogs(options);
       lastRetention = Date.now();
     }
+    if (options.shouldStop?.()) break;
+    const nextDue = Math.min(lastReap + reapInterval, lastRetention + retentionInterval);
+    const wait = Math.max(10, Math.min(1000, nextDue - Date.now()));
+    await sleep(wait);
+  }
+}
+
+async function workerLoop(options: WorkerLoopOptions): Promise<void> {
+  while (!options.shouldStop?.()) {
     try {
       const result = await processNextJob(options);
       if (!result.processed) {
@@ -468,7 +591,11 @@ async function workerLoop(options: WorkerLoopOptions, maintenance: boolean): Pro
     } catch (error) {
       // A transient DB error must not kill the worker. Log and back off.
       console.error(
-        JSON.stringify({ level: "ERROR", msg: "worker pass failed", error: error instanceof Error ? error.message : String(error) }),
+        JSON.stringify({
+          level: "ERROR",
+          msg: "worker pass failed",
+          error: error instanceof Error ? error.message : String(error),
+        }),
       );
       await sleep(options.pollMs ?? 1000);
     }
@@ -478,6 +605,9 @@ async function workerLoop(options: WorkerLoopOptions, maintenance: boolean): Pro
 export async function runWorker(options: WorkerLoopOptions): Promise<void> {
   const requested = options.concurrency ?? Number(process.env.GASBYTE_WORKER_CONCURRENCY ?? 1);
   const concurrency = Math.max(1, Math.min(requested, 64));
-  const loops = Array.from({ length: concurrency }, (_, index) => workerLoop(options, index === 0));
+  const loops = [
+    ...Array.from({ length: concurrency }, () => workerLoop(options)),
+    maintenanceLoop(options),
+  ];
   await Promise.all(loops);
 }

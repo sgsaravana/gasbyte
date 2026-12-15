@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Db } from "./client.ts";
+import { enqueueJobInTransaction } from "./queue.ts";
 
 export interface InboundTriggerRow {
   id: string;
@@ -193,4 +194,78 @@ export async function recordInboundRequest(
 
 export async function touchInboundTrigger(db: Db, id: string): Promise<void> {
   await db.query("update inbound_triggers set last_used_at = now() where id = $1", [id]);
+}
+
+export interface AcceptInboundRequestInput {
+  workspaceId: string;
+  inboundId: string;
+  connectionId: string;
+  rateLimitPerMinute: number;
+  idempotencyKey: string;
+}
+
+export type AcceptInboundRequestResult =
+  | { status: "existing"; jobId: string }
+  | { status: "in_progress" }
+  | { status: "rate_limited" }
+  | { status: "queued"; jobId: string; existing: boolean };
+
+export async function acceptInboundRequest(
+  db: Db,
+  input: AcceptInboundRequestInput,
+): Promise<AcceptInboundRequestResult> {
+  return db.transaction(async (client) => {
+    await client.query("select pg_advisory_xact_lock(hashtext('gasbyte.inbound:' || $1::text))", [
+      input.inboundId,
+    ]);
+
+    const existing = await client.query<InboundRequestRow>(
+      "select * from inbound_requests where inbound_id = $1 and idempotency_key = $2",
+      [input.inboundId, input.idempotencyKey],
+    );
+    if (existing.rows[0]) {
+      return existing.rows[0].job_id
+        ? { status: "existing", jobId: existing.rows[0].job_id }
+        : { status: "in_progress" };
+    }
+
+    const count = await client.query<{ n: number }>(
+      `select count(*)::int as n from inbound_requests
+       where inbound_id = $1 and created_at >= now() - interval '60 seconds'`,
+      [input.inboundId],
+    );
+    if ((count.rows[0]?.n ?? 0) >= input.rateLimitPerMinute) {
+      return { status: "rate_limited" };
+    }
+
+    const queued = await enqueueJobInTransaction(
+      client,
+      input.workspaceId,
+      input.connectionId,
+      "manual",
+      {},
+    );
+    const inserted = await client.query<InboundRequestRow>(
+      `insert into inbound_requests (id, inbound_id, idempotency_key, job_id)
+       values ($1, $2, $3, $4)
+       on conflict (inbound_id, idempotency_key) do nothing
+       returning *`,
+      [randomUUID(), input.inboundId, input.idempotencyKey, queued.job.id],
+    );
+    if (!inserted.rows[0]) {
+      const conflict = await client.query<InboundRequestRow>(
+        "select * from inbound_requests where inbound_id = $1 and idempotency_key = $2",
+        [input.inboundId, input.idempotencyKey],
+      );
+      const row = conflict.rows[0];
+      return row?.job_id
+        ? { status: "existing", jobId: row.job_id }
+        : { status: "in_progress" };
+    }
+
+    await client.query("update inbound_triggers set last_used_at = now() where id = $1", [
+      input.inboundId,
+    ]);
+    return { status: "queued", jobId: queued.job.id, existing: queued.existing };
+  });
 }

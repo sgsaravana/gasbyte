@@ -12,7 +12,7 @@ import type {
   JsonValue,
   RecordMessage,
 } from "../core/types.ts";
-import { ConnectorError, publicError } from "../core/errors.ts";
+import { CancelledError, ConnectorError, publicError } from "../core/errors.ts";
 import {
   bigQueryClientOptions,
   bigQueryConfigSchema,
@@ -84,6 +84,16 @@ function parseConfig(config: JsonObject): DestinationConfig {
   return destinationConfigSchema.parse(config);
 }
 
+function throwIfAborted(signal: AbortSignal): void {
+  if (signal.aborted) throw new CancelledError();
+}
+
+/** Stable identity of the destination table a stream writes to. */
+export function resolveTarget(config: JsonObject, stream: ConfiguredStream): string {
+  const parsed = parseConfig(config);
+  return `${parsed.dataset}.${bigQueryTableId(parsed, stream.name)}`;
+}
+
 const clientCache = new WeakMap<ConnectorContext, BigQuery>();
 
 function clientFor(config: BigQueryConfig, ctx: ConnectorContext): BigQuery {
@@ -102,9 +112,11 @@ function tableFor(client: BigQuery, config: BigQueryConfig, tableId: string): Ta
   return datasetFor(client, config).table(tableId);
 }
 
-async function ensureDataset(client: BigQuery, config: BigQueryConfig): Promise<Dataset> {
+async function ensureDataset(client: BigQuery, config: BigQueryConfig, signal: AbortSignal): Promise<Dataset> {
+  throwIfAborted(signal);
   const dataset = datasetFor(client, config);
   const [exists] = await dataset.exists();
+  throwIfAborted(signal);
   if (!exists) await dataset.create({ location: config.location });
   return dataset;
 }
@@ -114,9 +126,12 @@ async function ensureTable(
   config: BigQueryConfig,
   tableId: string,
   fields: BigQueryField[],
+  signal: AbortSignal,
 ): Promise<void> {
+  throwIfAborted(signal);
   const table = tableFor(client, config, tableId);
   const [exists] = await table.exists();
+  throwIfAborted(signal);
   const schema = { fields: fields as TableField[] };
   if (!exists) {
     await table.create({ schema });
@@ -124,6 +139,7 @@ async function ensureTable(
   }
 
   const [metadata] = await table.getMetadata();
+  throwIfAborted(signal);
   const existing = (metadata.schema?.fields ?? []) as TableField[];
   const known = new Set(existing.map((field) => field.name));
   const additions = schema.fields.filter((field) => !known.has(field.name));
@@ -131,9 +147,16 @@ async function ensureTable(
   await table.setMetadata({ schema: { fields: [...existing, ...additions] } });
 }
 
-async function truncate(client: BigQuery, config: BigQueryConfig, tableId: string): Promise<void> {
+async function truncate(
+  client: BigQuery,
+  config: BigQueryConfig,
+  tableId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  throwIfAborted(signal);
   const table = tableFor(client, config, tableId);
   const [exists] = await table.exists();
+  throwIfAborted(signal);
   if (!exists) return;
   await client.query({
     query: `TRUNCATE TABLE ${qualifiedBigQueryTable(config, tableId)}`,
@@ -247,8 +270,13 @@ function chunk<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
-async function insertRows(table: Table, rows: Record<string, JsonValue>[]): Promise<void> {
+async function insertRows(
+  table: Table,
+  rows: Record<string, JsonValue>[],
+  signal: AbortSignal,
+): Promise<void> {
   for (const batch of insertRowBatches(rows)) {
+    throwIfAborted(signal);
     try {
       await table.insert(batch);
     } catch (error) {
@@ -263,13 +291,16 @@ async function mergeRows(
   stream: ConfiguredStream,
   tableId: string,
   rows: Record<string, JsonValue>[],
+  signal: AbortSignal,
 ): Promise<void> {
   const primaryKey = stream.primaryKey[0] ?? [];
   if (primaryKey.length === 0) {
     throw new ConnectorError("config", `stream ${stream.name}: deduplicated writes require a primary key`);
   }
   for (const batch of chunk(rows, 200)) {
+    throwIfAborted(signal);
     for (const sql of mergeSqlBatches(config, stream, tableId, batch, primaryKey)) {
+      throwIfAborted(signal);
       try {
         await client.query({ query: sql, location: config.location });
       } catch (error) {
@@ -285,11 +316,13 @@ async function deleteKeys(
   stream: ConfiguredStream,
   tableId: string,
   rows: Record<string, JsonValue>[],
+  signal: AbortSignal,
 ): Promise<void> {
   const primaryKey = stream.primaryKey[0] ?? [];
   if (primaryKey.length === 0 || rows.length === 0) return;
   const keys = rows.map((row) => keyJson(primaryKey, row));
   for (const batch of chunk(keys, 1000)) {
+    throwIfAborted(signal);
     try {
       await client.query({
         query: deleteKeysSql(config, tableId, primaryKey),
@@ -309,21 +342,31 @@ async function check(config: JsonObject): Promise<CheckResult> {
   return { status: "SUCCEEDED", message: "connection succeeded" };
 }
 
-async function beginStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> {
+async function beginStream(
+  config: JsonObject,
+  stream: ConfiguredStream,
+  ctx: ConnectorContext,
+  options: { reset?: boolean } = {},
+): Promise<void> {
+  throwIfAborted(ctx.signal);
   const parsed = parseConfig(config);
   const client = clientFor(parsed, ctx);
-  await ensureDataset(client, parsed);
+  await ensureDataset(client, parsed, ctx.signal);
   const tableId = bigQueryTableId(parsed, stream.name);
-  await ensureTable(client, parsed, tableId, fieldsForTable(stream, "typed"));
+  await ensureTable(client, parsed, tableId, fieldsForTable(stream, "typed"), ctx.signal);
   if (parsed.write_raw) {
-    await ensureTable(client, parsed, `_raw_${tableId}`, fieldsForTable(stream, "raw"));
+    await ensureTable(client, parsed, `_raw_${tableId}`, fieldsForTable(stream, "raw"), ctx.signal);
   }
-  await ensureTable(client, parsed, `${tableId}__history`, fieldsForTable(stream, "history"));
+  await ensureTable(client, parsed, `${tableId}__history`, fieldsForTable(stream, "history"), ctx.signal);
+  throwIfAborted(ctx.signal);
 
-  if (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") {
-    await truncate(client, parsed, tableId);
-    if (parsed.write_raw) await truncate(client, parsed, `_raw_${tableId}`);
-    await truncate(client, parsed, `${tableId}__history`);
+  if (
+    (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") &&
+    options.reset !== false
+  ) {
+    await truncate(client, parsed, tableId, ctx.signal);
+    if (parsed.write_raw) await truncate(client, parsed, `_raw_${tableId}`, ctx.signal);
+    await truncate(client, parsed, `${tableId}__history`, ctx.signal);
   }
 }
 
@@ -334,6 +377,7 @@ async function writeBatchLegacy(
   ctx: ConnectorContext,
 ): Promise<void> {
   if (records.length === 0) return;
+  throwIfAborted(ctx.signal);
   const parsed = parseConfig(config);
   const client = clientFor(parsed, ctx);
   const tableId = bigQueryTableId(parsed, stream.name);
@@ -343,8 +387,9 @@ async function writeBatchLegacy(
   const primaryKey = stream.primaryKey[0] ?? [];
 
   for (const batch of chunk(records, batchSize)) {
+    throwIfAborted(ctx.signal);
     if (parsed.write_raw) {
-      await insertRows(tableFor(client, parsed, `_raw_${tableId}`), batch.map(rawRow));
+      await insertRows(tableFor(client, parsed, `_raw_${tableId}`), batch.map(rawRow), ctx.signal);
     }
 
     const normal = batch.filter((record) => record.meta?.deleted !== true);
@@ -352,25 +397,26 @@ async function writeBatchLegacy(
     const typed = normal.map((record) => typedRow(stream, record).row);
 
     if (dedupe) {
-      await mergeRows(client, parsed, stream, tableId, typed);
+      await mergeRows(client, parsed, stream, tableId, typed, ctx.signal);
       await insertRows(
         tableFor(client, parsed, `${tableId}__history`),
         normal.map((record) => historyRow(stream, record)),
+        ctx.signal,
       );
     } else {
-      await insertRows(tableFor(client, parsed, tableId), typed);
+      await insertRows(tableFor(client, parsed, tableId), typed, ctx.signal);
     }
 
     if (deleted.length > 0 && primaryKey.length > 0 && deleteMode !== "ignore") {
       if (deleteMode === "hard") {
         const rows = deleted.map((record) => typedRow(stream, record).row);
-        await deleteKeys(client, parsed, stream, tableId, rows);
+        await deleteKeys(client, parsed, stream, tableId, rows, ctx.signal);
       } else {
         const tombstones = deleted.map((record) => tombstoneRow(stream, record));
         if (dedupe) {
-          await mergeRows(client, parsed, stream, tableId, tombstones);
+          await mergeRows(client, parsed, stream, tableId, tombstones, ctx.signal);
         } else {
-          await insertRows(tableFor(client, parsed, tableId), tombstones);
+          await insertRows(tableFor(client, parsed, tableId), tombstones, ctx.signal);
         }
       }
     }
@@ -383,8 +429,10 @@ async function insertJsonRows(
   tableId: string,
   fields: BigQueryField[],
   rows: Array<Record<string, JsonValue>>,
+  signal: AbortSignal,
 ): Promise<void> {
   for (const batch of jsonRowBatches(rows)) {
+    throwIfAborted(signal);
     try {
       await client.query({
         query: insertJsonSql(config, tableId, fields),
@@ -403,12 +451,14 @@ async function mergeJsonRows(
   stream: ConfiguredStream,
   tableId: string,
   rows: Array<Record<string, JsonValue>>,
+  signal: AbortSignal,
 ): Promise<void> {
   const primaryKey = stream.primaryKey[0] ?? [];
   if (primaryKey.length === 0) {
     throw new ConnectorError("config", `stream ${stream.name}: deduplicated writes require a primary key`);
   }
   for (const batch of jsonRowBatches(rows)) {
+    throwIfAborted(signal);
     try {
       await client.query({
         query: mergeJsonSql(config, stream, tableId, primaryKey),
@@ -427,6 +477,7 @@ async function writeBatchSetBased(
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> {
+  throwIfAborted(ctx.signal);
   const client = clientFor(config, ctx);
   const tableId = bigQueryTableId(config, stream.name);
   const batchSize = Math.min(ctx.batchSize ?? config.batch_size, 10_000);
@@ -438,8 +489,9 @@ async function writeBatchSetBased(
   const rawFields = fieldsForTable(stream, "raw");
 
   for (const batch of chunk(records, batchSize)) {
+    throwIfAborted(ctx.signal);
     if (config.write_raw) {
-      await insertJsonRows(client, config, `_raw_${tableId}`, rawFields, batch.map(rawRow));
+      await insertJsonRows(client, config, `_raw_${tableId}`, rawFields, batch.map(rawRow), ctx.signal);
     }
 
     const normal = batch.filter((record) => record.meta?.deleted !== true);
@@ -447,16 +499,17 @@ async function writeBatchSetBased(
     const typed = normal.map((record) => typedRow(stream, record).row);
 
     if (dedupe) {
-      await mergeJsonRows(client, config, stream, tableId, typed);
+      await mergeJsonRows(client, config, stream, tableId, typed, ctx.signal);
       await insertJsonRows(
         client,
         config,
         `${tableId}__history`,
         historyFields,
         normal.map((record) => historyRow(stream, record)),
+        ctx.signal,
       );
     } else {
-      await insertJsonRows(client, config, tableId, typedFields, typed);
+      await insertJsonRows(client, config, tableId, typedFields, typed, ctx.signal);
     }
 
     if (deleted.length > 0 && primaryKey.length > 0 && deleteMode !== "ignore") {
@@ -467,13 +520,14 @@ async function writeBatchSetBased(
           stream,
           tableId,
           deleted.map((record) => typedRow(stream, record).row),
+          ctx.signal,
         );
       } else {
         const tombstones = deleted.map((record) => tombstoneRow(stream, record));
         if (dedupe) {
-          await mergeJsonRows(client, config, stream, tableId, tombstones);
+          await mergeJsonRows(client, config, stream, tableId, tombstones, ctx.signal);
         } else {
-          await insertJsonRows(client, config, tableId, typedFields, tombstones);
+          await insertJsonRows(client, config, tableId, typedFields, tombstones, ctx.signal);
         }
       }
     }
@@ -486,6 +540,7 @@ async function writeBatch(
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> {
+  throwIfAborted(ctx.signal);
   if (records.length === 0) return;
   const parsed = parseConfig(config);
   if (parsed.set_based_writes) {
@@ -500,13 +555,14 @@ async function finishStream(_config: JsonObject, _stream: ConfiguredStream, ctx:
 }
 
 async function clearStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> {
+  throwIfAborted(ctx.signal);
   const parsed = parseConfig(config);
   const client = clientFor(parsed, ctx);
   const tableId = bigQueryTableId(parsed, stream.name);
   try {
-    await truncate(client, parsed, tableId);
-    if (parsed.write_raw) await truncate(client, parsed, `_raw_${tableId}`);
-    await truncate(client, parsed, `${tableId}__history`);
+    await truncate(client, parsed, tableId, ctx.signal);
+    if (parsed.write_raw) await truncate(client, parsed, `_raw_${tableId}`, ctx.signal);
+    await truncate(client, parsed, `${tableId}__history`, ctx.signal);
   } finally {
     clientCache.delete(ctx);
   }
@@ -519,6 +575,7 @@ export const destinationBigQuery: DestinationConnector = {
   writeBatch,
   finishStream,
   clearStream,
+  resolveTarget,
 };
 
 export { destinationTableName };

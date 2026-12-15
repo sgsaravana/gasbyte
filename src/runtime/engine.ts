@@ -1,5 +1,5 @@
 import type { Db } from "../db/client.ts";
-import type { ConnectionBundle, JobRow, StreamConfigRow } from "../db/repo.ts";
+import type { ConnectionBundle, JobRow, LeaseFence, StreamConfigRow } from "../db/repo.ts";
 import {
   getConnectionBundle,
   loadSecrets,
@@ -53,6 +53,7 @@ export interface EngineDeps {
   blobs?: BlobStore;
   stateBlobThreshold?: number;
   piiSalt?: string;
+  fence?: LeaseFence;
   onProgress?: (progress: SyncProgress) => void;
   hooks?: {
     afterBatch?: (info: { stream: string; records: number; state: StreamState | null }) => Promise<void>;
@@ -168,15 +169,66 @@ export async function runSync(
 
     const states = await loadStates(deps.db, bundle.connection.id, deps.blobs);
     const requestedStreams = job.streams;
-    const selected = bundle.streams.filter(
+    const allSelected = bundle.streams.filter((row) => row.selected);
+    const selected = allSelected.filter(
       (row) =>
-        row.selected &&
-        (!requestedStreams ||
-          requestedStreams.some(
-            (entry) => entry.namespace === row.namespace && entry.stream === row.stream,
-          )),
+        !requestedStreams ||
+        requestedStreams.some(
+          (entry) => entry.namespace === row.namespace && entry.stream === row.stream,
+        ),
     );
     if (selected.length === 0) throw new ConnectorError("config", "connection has no selected streams");
+    const partialStreamRun = selected.length < allSelected.length;
+
+    const targets = selected.map((row): SyncTarget => {
+      const stream = streamFromRow(row);
+      validateConfiguredStream(stream);
+      const discovered = bundle.connection.discovered_catalog
+        ? findStream(bundle.connection.discovered_catalog, stream.namespace, stream.name)
+        : undefined;
+      if (discovered && !discovered.supportedReadModes.includes(stream.syncMode.read)) {
+        throw new ConnectorError("config", `source does not support ${stream.syncMode.read} for ${streamKey(stream.namespace, stream.name)}`);
+      }
+      return {
+        stream,
+        destination: destinationStream(stream),
+        columnRenames: stream.columnRenames ?? {},
+        hasColumnRenames: Object.keys(stream.columnRenames ?? {}).length > 0,
+        label: streamKey(stream.namespace, stream.name),
+        hashedFields: stream.hashedFields ?? [],
+      };
+    });
+
+    // Reject two streams that resolve to the same destination before any truncate or write.
+    if (destination.resolveTarget) {
+      const seenTargets = new Map<string, string>();
+      for (const target of targets) {
+        const resolvedTarget = destination.resolveTarget(resolved.destinationConfig, target.destination);
+        const previous = seenTargets.get(resolvedTarget);
+        if (previous !== undefined) {
+          throw new ConnectorError(
+            "config",
+            `streams ${previous} and ${target.label} both resolve to destination target "${resolvedTarget}"`,
+          );
+        }
+        seenTargets.set(resolvedTarget, target.label);
+      }
+    }
+
+    const piiSalt = deps.piiSalt ?? process.env.GASBYTE_PII_SALT ?? bundle.connection.workspace_id;
+
+    // Overwrite truncates at beginStream, so a resumed full refresh would leave a hole.
+    // Restart such streams from the beginning on every attempt.
+    const streamStates = new Map(states);
+    for (const target of targets) {
+      if (
+        target.stream.syncMode.read === "full_refresh" &&
+        (target.stream.syncMode.write === "overwrite" ||
+          target.stream.syncMode.write === "overwrite_deduped")
+      ) {
+        streamStates.delete(streamDisplayName(target.stream));
+      }
+    }
 
     const requestedStreamConcurrency =
       deps.streamConcurrency ?? Number(process.env.GASBYTE_STREAM_CONCURRENCY ?? 4);
@@ -207,8 +259,8 @@ export async function runSync(
     const streamSignal = AbortSignal.any([signal, streamAbort.signal]);
     let failedError: unknown;
 
-    const runTargets = async (rows: StreamConfigRow[]): Promise<void> => {
-      const labels = rows.map((row) => streamKey(row.namespace, row.stream));
+    const runTargets = async (targets: SyncTarget[]): Promise<void> => {
+      const labels = targets.map((target) => target.label);
       const begun: SyncTarget[] = [];
       const ctx: ConnectorContext = {
         signal: streamSignal,
@@ -218,40 +270,6 @@ export async function runSync(
       };
       try {
         if (streamSignal.aborted) throw new CancelledError();
-        const targets = rows.map((row): SyncTarget => {
-          const stream = streamFromRow(row);
-          validateConfiguredStream(stream);
-          const discovered = bundle.connection.discovered_catalog
-            ? findStream(bundle.connection.discovered_catalog, stream.namespace, stream.name)
-            : undefined;
-          if (discovered && !discovered.supportedReadModes.includes(stream.syncMode.read)) {
-            throw new ConnectorError("config", `source does not support ${stream.syncMode.read} for ${streamKey(stream.namespace, stream.name)}`);
-          }
-          return {
-            stream,
-            destination: destinationStream(stream),
-            columnRenames: stream.columnRenames ?? {},
-            hasColumnRenames: Object.keys(stream.columnRenames ?? {}).length > 0,
-            label: streamKey(stream.namespace, stream.name),
-            hashedFields: stream.hashedFields ?? [],
-          };
-        });
-
-        const piiSalt = deps.piiSalt ?? process.env.GASBYTE_PII_SALT ?? bundle.connection.workspace_id;
-
-        // Overwrite truncates at beginStream, so a resumed full refresh would leave a hole.
-        // Restart such streams from the beginning on every attempt.
-        const streamStates = new Map(states);
-        for (const target of targets) {
-          if (
-            target.stream.syncMode.read === "full_refresh" &&
-            (target.stream.syncMode.write === "overwrite" ||
-              target.stream.syncMode.write === "overwrite_deduped")
-          ) {
-            streamStates.delete(streamDisplayName(target.stream));
-          }
-        }
-
         for (const target of targets) {
           if (streamSignal.aborted) throw new CancelledError();
           const streamState = streamStates.get(streamDisplayName(target.stream));
@@ -283,7 +301,7 @@ export async function runSync(
             "INFO",
             `stream ${target.label}: starting ${target.stream.syncMode.read}/${target.stream.syncMode.write} (${totalText})`,
           );
-          await destination.beginStream(resolved.destinationConfig, target.destination, ctx);
+          await destination.beginStream(resolved.destinationConfig, target.destination, ctx, { reset: true });
           begun.push(target);
         }
 
@@ -327,7 +345,7 @@ export async function runSync(
             );
             // Re-run DDL so new columns exist before this transaction's records land.
             target.destination = destinationStream(stream);
-            await destination.beginStream(resolved.destinationConfig, target.destination, ctx);
+            await destination.beginStream(resolved.destinationConfig, target.destination, ctx, { reset: false });
             send("INFO", `stream ${label}: schema evolved`);
           }
           if (batch.records.length > 0) {
@@ -353,6 +371,7 @@ export async function runSync(
             await saveState(deps.db, bundle.connection.id, stream.namespace, stream.name, batch.state, {
               blobs: deps.blobs,
               thresholdBytes: deps.stateBlobThreshold,
+              fence: deps.fence,
             });
             states.set(streamDisplayName(stream), batch.state);
             await ctx.onStateCommitted?.(batch.state);
@@ -399,62 +418,83 @@ export async function runSync(
     // A CDC read consumes one logical replication slot per connection, so its streams
     // are read together. Other sources keep per-stream concurrency.
     if (source.spec.capabilities.cdc) {
-      await runTargets(selected);
+      await runTargets(targets);
     } else {
-      await mapLimit(selected, streamConcurrency, (row) => runTargets([row]));
+      await mapLimit(targets, streamConcurrency, (target) => runTargets([target]));
     }
     if (failedError) throw failedError;
     if (signal.aborted) throw new CancelledError();
 
+    const postgresDestination = bundle.destination.connector === "destination-postgres";
     let transformations: TransformRunSummary | undefined;
-    try {
-      transformations = await runTransforms(
-        { db: deps.db },
-        {
-          workspaceId: job.workspace_id,
-          connectionId: bundle.connection.id,
-          jobId: job.id,
-          destinationConfig: resolved.destinationConfig,
-          signal,
-          log: send,
-        },
+    if (!postgresDestination) {
+      send(
+        "WARN",
+        `transforms skipped: destination "${bundle.destination.connector}" is not supported (requires destination-postgres)`,
       );
-      if (transformations.run) {
-        send(
-          transformations.run.status === "succeeded" ? "INFO" : "WARN",
-          `transforms ${transformations.run.status}: ${transformations.succeeded} succeeded, ${transformations.failed} failed, ${transformations.skipped} skipped`,
+    } else if (partialStreamRun) {
+      send("WARN", "transforms skipped: partial stream selection");
+    } else {
+      try {
+        transformations = await runTransforms(
+          { db: deps.db },
+          {
+            workspaceId: job.workspace_id,
+            connectionId: bundle.connection.id,
+            jobId: job.id,
+            destinationConfig: resolved.destinationConfig,
+            signal,
+            log: send,
+          },
         );
+        if (transformations.run) {
+          send(
+            transformations.run.status === "succeeded" ? "INFO" : "WARN",
+            `transforms ${transformations.run.status}: ${transformations.succeeded} succeeded, ${transformations.failed} failed, ${transformations.skipped} skipped`,
+          );
+        }
+      } catch (error) {
+        if (isCancelled(error)) throw error;
+        // Transform failures are reported separately and never fail the data load.
+        send("WARN", `transform execution failed: ${publicError(error)}`);
       }
-    } catch (error) {
-      if (isCancelled(error)) throw error;
-      // Transform failures are reported separately and never fail the data load.
-      send("WARN", `transform execution failed: ${publicError(error)}`);
     }
 
     if (signal.aborted) throw new CancelledError();
 
     let quality: QualityRunSummary | undefined;
-    try {
-      quality = await runQualityChecks(
-        { db: deps.db, log: send },
-        {
-          workspaceId: job.workspace_id,
-          connectionId: bundle.connection.id,
-          jobId: job.id,
-          destinationConfig: resolved.destinationConfig,
-          streams: selected.map((row) => ({ namespace: row.namespace, stream: row.stream })),
-          signal,
-        },
+    if (!postgresDestination) {
+      send(
+        "WARN",
+        `quality checks skipped: destination "${bundle.destination.connector}" is not supported (requires destination-postgres)`,
       );
-      if (quality.checks > 0) {
-        send(
-          quality.failed > 0 || quality.errors > 0 ? "WARN" : "INFO",
-          `quality checks: ${quality.passed} passed, ${quality.failed} failed, ${quality.errors} errors`,
+    } else {
+      try {
+        quality = await runQualityChecks(
+          { db: deps.db, log: send },
+          {
+            workspaceId: job.workspace_id,
+            connectionId: bundle.connection.id,
+            jobId: job.id,
+            destinationConfig: resolved.destinationConfig,
+            streams: selected.map((row) => ({
+              namespace: row.namespace,
+              stream: row.stream,
+              columnRenames: row.column_renames ?? {},
+            })),
+            signal,
+          },
         );
+        if (quality.checks > 0) {
+          send(
+            quality.failed > 0 || quality.errors > 0 ? "WARN" : "INFO",
+            `quality checks: ${quality.passed} passed, ${quality.failed} failed, ${quality.errors} errors`,
+          );
+        }
+      } catch (error) {
+        if (isCancelled(error)) throw error;
+        send("WARN", `quality checks failed to run: ${publicError(error)}`);
       }
-    } catch (error) {
-      if (isCancelled(error)) throw error;
-      send("WARN", `quality checks failed to run: ${publicError(error)}`);
     }
 
     if (signal.aborted) throw new CancelledError();
