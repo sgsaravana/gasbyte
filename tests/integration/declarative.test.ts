@@ -18,6 +18,7 @@ let env: TestEnv;
 let mock: Server<undefined>;
 let api: FastifyInstance;
 let baseUrl: string;
+const previousPrivateNetwork = process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
 
 const users = Array.from({ length: 5 }, (_, index) => ({
   id: index + 1,
@@ -55,6 +56,7 @@ function config(): Record<string, string> {
 
 describe("declarative connector (YAML CDK)", () => {
   beforeAll(async () => {
+    process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = "true";
     env = await startEnv();
     await seedItems(env, 1, 0);
     mock = Bun.serve({
@@ -88,6 +90,8 @@ describe("declarative connector (YAML CDK)", () => {
     await api?.close();
     mock?.stop(true);
     await env?.stop();
+    if (previousPrivateNetwork === undefined) delete process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
+    else process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = previousPrivateNetwork;
   });
 
   it("validates manifests and enforces version rules", async () => {

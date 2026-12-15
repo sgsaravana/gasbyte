@@ -265,10 +265,6 @@ export async function authenticateRequest(
     return { auth: { role: roleForPrincipal(config, principal), actor: principal } };
   }
 
-  if (!envToken) {
-    // Local/dev mode: no token configured means full access. Never set this in production.
-    return { auth: { role: "admin", actor: "dev" } };
-  }
   const auth = await authenticate(db, envToken, input.bearerToken);
   return auth ? { auth } : { auth: null, error: "invalid or missing API token" };
 }
@@ -283,5 +279,12 @@ export function requiredRole(method: string, url: string): Role {
     return "admin";
   }
   if (method === "GET" || method === "HEAD") return "viewer";
+  // Transform models execute arbitrary SQL with destination credentials.
+  if (
+    /^\/api\/connections\/[^/]+\/transforms(?:\/run)?$/.test(path) ||
+    /^\/api\/transforms\/[^/]+$/.test(path)
+  ) {
+    return "admin";
+  }
   return "editor";
 }

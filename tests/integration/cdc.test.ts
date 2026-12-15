@@ -278,4 +278,25 @@ describe("Postgres logical CDC", () => {
     );
     expect(Number(counts.rows[0]!.destination)).toBe(Number(counts.rows[0]!.source));
   }, 60_000);
+
+  it("advances the replication slot confirmed flush LSN after committed streaming", async () => {
+    const initial = await sync();
+    expect(initial.status).toBe("succeeded");
+    const slotLsn = async (): Promise<string> => {
+      const result = await env.db.query<{ lsn: string }>(
+        "select confirmed_flush_lsn::text as lsn from pg_replication_slots where slot_name = 'slot_cdc_test'",
+      );
+      return result.rows[0]!.lsn;
+    };
+    const parseLsn = (lsn: string): bigint => {
+      const [high, low] = lsn.split("/");
+      return (BigInt(`0x${high ?? "0"}`) << 32n) + BigInt(`0x${low ?? "0"}`);
+    };
+    const before = await slotLsn();
+    await writer.query("insert into src.cdc_users (id, name) values (250, 'slot-ack')");
+    const streamed = await sync();
+    expect(streamed.status).toBe("succeeded");
+    const after = await slotLsn();
+    expect(parseLsn(after)).toBeGreaterThan(parseLsn(before));
+  }, 60_000);
 });

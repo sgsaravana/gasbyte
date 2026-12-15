@@ -16,6 +16,7 @@ import type {
 import { CancelledError, ConnectorError, errorMessage } from "../core/errors.ts";
 import { pickFields, toJsonObject } from "../core/json.ts";
 import { streamKey } from "../core/types.ts";
+import { assertSafeOutboundUrl, connectorAllowsPrivateNetwork } from "../core/egress.ts";
 
 const streamSchema = z.object({
   name: z.string().min(1),
@@ -212,6 +213,10 @@ async function fetchJson(
   stream: HttpStream,
   ctx: ConnectorContext,
 ): Promise<JsonValue> {
+  await assertSafeOutboundUrl(url, {
+    allowPrivateNetwork: connectorAllowsPrivateNetwork(),
+    label: "HTTP source URL",
+  });
   let lastError: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     if (ctx.signal.aborted) throw new CancelledError();
@@ -221,6 +226,7 @@ async function fetchJson(
       response = await fetch(url, {
         method: "GET",
         headers: { accept: "application/json", ...config.headers, ...authHeaders(config) },
+        redirect: "manual",
         signal,
       });
     } catch (error) {
@@ -228,6 +234,10 @@ async function fetchJson(
       if (ctx.signal.aborted) throw new CancelledError();
       await new Promise((resolve) => setTimeout(resolve, 250 * 2 ** attempt));
       continue;
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ConnectorError("config", `HTTP redirects are not followed for ${stream.name}`);
     }
     if (response.status === 429 || response.status >= 500) {
       lastError = new Error(`HTTP ${response.status} for ${url.pathname}`);
@@ -256,10 +266,6 @@ async function fetchJson(
 function pageUrl(config: HttpConfig, stream: HttpStream, state: { page: number; offset: number }): URL {
   const base = config.base_url.endsWith("/") ? config.base_url : `${config.base_url}/`;
   const url = new URL(stream.path.replace(/^\//, ""), base);
-  for (const [key, value] of Object.entries(config.headers)) {
-    if (key.toLowerCase() === "host") continue;
-    url.searchParams.set(key, value);
-  }
   const pagination = config.pagination;
   if (pagination.type === "page") {
     url.searchParams.set(pagination.param, String(state.page));

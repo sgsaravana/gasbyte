@@ -15,6 +15,8 @@ export interface EncryptedValue {
 }
 
 const KEY_BYTES = 32;
+/** Shipped example value; rejected so an unedited .env cannot encrypt workspace secrets. */
+const PLACEHOLDER_SECRET_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 export class SecretBox {
   private readonly key: Buffer;
@@ -28,6 +30,9 @@ export class SecretBox {
     const dataDir = options.dataDir ?? env.GASBYTE_DATA_DIR ?? "data";
     const configured = env.GASBYTE_SECRET_KEY;
     if (configured) {
+      if (configured.trim().toLowerCase() === PLACEHOLDER_SECRET_KEY) {
+        throw new Error("GASBYTE_SECRET_KEY uses the shipped example value; generate a new key with: openssl rand -base64 32");
+      }
       const key = parseKey(configured);
       return new SecretBox(key);
     }
@@ -80,6 +85,14 @@ export const SECRET_PREFIX = "secret://";
 
 export function isSecretRef(value: JsonValue): value is string {
   return typeof value === "string" && value.startsWith(SECRET_PREFIX);
+}
+
+/** True when a config tree contains at least one `secret://` reference. */
+export function containsSecretRef(value: JsonValue): boolean {
+  if (typeof value === "string") return value.startsWith(SECRET_PREFIX);
+  if (Array.isArray(value)) return value.some(containsSecretRef);
+  if (value !== null && typeof value === "object") return Object.values(value).some(containsSecretRef);
+  return false;
 }
 
 /** Replace every `secret://key` string in a config tree with its value. */

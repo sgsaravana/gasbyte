@@ -117,7 +117,7 @@ reference `secret://gcp-bigquery`.
 For automation, the same secret can be created through the API:
 
 ```bash
-export GASBYTE_API_TOKEN=dev-token-change-me   # match .env / compose
+export GASBYTE_API_TOKEN="<token from .env or data/api_token>"
 
 jq -Rs '{key:"gcp-bigquery", name:"BigQuery service account", kind:"json", value:.}' ./gasbyte-bigquery-key.json \
   | curl -fsS -X POST http://localhost:3000/api/secrets \

@@ -33,6 +33,9 @@ const runtime = await bootstrap({
   GASBYTE_DATA_DIR: join(dir, "data"),
 });
 
+const secretBox = runtime.secretBox;
+const apiToken = runtime.apiToken;
+if (!secretBox || !apiToken) throw new Error("demo bootstrap did not create a secret box and token");
 await runtime.db.query("create schema if not exists src");
 await runtime.db.query(`
   create table src.events (
@@ -50,9 +53,9 @@ await runtime.db.query(`
 
 const app = await buildServer({
   db: runtime.db,
-  secretBox: runtime.secretBox,
+  secretBox,
   workspaceId: runtime.workspace.id,
-  apiToken: runtime.apiToken,
+  apiToken,
   auth: authConfigFromEnv(process.env),
   webRoot: join(process.cwd(), "web/dist"),
 });
@@ -61,14 +64,14 @@ await app.listen({ port, host: "127.0.0.1" });
 let stopping = false;
 void runWorker({
   db: runtime.db,
-  secretBox: runtime.secretBox,
+  secretBox,
   pollMs: 250,
   batchSize: 25,
   logToConsole: false,
   shouldStop: () => stopping,
 });
 
-console.log(JSON.stringify({ level: "INFO", msg: "demo ready", url: `http://127.0.0.1:${port}`, token: runtime.apiToken }));
+console.log(JSON.stringify({ level: "INFO", msg: "demo ready", url: `http://127.0.0.1:${port}`, token: apiToken }));
 
 const shutdown = async (): Promise<void> => {
   stopping = true;

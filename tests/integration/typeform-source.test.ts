@@ -79,6 +79,7 @@ const responses: Record<string, JsonObject[]> = {
 let server: Bun.Server<undefined>;
 let baseUrl: string;
 let requests: string[] = [];
+const previousPrivateNetwork = process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
 
 function config(extra: Record<string, unknown> = {}): JsonObject {
   return {
@@ -121,6 +122,7 @@ async function readBatches(stream: ConfiguredStream, state?: StreamState) {
 
 describe("Typeform source", () => {
   beforeAll(() => {
+    process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = "true";
     server = Bun.serve({
       port: 0,
       fetch(request) {
@@ -179,6 +181,8 @@ describe("Typeform source", () => {
 
   afterAll(() => {
     server?.stop(true);
+    if (previousPrivateNetwork === undefined) delete process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
+    else process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = previousPrivateNetwork;
   });
 
   it("checks the personal access token", async () => {

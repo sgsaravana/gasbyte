@@ -17,6 +17,7 @@ import type {
 import { CancelledError, ConnectorError, errorMessage } from "../core/errors.ts";
 import { pickFields, toJsonValue } from "../core/json.ts";
 import { streamKey } from "../core/types.ts";
+import { assertSafeOutboundUrl, connectorAllowsPrivateNetwork, sameOrigin } from "../core/egress.ts";
 
 const FORMS_PAGE_SIZE = 200;
 const DEFAULT_BASE_URL = "https://api.typeform.com";
@@ -280,7 +281,8 @@ function responsesUrl(config: TypeformConfig, form: TypeformForm): URL {
   const fallback = apiUrl(config, `/forms/${encodeURIComponent(form.id)}/responses`);
   if (!form.responsesUrl) return fallback;
   try {
-    return new URL(form.responsesUrl, config.base_url);
+    const candidate = new URL(form.responsesUrl, config.base_url);
+    return sameOrigin(candidate, new URL(config.base_url)) ? candidate : fallback;
   } catch {
     return fallback;
   }
@@ -405,6 +407,10 @@ async function requestJson(
   ctx: ConnectorContext,
   throttle: Throttle,
 ): Promise<JsonValue> {
+  await assertSafeOutboundUrl(url, {
+    allowPrivateNetwork: connectorAllowsPrivateNetwork(),
+    label: "Typeform API URL",
+  });
   let lastError: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     if (ctx.signal.aborted) throw new CancelledError();
@@ -415,6 +421,7 @@ async function requestJson(
       response = await fetch(url, {
         method: "GET",
         headers: { accept: "application/json", authorization: `Bearer ${config.token}` },
+        redirect: "manual",
         signal,
       });
     } catch (error) {
@@ -423,6 +430,10 @@ async function requestJson(
       if (attempt === 3) break;
       await delay(500 * 2 ** attempt, ctx.signal);
       continue;
+    }
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ConnectorError("config", "Typeform redirects are not followed");
     }
     if (response.status === 401) {
       throw new ConnectorError(

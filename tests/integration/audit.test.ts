@@ -4,7 +4,7 @@ import type { Db } from "../../src/db/client.ts";
 import type { TestEnv } from "../helpers/env.ts";
 import { startEnv } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
-import { hashToken } from "../../src/api/auth.ts";
+import { hashToken, requiredRole } from "../../src/api/auth.ts";
 import { auditActionName, isAuditExempt } from "../../src/api/audit.ts";
 import { createApiToken } from "../../src/db/repo.ts";
 
@@ -365,6 +365,125 @@ describe("audit logging", () => {
     }
   });
 
+  it("requires admin for secret references, Singer, private webhooks, and redacts viewer configs", async () => {
+    const secret = await app.inject({
+      method: "POST",
+      url: "/api/secrets",
+      headers: auth,
+      payload: { key: "hook-url", value: "https://example.test/hook" },
+    });
+    expect(secret.statusCode).toBe(201);
+
+    const editorSecretSource = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: editorAuth,
+      payload: {
+        name: "editor-secret-source",
+        connector: "source-postgres",
+        config: { url: "secret://hook-url", schemas: ["src"] },
+      },
+    });
+    expect(editorSecretSource.statusCode).toBe(403);
+
+    const editorSecretCheck = await app.inject({
+      method: "POST",
+      url: "/api/connectors/source-http/check",
+      headers: editorAuth,
+      payload: {
+        config: {
+          base_url: "https://attacker.example",
+          auth: { type: "bearer", token: "secret://hook-url" },
+          streams: [{ name: "x", path: "/x", records: "$[*]" }],
+        },
+      },
+    });
+    expect(editorSecretCheck.statusCode).toBe(403);
+
+    const editorTriggerSecret = await app.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: editorAuth,
+      payload: { name: "editor-secret-trigger", url: "secret://hook-url" },
+    });
+    expect(editorTriggerSecret.statusCode).toBe(403);
+
+    const adminTriggerSecret = await app.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: auth,
+      payload: { name: "admin-secret-trigger", url: "secret://hook-url" },
+    });
+    expect(adminTriggerSecret.statusCode).toBe(201);
+
+    const editorTokenSecretTrigger = await app.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: editorAuth,
+      payload: {
+        name: "editor-token-secret-trigger",
+        url: "https://example.test/hook",
+        config: { token: { secret: "hook-url" } },
+      },
+    });
+    expect(editorTokenSecretTrigger.statusCode).toBe(403);
+
+    const editorPrivateTrigger = await app.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: editorAuth,
+      payload: {
+        name: "editor-private-trigger",
+        url: "https://example.test/hook",
+        allow_private_network: true,
+      },
+    });
+    expect(editorPrivateTrigger.statusCode).toBe(403);
+
+    const adminPrivateTrigger = await app.inject({
+      method: "POST",
+      url: "/api/triggers",
+      headers: auth,
+      payload: {
+        name: "admin-private-trigger",
+        url: "https://example.test/hook",
+        allow_private_network: true,
+      },
+    });
+    expect(adminPrivateTrigger.statusCode).toBe(201);
+
+    const editorSinger = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: editorAuth,
+      payload: { name: "editor-singer", connector: "source-singer", config: { command: "/bin/true" } },
+    });
+    expect(editorSinger.statusCode).toBe(403);
+
+    const inlineSource = await app.inject({
+      method: "POST",
+      url: "/api/sources",
+      headers: auth,
+      payload: {
+        name: "inline-credentials-source",
+        connector: "source-postgres",
+        config: {
+          url: "postgres://reader:supersecret@db.example.test:5432/app",
+          schemas: ["src"],
+        },
+      },
+    });
+    expect(inlineSource.statusCode).toBe(201);
+
+    const viewerList = await app.inject({ method: "GET", url: "/api/sources", headers: viewerAuth });
+    expect(viewerList.statusCode).toBe(200);
+    expect(viewerList.body).not.toContain("supersecret");
+    expect(viewerList.body).toContain("[REDACTED]");
+
+    const adminList = await app.inject({ method: "GET", url: "/api/sources", headers: auth });
+    expect(adminList.body).toContain("supersecret");
+  });
+
   it("enforces viewer, editor, and admin roles on every registered API route", async () => {
     const routes = registeredApiRoutes();
     expect(routes.length).toBeGreaterThanOrEqual(60);
@@ -372,8 +491,7 @@ describe("audit logging", () => {
     for (const { method, path } of routes) {
       // Public inbound webhooks authenticate with their own bearer token, not API roles.
       if (path.startsWith("/api/inbound/")) continue;
-      const adminRoute =
-        path.startsWith("/api/tokens") || path.startsWith("/api/audit") || path.startsWith("/api/backup");
+      const adminRoute = requiredRole(method, path) === "admin";
       const viewerResponse = await probe(method, path, viewerAuth);
       const editorResponse = await probe(method, path, editorAuth);
       const adminResponse = await probe(method, path, auth);

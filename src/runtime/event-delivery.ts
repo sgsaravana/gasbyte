@@ -1,6 +1,4 @@
 import { createHmac } from "node:crypto";
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import { gzipSync } from "node:zlib";
 import type { Db } from "../db/client.ts";
 import type { DeliveryContext } from "../db/event-repo.ts";
@@ -11,6 +9,7 @@ import { VERSION } from "../core/version.ts";
 import { normalizePrefix, type ObjectStore } from "../connectors/object-storage.ts";
 import { createS3Store, parseS3Config } from "../connectors/destination-s3.ts";
 import { createGcsStore, parseGcsConfig } from "../connectors/destination-gcs.ts";
+import { BlockedTargetError, assertSafeOutboundUrl } from "../core/egress.ts";
 
 export interface DeliveryDeps {
   db: Db;
@@ -258,70 +257,6 @@ export function buildDeliveryBody(ctx: DeliveryContext): string {
   return JSON.stringify(envelope);
 }
 
-function isBlockedV4(address: string): boolean {
-  const parts = address.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return true;
-  }
-  const [a, b, c] = [parts[0]!, parts[1]!, parts[2]!];
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 192 && b === 0 && c === 2) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
-  );
-}
-
-function isBlockedAddress(address: string): boolean {
-  const version = isIP(address);
-  if (version === 4) return isBlockedV4(address);
-  if (version === 6) {
-    const normalized = address.toLowerCase();
-    if (normalized.startsWith("::ffff:")) {
-      return isBlockedV4(normalized.slice("::ffff:".length));
-    }
-    return (
-      normalized === "::" ||
-      normalized === "::1" ||
-      normalized.startsWith("fc") ||
-      normalized.startsWith("fd") ||
-      normalized.startsWith("fe8") ||
-      normalized.startsWith("fe9") ||
-      normalized.startsWith("fea") ||
-      normalized.startsWith("feb")
-    );
-  }
-  return true;
-}
-
-class BlockedTargetError extends Error {}
-
-async function assertSafeTarget(rawUrl: string, allowPrivate: boolean): Promise<void> {
-  const url = new URL(rawUrl);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new BlockedTargetError("webhook url must be http(s)");
-  }
-  if (allowPrivate) return;
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (isIP(host)) {
-    if (isBlockedAddress(host)) throw new BlockedTargetError(`blocked private webhook address ${host}`);
-    return;
-  }
-  const addresses = await lookup(host, { all: true, verbatim: true });
-  if (addresses.length === 0) throw new Error(`webhook host ${host} did not resolve`);
-  for (const entry of addresses) {
-    if (isBlockedAddress(entry.address)) {
-      throw new BlockedTargetError(`blocked private webhook address ${entry.address}`);
-    }
-  }
-}
-
 async function buildRequest(deps: DeliveryDeps, ctx: DeliveryContext): Promise<WebhookRequest> {
   const workspaceId = ctx.event_workspace_id;
   const config = ctx.trigger_config ?? {};
@@ -532,7 +467,10 @@ export async function deliverEvent(deps: DeliveryDeps, ctx: DeliveryContext): Pr
   }
 
   try {
-    await assertSafeTarget(request.url, ctx.trigger_allow_private_network);
+    await assertSafeOutboundUrl(request.url, {
+      allowPrivateNetwork: ctx.trigger_allow_private_network,
+      label: "webhook url",
+    });
   } catch (error) {
     return {
       ok: false,

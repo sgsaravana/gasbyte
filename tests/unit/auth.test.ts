@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { Db } from "../../src/db/client.ts";
+import { SecretBox } from "../../src/core/crypto.ts";
+import { mysqlConnectionOptions } from "../../src/connectors/mysql/common.ts";
 import {
   ProxyAllowlist,
   authConfigFromEnv,
@@ -143,15 +145,35 @@ describe("request authentication", () => {
     expect(allowed.auth).toEqual({ role: "admin", actor: "env-token" });
   });
 
+  it("rejects the shipped placeholder encryption key", () => {
+    expect(() =>
+      SecretBox.fromEnvironment({
+        env: {
+          GASBYTE_SECRET_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        },
+        dataDir: "/tmp/unused-gasbyte-test",
+      }),
+    ).toThrow(/example value/);
+  });
+
+  it("enforces TLS certificate verification when SSL is enabled", () => {
+    const options = mysqlConnectionOptions({
+      host: "127.0.0.1",
+      database: "app",
+      user: "reader",
+      ssl: true,
+    });
+    expect(options.ssl).toEqual({ rejectUnauthorized: true });
+  });
+
   it("preserves token and disabled modes", async () => {
     const tokenConfig = authConfigFromEnv({});
     expect(
       (await authenticateRequest(db, "env-token", tokenConfig, { bearerToken: "env-token" })).auth,
     ).toEqual({ role: "admin", actor: "env-token" });
-    expect((await authenticateRequest(db, undefined, tokenConfig, {})).auth).toEqual({
-      role: "admin",
-      actor: "dev",
-    });
+    const missingToken = await authenticateRequest(db, undefined, tokenConfig, {});
+    expect(missingToken.auth).toBeNull();
+    expect(missingToken.error).toMatch(/API token/);
 
     const noneConfig = authConfigFromEnv({ GASBYTE_AUTH_MODE: "none" });
     expect((await authenticateRequest(db, "env-token", noneConfig, {})).auth).toEqual({

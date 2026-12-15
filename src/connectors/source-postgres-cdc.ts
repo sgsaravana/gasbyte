@@ -79,14 +79,15 @@ function lsnToBigInt(lsn: string): bigint {
 }
 
 function replicationClientConfig(config: CdcConfig): Record<string, unknown> {
-  if (config.url) return { connectionString: config.url };
+  const ssl = config.ssl ? { rejectUnauthorized: true } : undefined;
+  if (config.url) return { connectionString: config.url, ...(ssl ? { ssl } : {}) };
   return {
     host: config.host,
     port: config.port,
     database: config.database,
     user: config.user,
     password: config.password,
-    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+    ssl,
   };
 }
 
@@ -301,6 +302,8 @@ interface QueuedMessage {
   message: Pgoutput.Message;
 }
 
+const MAX_QUEUED_MESSAGES = 10_000;
+
 async function* streamChanges(
   config: CdcConfig,
   streams: ConfiguredStream[],
@@ -310,13 +313,15 @@ async function* streamChanges(
   const byKey = new Map(streams.map((stream) => [streamKey(stream.namespace, stream.name), stream]));
   const service = new LogicalReplicationService(replicationClientConfig(config), {
     acknowledge: { auto: false, timeoutSeconds: 0 },
-    flowControl: { enabled: false },
+    flowControl: { enabled: true },
   });
   const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: [config.publication] });
   const queue: QueuedMessage[] = [];
+  const capacityWaiters: Array<() => void> = [];
   let notify: (() => void) | null = null;
   let failure: Error | null = null;
   let started = false;
+  let stopped = false;
 
   const wake = (): void => {
     notify?.();
@@ -326,7 +331,13 @@ async function* streamChanges(
     started = true;
     wake();
   });
-  service.on("data", (lsn: string, message: Pgoutput.Message) => {
+  service.on("data", async (lsn: string, message: Pgoutput.Message) => {
+    while (queue.length >= MAX_QUEUED_MESSAGES && !stopped && !ctx.signal.aborted) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      capacityWaiters.push(resolve);
+      await promise;
+    }
+    if (stopped || ctx.signal.aborted) return;
     queue.push({ lsn, message });
     wake();
   });
@@ -347,11 +358,11 @@ async function* streamChanges(
   let lastActivity = Date.now();
   let committedLsn = "";
   let lastLagSeconds = 0;
-  let stopped = false;
 
   const stop = async (): Promise<void> => {
     if (stopped) return;
     stopped = true;
+    while (capacityWaiters.length > 0) capacityWaiters.shift()!();
     await service.stop().catch(() => undefined);
   };
 
@@ -377,6 +388,7 @@ async function* streamChanges(
 
       lastActivity = Date.now();
       const { lsn, message } = queue.shift()!;
+      capacityWaiters.shift()?.();
 
       if (message.tag === "relation") {
         const stream = byKey.get(streamKey(message.schema, message.name));
@@ -459,6 +471,10 @@ async function* streamChanges(
             stats: { lsn: commitLsn, lagSeconds, slot: config.slot },
           };
         }
+        // All yields for this commit have been consumed by the engine at this point:
+        // the generator only resumes after each yielded batch's destination write and
+        // state checkpoint succeed. Confirm the slot position before continuing.
+        await service.acknowledge(commitLsn);
         committedLsn = commitLsn;
         lastLagSeconds = lagSeconds;
         if (lsnToBigInt(committedLsn) >= target) {

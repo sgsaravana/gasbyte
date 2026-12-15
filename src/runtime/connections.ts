@@ -142,7 +142,10 @@ export async function checkConnection(
         name: bundle.destination.name,
       });
     }
-    return { source: sourceCheck, destination: destinationCheck };
+    return {
+      source: { ...sourceCheck, message: redact(sourceCheck.message, secretValues) },
+      destination: { ...destinationCheck, message: redact(destinationCheck.message, secretValues) },
+    };
   } catch (error) {
     log?.(`connection check failed: ${redact(publicError(error), secretValues)}`);
     throw error;
@@ -283,7 +286,10 @@ export async function createConnectionFromSelection(
 
   const destinationCheck = await destinationConnector.check(destinationConfig);
   if (destinationCheck.status !== "SUCCEEDED") {
-    throw new ConnectorError("config", `destination check failed: ${destinationCheck.message}`);
+    throw new ConnectorError(
+      "config",
+      redact(`destination check failed: ${destinationCheck.message}`, secretValues),
+    );
   }
 
   let catalog: Catalog;

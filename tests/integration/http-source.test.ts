@@ -11,6 +11,7 @@ const records = Array.from({ length: 5 }, (_, index) => ({
 
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl: string;
+const previousPrivateNetwork = process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
 
 const config = () => ({
   base_url: baseUrl,
@@ -64,6 +65,7 @@ async function* readAll(
 
 describe("HTTP source", () => {
   beforeAll(() => {
+    process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = "true";
     server = Bun.serve({
       port: 0,
       fetch(request) {
@@ -82,6 +84,8 @@ describe("HTTP source", () => {
 
   afterAll(() => {
     server?.stop(true);
+    if (previousPrivateNetwork === undefined) delete process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
+    else process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = previousPrivateNetwork;
   });
 
   it("discovers a schema by sampling the first page", async () => {
@@ -115,5 +119,16 @@ describe("HTTP source", () => {
       max_pages: 1,
     });
     expect(bad.status).toBe("FAILED");
+  });
+
+  it("blocks loopback targets unless private connector networking is enabled", async () => {
+    delete process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
+    try {
+      const blocked = await sourceHttp.check({ ...config(), max_pages: 1 });
+      expect(blocked.status).toBe("FAILED");
+      expect(blocked.message).toMatch(/blocked private/);
+    } finally {
+      process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = "true";
+    }
   });
 });

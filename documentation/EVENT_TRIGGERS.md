@@ -336,7 +336,7 @@ A trigger definition is a row with the following logical fields. Storage uses ex
 | `payload_format` | text | `cloudevents` for new, `legacy_alert` for migrated | Envelope contract |
 | `timeout_ms` | integer | `10000` | Per-attempt request timeout, clamped 1–30 s; the 60 s delivery lock is longer than the maximum |
 | `max_attempts` | integer | `8` | Delivery attempts before dead |
-| `allow_private_network` | boolean | `false` for new, `true` for migrated | SSRF policy exception |
+| `allow_private_network` | boolean | `false` for new, `true` for migrated | SSRF policy exception; only admins may create, edit, test, replay, or bind private-network triggers |
 | `enabled` | boolean | `true` | Dispatch switch |
 | `disabled_reason` | text | null | Set by dispatcher or operator |
 | `created_by` | text | null | Audit attribution |

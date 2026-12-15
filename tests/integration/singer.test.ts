@@ -74,6 +74,42 @@ describe("Singer tap adapter", () => {
     expect(result.checks.find((check) => check.name === "incremental-state")?.ok).toBe(true);
   }, 60_000);
 
+  it("does not inherit worker secrets in the tap environment", async () => {
+    const previous = {
+      token: process.env.GASBYTE_API_TOKEN,
+      key: process.env.GASBYTE_SECRET_KEY,
+      db: process.env.DATABASE_URL,
+    };
+    process.env.GASBYTE_API_TOKEN = "worker-api-secret";
+    process.env.GASBYTE_SECRET_KEY = "worker-secret-key";
+    process.env.DATABASE_URL = "postgres://user:worker-db-secret@db/app";
+    const script = [
+      'if (process.env.GASBYTE_API_TOKEN || process.env.GASBYTE_SECRET_KEY || process.env.DATABASE_URL) process.exit(7);',
+      'if (process.env.TAP_VISIBLE !== "yes") process.exit(8);',
+      'console.log(JSON.stringify({ type: "SCHEMA", stream: "envcheck", schema: { properties: { id: { type: "string" } } }, key_properties: ["id"] }));',
+    ].join(" ");
+    try {
+      const catalog = await sourceSinger.discover({
+        command: process.execPath,
+        args: ["-e", script],
+        env: { TAP_VISIBLE: "yes" },
+        tap_config: {},
+        namespace: "singer",
+        timeout_ms: 10_000,
+      });
+      expect(catalog.streams.map((stream) => stream.name)).toEqual(["envcheck"]);
+    } finally {
+      for (const [key, value] of [
+        ["GASBYTE_API_TOKEN", previous.token],
+        ["GASBYTE_SECRET_KEY", previous.key],
+        ["DATABASE_URL", previous.db],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }, 60_000);
+
   it("returns a clean failure for a missing tap", async () => {
     const result = await sourceSinger.check({
       command: "/nonexistent/tap",

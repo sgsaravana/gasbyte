@@ -4,6 +4,9 @@ import { bootstrap } from "../runtime/bootstrap.ts";
 
 const auth = authConfigFromEnv(process.env);
 const runtime = await bootstrap();
+const secretBox = runtime.secretBox;
+const apiToken = runtime.apiToken;
+if (!secretBox || !apiToken) throw new Error("API bootstrap did not create a secret box and token");
 const port = Number(process.env.GASBYTE_PORT ?? 3000);
 const host = process.env.GASBYTE_HOST ?? "0.0.0.0";
 const drainMs = Math.max(0, Number(process.env.GASBYTE_DRAIN_MS ?? 10000));
@@ -18,9 +21,9 @@ if (auth.mode === "none") {
 
 const app = await buildServer({
   db: runtime.db,
-  secretBox: runtime.secretBox,
+  secretBox,
   workspaceId: runtime.workspace.id,
-  apiToken: runtime.apiToken,
+  apiToken,
   auth,
   isDraining: () => draining,
   webRoot: process.env.GASBYTE_WEB_ROOT,
@@ -29,7 +32,7 @@ const app = await buildServer({
 await app.listen({ port, host });
 
 if (runtime.generatedToken) {
-  console.log(`gasbyte API token (generated, stored in data/api_token): ${runtime.apiToken}`);
+  console.log(`gasbyte API token generated and stored in ${runtime.tokenPath}`);
 }
 console.log(`gasbyte API listening on http://${host}:${port}`);
 

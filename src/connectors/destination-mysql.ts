@@ -457,14 +457,20 @@ function supportsJsonTable(version: string): boolean {
   return major > 8 || (major === 8 && (minor > 0 || patch >= 4));
 }
 
-function jsonPath(name: string): string {
+export function jsonPath(name: string): string {
+  if (name.includes("\u0000")) throw new ConnectorError("config", "identifier contains a NUL byte");
   if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return `$.${name}`;
   return `$."${name.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-function jsonTableSource(columns: Array<{ name: string; type: string }>): string {
+/** Escape a value for a MySQL single-quoted string literal. */
+function mysqlStringLiteral(value: string): string {
+  return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "''")}'`;
+}
+
+export function jsonTableSource(columns: Array<{ name: string; type: string }>): string {
   const definitions = columns
-    .map((column) => `${quoteIdent(column.name)} ${column.type} path '${jsonPath(column.name)}'`)
+    .map((column) => `${quoteIdent(column.name)} ${column.type} path ${mysqlStringLiteral(jsonPath(column.name))}`)
     .join(", ");
   return `json_table(?, '$[*]' columns (${definitions})) as jt`;
 }
