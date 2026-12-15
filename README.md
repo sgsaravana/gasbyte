@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.3.7`. The automated suite has 445 tests across 59 files; 412 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.4.0`. The automated suite has 445 tests across 59 files; 412 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 

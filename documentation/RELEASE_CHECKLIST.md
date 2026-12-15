@@ -1,99 +1,70 @@
-# Gasbyte 1.2.0 release checklist
+# Gasbyte 1.4.0 release checklist
 
-- **Status:** Local release gates pass; tag and publish pending
-- **Release:** `1.2.0`
-- **Base:** `main` at `beec6e0` plus the stream-column configuration branches
-- **Last reviewed:** 2026-12-09
-- **Previous release:** `1.1.0` — event triggers
+- **Status:** Release workflow completed verification and image publication; documentation updated
+- **Release:** `1.4.0`
+- **Tag:** `v1.4.0`
+- **Base:** `main` at `65a9420` (tag `v1.4.0`)
+- **Last reviewed:** 2026-12-15
+- **Previous release:** `v1.3.7`
+- **Release notes:** [`releases/1.4.0.md`](releases/1.4.0.md)
+- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.4.0>
 
 ## 1. Release scope
 
-### Delivered
+<!-- Release notes generated using configuration in .github/release.yml at main -->
 
-- Advanced per-stream column configuration in the web UI, API, and persisted stream settings.
-- An advanced column modal lists every source column with all columns selected by default, supports
-  selecting the columns to sync, and supports renaming each selected column for the destination.
-- The column modal is available while choosing streams during connection creation and while adding
-  streams to an existing connection, before the stream is persisted, as well as after configuration.
-- Destination names default to the source names and can be reset from the same modal.
-- Rename mappings persist in `stream_configs.column_renames` through `020_stream_column_renames.sql`.
-- The engine applies renames to destination schema keys, selected fields, records, history, raw
-  payloads, tombstone primary keys, and deduplicated writes.
-- Validation rejects unknown or unselected renamed fields, reserved metadata targets, duplicate
-  destination names, and non-portable identifiers.
-- API create, add-stream, and patch paths accept `columnRenames`; generated OpenAPI documents the
-  field.
-- Browser-verified modal workflow containing selection, rename, required-column locking, duplicate
-  target errors, save, and reload.
-- Additive migration `020_stream_column_renames.sql`.
+## What's Changed
+### Fixes
+* fix(security): bump mysql2 3.26.0 -> 3.26.6 (ghsa-g674-6p6p-289q, ghsa-v93x-5vhm-8mm2) by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/130
+* fix: harden P0 security boundaries by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/131
+* fix: resolve P1 correctness and reliability issues by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/132
+### Performance
+* perf: reduce runtime polling, writes, and batch overhead by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/133
+* perf: split web UI, stream job logs, and wire Helm blob store by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/134
 
-### Deferred and not claimed
 
-- Automatic renaming or dropping of existing destination columns; DDL remains additive.
-- Data backfill or migration for columns renamed after a previous sync.
-- CLI flags for column selection or renaming; the API and web UI expose them.
-- Automatic remapping of quality-check, transform, or lineage SQL that references source names.
-- Type conversion controls per selected column.
-- Multi-workspace isolation.
-- Cluster, SSO, and provider-service gates that require live external environments.
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.3.7...v1.4.0
 
 ## 2. Pre-tag gates
 
+The reusable CI workflow passed on `v1.4.0` before this release image was published.
+
 | Gate | Command | Result |
 |---|---|---|
-| Version references | `bun run verify` | Pass: all references at `1.2.0`; local documentation links pass |
 | Type check | `bun run typecheck` | Pass |
-| Full automated suite | `bun test` | Pass: 344 tests across 40 files; 314 pass, 30 live-service tests skipped, 0 fail |
+| Version references and documentation links | `bun run verify` | Pass |
+| Automated suite | `bun test` | Pass |
 | End-to-end smoke | `bun run scripts/e2e.ts` | Pass |
-| Process HA | `bun run verify:ha-process` | Pass |
-| Production UI build | `bun run web:build` | Pass |
-| Static manifest parse | `bun scripts/verify-manifests.ts docker-compose.yml deploy/compose/docker-compose.yml deploy/helm/gasbyte/examples/oauth2-proxy/*.yaml` | Pass |
-| Helm chart render | `helm lint` + `helm template` matrix in CI | Pending CI; Helm is not installed in this environment |
-| Browser UI check | Demo app | Pass: configure columns before adding a stream, deselect a column, rename a column, add the stream, reload, run sync, inspect renamed destination columns; after-configuration modal and duplicate-name validation also pass |
-| Cluster / SSO manual gates | [`TEST_PLAN.md`](TEST_PLAN.md) | Pending; requires Kubernetes and identity-provider access. Re-run if deployment, identity, or cluster behavior changed. |
-| Git whitespace | `git diff --check` | Pass |
+| Production build | `bun run build` | Pass |
+| Helm lint/render and manifest parse | Helm matrix + `bun scripts/verify-manifests.ts` | Pass |
+| Process-level HA failover | `bun run verify:ha-process` | Pass |
 
-The 30 skipped tests require live MySQL, MariaDB, or BigQuery services; CI runs them when those
-services are configured.
+Browser UI, cluster, SSO, and published-image smoke checks are not automated by this workflow; run them when the release changes those surfaces.
 
 ## 3. Upgrade and migration notes
 
-- Migrations are forward-only and additive.
-- `020_stream_column_renames.sql` adds `column_renames jsonb not null default '{}'`.
-- Existing streams have no renames and continue to sync identity column names.
-- Existing destination tables are not renamed or dropped. A newly renamed column is added
-  additively; the old column remains until an operator removes it.
-- Renamed primary keys continue to work for deduplicated writes and deletes because the engine maps
-  the destination primary key.
-- Workspace backups use table row copies, so the new column is included automatically.
+- Migrations added in this release:
+  - `src/db/migrations/024_lease_fencing.sql`
+  - `src/db/migrations/025_p2_runtime_indexes.sql`
+- Migrations are forward-only and additive; take a metadata database backup before upgrading.
+- Upgrade instructions and behavior changes are described in the published release notes above and in the GitHub release.
+- Review [`ROLLBACK.md`](ROLLBACK.md) before changing image tags or restoring a database.
 
 ## 4. Rollback notes
 
-- The 1.1.x image runs on the new schema and ignores `stream_configs.column_renames`.
-- Rolling back stops applying configured renames while leaving previously written renamed
-  destination columns in place. Syncs resume using source column names.
-- Full schema rollback has no down migration; restore the metadata database from a pre-upgrade
-  snapshot. See [`ROLLBACK.md`](ROLLBACK.md).
+Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.3.7`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
 
 ## 5. Release steps
 
-- [ ] Merge the feature branch to `main`.
-- [ ] Confirm `bun run verify` reports `1.2.0` on the release commit.
-- [ ] Tag `v1.2.0`.
-- [ ] Run the release workflow and verify `verify` and `publish` jobs.
-- [ ] Smoke-test the published image and chart, including amd64/arm64 indexes.
-- [ ] Publish release notes with scope, upgrade/rollback notes, and deferrals. Draft:
-      [`releases/1.2.0.md`](releases/1.2.0.md).
-- [ ] Announce the 1.2.0 release.
+- [x] Merge the release scope to `main`
+- [x] Tag `v1.4.0` and pass CI verification
+- [x] Build and publish the container image
+- [x] Publish the GitHub release
+- [x] Generate release notes and refresh this checklist
+- [x] Apply version and documentation updates to `main` (or open the release update PR)
+- [ ] Run manual post-release smoke checks when applicable
+- [ ] Announce the release
 
 ## 6. Release notes outline
 
-**Gasbyte 1.2.0 — advanced column configuration**
-
-- Per-stream advanced column selection with every source column checked by default.
-- Optional per-column destination renaming, including renamed primary keys and deduped writes.
-- Modal workflow with required-column locking, reset, validation, and save.
-- API field `columnRenames` and additive migration `020_stream_column_renames.sql`.
-- Additive upgrade from 1.1.x; existing streams keep identity column configuration.
-- Known limits: destination columns are not renamed in place, and quality/transform SQL must use
-  destination names after a rename.
+See [`releases/1.4.0.md`](releases/1.4.0.md).
