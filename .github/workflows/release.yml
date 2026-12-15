@@ -95,10 +95,11 @@ jobs:
             GASBYTE_VERSION=${{ steps.meta.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
 
-      - name: Update version references on main
+      - name: Update version references and release docs on main
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           IMAGE: ${{ steps.meta.outputs.image }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
           set -euo pipefail
 
@@ -109,10 +110,20 @@ jobs:
 
           node scripts/set-version.mjs "$VERSION" "$IMAGE"
 
+          release_json="$(mktemp)"
+          if ! gh release view "$RELEASE_TAG" \
+            --json name,body,url,publishedAt,tagName > "$release_json" 2>/dev/null; then
+            printf '{}\n' > "$release_json"
+            echo "No GitHub release metadata for ${RELEASE_TAG}; generating release notes from git history."
+          fi
+          node scripts/release-docs.mjs "$VERSION" "$RELEASE_TAG" "$release_json"
+          rm -f "$release_json"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Dockerfile docker-compose.yml deploy/helm/gasbyte/Chart.yaml deploy/helm/gasbyte/values.yaml \
-            package.json README.md documentation/PLAN.md documentation/PRD.md documentation/IMPLEMENTATION.md
+            package.json README.md documentation/PLAN.md documentation/PRD.md documentation/IMPLEMENTATION.md \
+            documentation/RELEASE_CHECKLIST.md "documentation/releases/${VERSION}.md"
 
           if git diff --cached --quiet; then
             echo "Version references already point at ${VERSION}; nothing to commit."
@@ -145,6 +156,8 @@ jobs:
 
           - package.json: version and runtime/API/CLI version
           - README.md, documentation/PLAN.md, documentation/PRD.md, documentation/IMPLEMENTATION.md: release version
+          - documentation/RELEASE_CHECKLIST.md: release scope, CI gates, migration/upgrade notes, and release steps
+          - documentation/releases/${VERSION}.md: generated release notes, upgrade notes, and rollback notes
           - Dockerfile: ARG GASBYTE_VERSION
           - docker-compose.yml: service image tags
           - deploy/helm/gasbyte/Chart.yaml: version and appVersion

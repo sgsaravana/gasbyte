@@ -177,3 +177,8 @@ The active release gates and evidence live in [`RELEASE_CHECKLIST.md`](RELEASE_C
 7. Validate documentation links.
 8. Confirm ignored local research documents remain outside version control.
 9. State remaining scope and known limits.
+
+On publication (or manual workflow dispatch), the release workflow runs CI on the tag, publishes the
+image, then updates package/chart/Compose versions, the `README.md`/`PLAN.md`/`PRD.md`/`IMPLEMENTATION.md`
+version markers, `RELEASE_CHECKLIST.md`, and `documentation/releases/<version>.md` on `main`. If
+`main` is protected it opens a `chore/release-<version>` pull request instead of pushing directly.
