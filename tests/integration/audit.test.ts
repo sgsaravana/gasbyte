@@ -6,6 +6,7 @@ import { startEnv } from "../helpers/env.ts";
 import { buildServer } from "../../src/api/server.ts";
 import { hashToken, requiredRole } from "../../src/api/auth.ts";
 import { auditActionName, isAuditExempt } from "../../src/api/audit.ts";
+import { flushAuditUpdates } from "../../src/api/audit-buffer.ts";
 import { createApiToken } from "../../src/db/repo.ts";
 
 let env: TestEnv;
@@ -34,6 +35,7 @@ interface AuditRecord {
 }
 
 async function auditRows(): Promise<AuditRecord[]> {
+  await flushAuditUpdates(env.db);
   return (await env.db.query<AuditRecord>("select * from audit_log order by id")).rows;
 }
 

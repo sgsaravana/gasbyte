@@ -36,6 +36,41 @@ const RANK: Record<Role, number> = { viewer: 1, editor: 2, admin: 3 };
 const MODES: AuthMode[] = ["token", "proxy", "none"];
 const DEFAULT_HEADER = "X-Auth-Request-Email";
 const HEADER_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const DEFAULT_TOKEN_TOUCH_INTERVAL_MS = 60_000;
+const TOKEN_TOUCH_MAX_ENTRIES = 10_000;
+const lastTokenTouch = new Map<string, number>();
+
+/** Interval between `last_used_at` writes per token; <= 0 touches on every request. */
+export function tokenTouchIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.GASBYTE_TOKEN_TOUCH_INTERVAL_MS;
+  if (raw === undefined || raw.trim() === "") return DEFAULT_TOKEN_TOUCH_INTERVAL_MS;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return DEFAULT_TOKEN_TOUCH_INTERVAL_MS;
+  if (parsed <= 0) return 0;
+  return parsed;
+}
+
+function shouldTouchToken(id: string, now: number): boolean {
+  const interval = tokenTouchIntervalMs();
+  if (interval <= 0) return true;
+  const last = lastTokenTouch.get(id);
+  if (last !== undefined && now - last < interval) return false;
+  lastTokenTouch.delete(id);
+  lastTokenTouch.set(id, now);
+  if (lastTokenTouch.size > TOKEN_TOUCH_MAX_ENTRIES) {
+    const cutoff = now - interval;
+    for (const [key, timestamp] of lastTokenTouch) {
+      if (lastTokenTouch.size <= TOKEN_TOUCH_MAX_ENTRIES) break;
+      if (timestamp <= cutoff) lastTokenTouch.delete(key);
+    }
+    while (lastTokenTouch.size > TOKEN_TOUCH_MAX_ENTRIES) {
+      const oldest = lastTokenTouch.keys().next().value;
+      if (oldest === undefined) break;
+      lastTokenTouch.delete(oldest);
+    }
+  }
+  return true;
+}
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -221,7 +256,12 @@ export async function authenticate(
   }
   const row = await findTokenByHash(db, hashToken(token));
   if (!row) return null;
-  void touchApiToken(db, row.id).catch(() => undefined);
+  if (shouldTouchToken(row.id, Date.now())) {
+    const marker = lastTokenTouch.get(row.id);
+    void touchApiToken(db, row.id).catch(() => {
+      if (lastTokenTouch.get(row.id) === marker) lastTokenTouch.delete(row.id);
+    });
+  }
   return { role: row.role, actor: `token:${row.name}`, tokenId: row.id };
 }
 

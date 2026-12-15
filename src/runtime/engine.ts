@@ -18,7 +18,8 @@ import {
   streamDisplayName,
   validateConfiguredStream,
 } from "../core/catalog.ts";
-import { jsonByteLength, toJsonObject } from "../core/json.ts";
+import { isDeepStrictEqual } from "node:util";
+import { jsonBatchByteLength, toJsonObject } from "../core/json.ts";
 import { streamKey } from "../core/types.ts";
 import {
   collectSecretValues,
@@ -363,17 +364,21 @@ export async function runSync(
             await destination.writeBatch(resolved.destinationConfig, target.destination, destinationRecords, ctx);
             batches += 1;
             records += batch.records.length;
-            for (const record of batch.records) bytes += jsonByteLength(record.data);
+            bytes += jsonBatchByteLength(batch.records);
             reportProgress();
             send("INFO", `stream ${label}: committed ${batch.records.length} records`);
           }
           if (batch.state) {
-            await saveState(deps.db, bundle.connection.id, stream.namespace, stream.name, batch.state, {
-              blobs: deps.blobs,
-              thresholdBytes: deps.stateBlobThreshold,
-              fence: deps.fence,
-            });
-            states.set(streamDisplayName(stream), batch.state);
+            const stateKey = streamDisplayName(stream);
+            const previous = states.get(stateKey);
+            if (!previous || !isDeepStrictEqual(previous, batch.state)) {
+              await saveState(deps.db, bundle.connection.id, stream.namespace, stream.name, batch.state, {
+                blobs: deps.blobs,
+                thresholdBytes: deps.stateBlobThreshold,
+                fence: deps.fence,
+              });
+              states.set(stateKey, batch.state);
+            }
             await ctx.onStateCommitted?.(batch.state);
           }
           if (batch.stats) {

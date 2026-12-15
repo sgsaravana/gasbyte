@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import type { Db } from "../db/client.ts";
 import type { SecretBox } from "../core/crypto.ts";
 import {
@@ -6,11 +7,12 @@ import {
   emitEventSafe,
   finishDelivery,
   markDeliveryDelivered,
-  pruneEventHistory,
   type DeliveryContext,
 } from "../db/event-repo.ts";
+import { NOTIFY_CHANNELS } from "../db/notify.ts";
 import { deliverEvent, retryDelaySeconds } from "./event-delivery.ts";
 import { mapLimit } from "./concurrency.ts";
+import { NotificationHub } from "./notification-hub.ts";
 
 export interface DispatcherDeps {
   db: Db;
@@ -137,6 +139,7 @@ export interface EventDispatcherOptions extends DispatcherDeps {
   shouldStop?: () => boolean;
   onIdle?: () => void;
   concurrency?: number;
+  notifications?: NotificationHub;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -145,45 +148,142 @@ function sleep(ms: number): Promise<void> {
   return promise;
 }
 
+function envIntervalMs(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export async function nextDeliveryWaitMs(db: Db, fallbackMs: number): Promise<number> {
+  const row = await db.query<{ wake_at: Date | null }>(
+    `select min(wake_at) as wake_at from (
+       select next_attempt_at as wake_at
+       from event_deliveries
+       where status in ('pending', 'failed')
+       union all
+       select locked_until as wake_at
+       from event_deliveries
+       where status = 'delivering' and locked_until is not null
+     ) due`,
+  );
+  const wakeAt = row.rows[0]?.wake_at;
+  if (!wakeAt) return fallbackMs;
+  const diff = new Date(wakeAt).getTime() - Date.now();
+  if (diff <= 0) return Math.min(fallbackMs, 50);
+  return Math.min(fallbackMs, Math.max(1, diff));
+}
+
+interface LeaderLease {
+  client: PoolClient;
+  broken: boolean;
+  onError: (error: Error) => void;
+}
+
+async function acquireLeader(db: Db): Promise<LeaderLease | null> {
+  const client = await db.pool.connect();
+  const lease: LeaderLease = {
+    client,
+    broken: false,
+    onError: (error) => {
+      lease.broken = true;
+      console.error(
+        JSON.stringify({
+          level: "WARN",
+          msg: "event dispatcher leader connection failed",
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    },
+  };
+  client.on("error", lease.onError);
+  try {
+    const result = await client.query<{ locked: boolean }>(
+      "select pg_try_advisory_lock(hashtext('gasbyte.events.dispatcher')) as locked",
+    );
+    if (result.rows[0]?.locked) return lease;
+    client.removeListener("error", lease.onError);
+    client.release();
+    return null;
+  } catch (error) {
+    client.removeListener("error", lease.onError);
+    client.release(true);
+    throw error;
+  }
+}
+
+async function releaseLeader(lease: LeaderLease): Promise<void> {
+  let destroy = lease.broken;
+  lease.client.removeListener("error", lease.onError);
+  if (!destroy) {
+    try {
+      await lease.client.query("select pg_advisory_unlock(hashtext('gasbyte.events.dispatcher'))");
+    } catch {
+      destroy = true;
+    }
+  }
+  try {
+    lease.client.release(destroy);
+  } catch {
+    // connection already released
+  }
+}
+
 export async function runEventDispatcher(options: EventDispatcherOptions): Promise<void> {
-  let lastPrune = 0;
-  while (!options.shouldStop?.()) {
-    if (Date.now() - lastPrune > 3_600_000) {
+  const ownedHub = options.notifications ? null : new NotificationHub(options.db);
+  const hub = options.notifications ?? ownedHub!;
+  const fallbackMs = Math.max(1, options.pollMs ?? 30_000);
+  const leaderRetryMs = envIntervalMs("GASBYTE_EVENT_LEADER_RETRY_MS", 2_000);
+
+  try {
+    await hub.ready().catch(() => undefined);
+    while (!options.shouldStop?.()) {
+      let leader: LeaderLease | null = null;
+      let shouldBackoff = false;
       try {
-        const days = Number(process.env.GASBYTE_EVENT_RETENTION_DAYS ?? 30);
-        const pruned = await pruneEventHistory(options.db, Number.isFinite(days) && days > 0 ? days : 30);
-        if (pruned.deliveries > 0 || pruned.events > 0) {
-          log("INFO", "pruned event history", pruned);
-        }
+        leader = await acquireLeader(options.db);
       } catch (error) {
         console.error(
           JSON.stringify({
             level: "WARN",
-            msg: "event retention failed",
+            msg: "event dispatcher leader acquire failed",
             error: error instanceof Error ? error.message : String(error),
           }),
         );
+        shouldBackoff = true;
       }
-      lastPrune = Date.now();
-    }
 
-    try {
-      const result = await dispatchDueDeliveries(options, {
-        concurrency: options.concurrency,
-      });
-      if (result.claimed === 0) {
-        options.onIdle?.();
-        await sleep(options.pollMs ?? 1_000);
+      if (leader) {
+        try {
+          while (!options.shouldStop?.() && !leader.broken) {
+            const snapshot = hub.snapshot(NOTIFY_CHANNELS.events);
+            const result = await dispatchDueDeliveries(options, {
+              concurrency: options.concurrency,
+            });
+            if (result.claimed > 0) continue;
+            options.onIdle?.();
+            const waitMs = await nextDeliveryWaitMs(options.db, fallbackMs).catch(() => fallbackMs);
+            await hub.waitForChange(NOTIFY_CHANNELS.events, snapshot, waitMs);
+          }
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              level: "ERROR",
+              msg: "event dispatcher pass failed",
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+          shouldBackoff = true;
+        } finally {
+          await releaseLeader(leader);
+        }
+      } else if (!shouldBackoff) {
+        shouldBackoff = true;
       }
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          level: "ERROR",
-          msg: "event dispatcher pass failed",
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
-      await sleep(options.pollMs ?? 1_000);
+
+      if (shouldBackoff && !options.shouldStop?.()) await sleep(leaderRetryMs);
     }
+  } finally {
+    if (ownedHub) await ownedHub.close();
   }
 }

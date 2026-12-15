@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Db, QueryResult, QueryResultRow } from "./client.ts";
 import type { JsonObject, JsonValue } from "../core/types.ts";
+import { NOTIFY_CHANNELS, notify } from "./notify.ts";
 import {
   eventMatchesFilters,
   eventPatternMatches,
@@ -229,6 +230,9 @@ export async function updateTrigger(
          where trigger_id = $1 and status in ('pending', 'failed')`,
         [id],
       );
+    }
+    if (updated && patch.enabled === true) {
+      await notify(client, NOTIFY_CHANNELS.events);
     }
     return updated;
   });
@@ -515,6 +519,7 @@ export async function emitEvent(executor: Queryable, event: PendingEvent): Promi
     );
     inserted += delivery.rowCount ?? 0;
   }
+  if (inserted > 0) await notify(executor, NOTIFY_CHANNELS.events);
   return inserted;
 }
 
@@ -665,7 +670,9 @@ export async function replayDelivery(
        and d.status in ('failed', 'dead')`,
     [workspaceId, triggerId, deliveryId],
   );
-  return (result.rowCount ?? 0) > 0;
+  const replayed = (result.rowCount ?? 0) > 0;
+  if (replayed) await notify(db, NOTIFY_CHANNELS.events);
+  return replayed;
 }
 
 export async function listDeliveries(
@@ -715,8 +722,12 @@ export async function pendingDeliveryCount(db: Db, workspaceId: string): Promise
   return row.rows[0]?.n ?? 0;
 }
 
-export async function pruneEventHistory(db: Db, retentionDays: number): Promise<{ deliveries: number; events: number }> {
-  const cutoff = new Date(Date.now() - Math.max(1, retentionDays) * 86_400_000);
+export async function pruneEventHistory(
+  db: Queryable,
+  retentionDays: number,
+): Promise<{ deliveries: number; events: number }> {
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0) return { deliveries: 0, events: 0 };
+  const cutoff = new Date(Date.now() - retentionDays * 86_400_000);
   const deliveries = await db.query(
     `delete from event_deliveries
      where status in ('delivered', 'dead') and created_at < $1`,

@@ -1,12 +1,18 @@
 import type { Db } from "../db/client.ts";
-import { appendLog, deleteLogsBefore } from "../db/repo.ts";
+import {
+  appendLogs,
+  deleteAuditBefore,
+  deleteLogsBefore,
+  deleteQualityResultsBefore,
+  deleteTerminalJobsBefore,
+} from "../db/repo.ts";
 import type { LeaseFence } from "../db/repo.ts";
 import {
   backoffSeconds,
   claimJob,
   finishAttempt,
   finishJob,
-  heartbeat,
+  heartbeatStatus,
   isCancelRequested,
   markRunningWithStart,
   reapExpiredLeases,
@@ -19,7 +25,9 @@ import type { BlobStore } from "./blob-store.ts";
 import { classifyError, publicError } from "../core/errors.ts";
 import { formatDuration } from "../core/duration.ts";
 import { runSync, type AttemptResult } from "./engine.ts";
-import { emitEventSafe } from "../db/event-repo.ts";
+import { emitEventSafe, pruneEventHistory } from "../db/event-repo.ts";
+import { NOTIFY_CHANNELS } from "../db/notify.ts";
+import { NotificationHub } from "./notification-hub.ts";
 
 export interface WorkerDeps {
   db: Db;
@@ -27,6 +35,7 @@ export interface WorkerDeps {
   batchSize?: number;
   blobs?: BlobStore;
   logToConsole?: boolean;
+  notifications?: NotificationHub;
 }
 
 export interface ProcessResult {
@@ -76,13 +85,33 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   const progress = { done: 0, total: null as number | null };
 
   let logTail: Promise<void> = Promise.resolve();
+  const logBuffer: Array<{ level: string; message: string }> = [];
+  let logTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushLogs = (): void => {
+    if (logTimer !== null) {
+      clearTimeout(logTimer);
+      logTimer = null;
+    }
+    if (logBuffer.length === 0) return;
+    const entries = logBuffer.splice(0, logBuffer.length);
+    logTail = logTail
+      .then(() => appendLogs(deps.db, job.id, attempt.n, entries))
+      .catch(() => undefined);
+  };
+  const finishLogging = async (): Promise<void> => {
+    flushLogs();
+    await logTail;
+  };
   const log = (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string): void => {
     if (deps.logToConsole !== false) {
       console.log(JSON.stringify({ level, job: job.id, attempt: attempt.n, msg: message.slice(0, 500) }));
     }
-    logTail = logTail
-      .then(() => appendLog(deps.db, job.id, attempt.n, level, message))
-      .catch(() => undefined);
+    logBuffer.push({ level, message });
+    if (logBuffer.length >= 100) {
+      flushLogs();
+    } else if (logTimer === null) {
+      logTimer = setTimeout(flushLogs, 250);
+    }
   };
 
   const started = await deps.db.transaction(async (client) => {
@@ -121,7 +150,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
       { class: "platform", message: "lease lost before run" },
       fence,
     );
-    await logTail;
+    await finishLogging();
     return { processed: true, jobId: job.id, status: "failed", attempts: job.attempts };
   }
 
@@ -134,12 +163,14 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     controller.abort();
   }, Math.min(timeoutSeconds * 1000, 2_147_483_647));
   const heartbeatTimer = setInterval(() => {
-    void heartbeat(deps.db, job.id, job.attempts, leaseId)
-      .then((held) => {
-        if (!held) {
+    void heartbeatStatus(deps.db, job.id, job.attempts, leaseId)
+      .then((status) => {
+        if (!status.held) {
           leaseLost = true;
           controller.abort();
+          return;
         }
+        if (status.cancelRequested) controller.abort();
       })
       .catch((error) => {
         leaseLost = true;
@@ -154,32 +185,44 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
         );
       });
   }, 15_000);
-  const cancelTimer = setInterval(() => {
-    void isCancelRequested(deps.db, job.id)
-      .then((requested) => {
-        if (requested) controller.abort();
-      })
-      .catch(() => undefined);
-  }, 2_000);
+  let unsubscribeCancel: (() => void) | null = null;
+  if (deps.notifications) {
+    unsubscribeCancel = deps.notifications.on(NOTIFY_CHANNELS.cancel, (payload) => {
+      if (payload === job.id) controller.abort();
+    });
+  }
   let persistedDone = -1;
   let persistedTotal: number | null | undefined;
-  const progressTimer = setInterval(() => {
-    if (progress.done === persistedDone && progress.total === persistedTotal) return;
-    persistedDone = progress.done;
-    persistedTotal = progress.total;
-    void updateAttemptProgress(
-      deps.db,
-      attempt.id,
-      {
-        records: progress.done,
-        plannedRecords: progress.total,
-      },
-      fence,
-    ).catch(() => undefined);
+  const tickTimer = setInterval(() => {
+    if (progress.done !== persistedDone || progress.total !== persistedTotal) {
+      persistedDone = progress.done;
+      persistedTotal = progress.total;
+      void updateAttemptProgress(
+        deps.db,
+        attempt.id,
+        {
+          records: progress.done,
+          plannedRecords: progress.total,
+        },
+        fence,
+      ).catch(() => undefined);
+    }
+    if (!deps.notifications) {
+      void isCancelRequested(deps.db, job.id)
+        .then((requested) => {
+          if (requested) controller.abort();
+        })
+        .catch(() => undefined);
+    }
   }, 2_000);
 
   let result: AttemptResult;
   try {
+    await isCancelRequested(deps.db, job.id)
+      .then((requested) => {
+        if (requested) controller.abort();
+      })
+      .catch(() => undefined);
     result = await runSync(
       {
         db: deps.db,
@@ -210,8 +253,8 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
   } finally {
     clearTimeout(timeoutTimer);
     clearInterval(heartbeatTimer);
-    clearInterval(cancelTimer);
-    clearInterval(progressTimer);
+    clearInterval(tickTimer);
+    unsubscribeCancel?.();
   }
 
   if (timedOut) {
@@ -409,7 +452,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     }
   }
 
-  await logTail;
+  await finishLogging();
   return { processed: true, jobId: job.id, status: result.status, attempts: job.attempts };
 }
 
@@ -535,24 +578,81 @@ async function reapAndEmit(options: WorkerLoopOptions): Promise<void> {
   }
 }
 
-async function pruneLogs(options: WorkerLoopOptions): Promise<void> {
+function retentionDays(fallback: number, ...names: string[]): number {
+  const name = names.find((candidate) => {
+    const raw = process.env[candidate];
+    return raw !== undefined && raw.trim() !== "";
+  });
+  if (!name) return fallback;
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+interface RetentionDays {
+  logs: number;
+  jobs: number;
+  qualityResults: number;
+  audit: number;
+  events: number;
+}
+
+interface RetentionCounts {
+  logs: number;
+  jobs: number;
+  qualityResults: number;
+  audit: number;
+  eventDeliveries: number;
+  events: number;
+}
+
+async function runRetention(options: WorkerLoopOptions): Promise<void> {
   try {
-    const days = Number(process.env.GASBYTE_LOG_RETENTION_DAYS ?? 14);
-    const deleted = await options.db.transaction(async (client) => {
+    const days: RetentionDays = {
+      logs: retentionDays(14, "GASBYTE_LOG_RETENTION_DAYS"),
+      jobs: retentionDays(90, "GASBYTE_JOB_RETENTION_DAYS"),
+      qualityResults: retentionDays(
+        90,
+        "GASBYTE_QUALITY_RETENTION_DAYS",
+        "GASBYTE_QUALITY_RESULTS_RETENTION_DAYS",
+        "GASBYTE_QUALITY_RESULT_RETENTION_DAYS",
+      ),
+      audit: retentionDays(365, "GASBYTE_AUDIT_RETENTION_DAYS"),
+      events: retentionDays(30, "GASBYTE_EVENT_RETENTION_DAYS"),
+    };
+    const counts = await options.db.transaction(async (client): Promise<RetentionCounts | null> => {
       const lock = await client.query<{ locked: boolean }>(
         "select pg_try_advisory_xact_lock(hashtext('gasbyte.retention')) as locked",
       );
-      if (!lock.rows[0]?.locked) return 0;
-      return deleteLogsBefore(client, days);
+      if (!lock.rows[0]?.locked) return null;
+      const logs = await deleteLogsBefore(client, days.logs);
+      const jobs = await deleteTerminalJobsBefore(client, days.jobs);
+      const qualityResults = await deleteQualityResultsBefore(client, days.qualityResults);
+      const audit = await deleteAuditBefore(client, days.audit);
+      const events = await pruneEventHistory(client, days.events);
+      return {
+        logs,
+        jobs,
+        qualityResults,
+        audit,
+        eventDeliveries: events.deliveries,
+        events: events.events,
+      };
     });
-    if (deleted > 0) {
-      console.log(JSON.stringify({ level: "INFO", msg: "pruned job logs", deleted, retention_days: days }));
+    if (counts && Object.values(counts).some((count) => count > 0)) {
+      console.log(
+        JSON.stringify({
+          level: "INFO",
+          msg: "retention pass pruned expired data",
+          ...counts,
+          retention_days: days,
+        }),
+      );
     }
   } catch (error) {
     console.error(
       JSON.stringify({
         level: "WARN",
-        msg: "log retention failed",
+        msg: "retention pass failed",
         error: error instanceof Error ? error.message : String(error),
       }),
     );
@@ -561,7 +661,10 @@ async function pruneLogs(options: WorkerLoopOptions): Promise<void> {
 
 async function maintenanceLoop(options: WorkerLoopOptions): Promise<void> {
   const reapInterval = envIntervalMs("GASBYTE_REAPER_INTERVAL_MS", 30_000);
-  const retentionInterval = envIntervalMs("GASBYTE_LOG_RETENTION_INTERVAL_MS", 3_600_000);
+  const retentionInterval = envIntervalMs(
+    "GASBYTE_RETENTION_INTERVAL_MS",
+    envIntervalMs("GASBYTE_LOG_RETENTION_INTERVAL_MS", 3_600_000),
+  );
   let lastReap = 0;
   let lastRetention = 0;
   while (!options.shouldStop?.()) {
@@ -570,7 +673,7 @@ async function maintenanceLoop(options: WorkerLoopOptions): Promise<void> {
       lastReap = Date.now();
     }
     if (!options.shouldStop?.() && Date.now() - lastRetention >= retentionInterval) {
-      await pruneLogs(options);
+      await runRetention(options);
       lastRetention = Date.now();
     }
     if (options.shouldStop?.()) break;
@@ -580,13 +683,31 @@ async function maintenanceLoop(options: WorkerLoopOptions): Promise<void> {
   }
 }
 
-async function workerLoop(options: WorkerLoopOptions): Promise<void> {
+export async function nextPendingJobWaitMs(db: Db, fallbackMs: number): Promise<number> {
+  const cap = Math.max(1, fallbackMs);
+  const row = await db.query<{ next_visible_at: Date | null }>(
+    "select min(visible_at) as next_visible_at from jobs where status = 'pending'",
+  );
+  const nextVisibleAt = row.rows[0]?.next_visible_at;
+  if (!nextVisibleAt) return cap;
+  const diff = new Date(nextVisibleAt).getTime() - Date.now();
+  if (diff <= 0) return Math.min(cap, 50);
+  return Math.min(cap, Math.max(1, diff));
+}
+
+async function workerLoop(options: WorkerLoopOptions, fallbackMs: number): Promise<void> {
   while (!options.shouldStop?.()) {
     try {
+      const snapshot = options.notifications?.snapshot(NOTIFY_CHANNELS.jobs) ?? 0;
       const result = await processNextJob(options);
       if (!result.processed) {
         options.onIdle?.();
-        await sleep(options.pollMs ?? 1000);
+        if (options.notifications) {
+          const waitMs = await nextPendingJobWaitMs(options.db, fallbackMs).catch(() => fallbackMs);
+          await options.notifications.waitForChange(NOTIFY_CHANNELS.jobs, snapshot, waitMs);
+        } else {
+          await sleep(fallbackMs);
+        }
       }
     } catch (error) {
       // A transient DB error must not kill the worker. Log and back off.
@@ -597,17 +718,29 @@ async function workerLoop(options: WorkerLoopOptions): Promise<void> {
           error: error instanceof Error ? error.message : String(error),
         }),
       );
-      await sleep(options.pollMs ?? 1000);
+      await sleep(fallbackMs);
     }
   }
 }
 
 export async function runWorker(options: WorkerLoopOptions): Promise<void> {
-  const requested = options.concurrency ?? Number(process.env.GASBYTE_WORKER_CONCURRENCY ?? 1);
-  const concurrency = Math.max(1, Math.min(requested, 64));
-  const loops = [
-    ...Array.from({ length: concurrency }, () => workerLoop(options)),
-    maintenanceLoop(options),
-  ];
-  await Promise.all(loops);
+  const ownedHub = options.notifications ? null : new NotificationHub(options.db);
+  const hub = options.notifications ?? ownedHub!;
+  await hub.ready().catch(() => undefined);
+  const fallbackMs = Math.max(
+    1,
+    options.pollMs ?? envIntervalMs("GASBYTE_WORKER_POLL_MS", 30_000),
+  );
+  const loopOptions: WorkerLoopOptions = options.notifications ? options : { ...options, notifications: hub };
+  try {
+    const requested = options.concurrency ?? Number(process.env.GASBYTE_WORKER_CONCURRENCY ?? 1);
+    const concurrency = Math.max(1, Math.min(requested, 64));
+    const loops = [
+      ...Array.from({ length: concurrency }, () => workerLoop(loopOptions, fallbackMs)),
+      maintenanceLoop(loopOptions),
+    ];
+    await Promise.all(loops);
+  } finally {
+    if (ownedHub) await ownedHub.close();
+  }
 }

@@ -13,10 +13,13 @@ scheduler advisory-lock failover, data quality checks, dependency-ordered SQL tr
 lineage graph with optional standard lineage events, per-connection usage reporting, and S3/GCS
 JSONL object-storage destinations. P1 reliability hardening adds lease-token fencing, policy-safe
 schema discovery, reset-safe schema evolution, atomic inbound webhooks, snapshot-safe CDC,
-collision checks, statement timeouts, and history-preserving backups. **409 automated tests across
-52 files (376 pass locally; 33 environment-backed tests are skipped without live MySQL, MariaDB,
-or BigQuery services and run in CI) plus a three-process end-to-end smoke pass and a browser check
-of the column-configuration modal.**
+collision checks, statement timeouts, and history-preserving backups. P2 runtime efficiency adds
+LISTEN/NOTIFY worker and dispatcher wakeups, a single elected event dispatcher, per-connection
+queue locking with bounded depth checks, batched audit/log/progress writes, bounded inline API
+operations, configurable retention for jobs/results/audit/events, and cheaper engine batch
+accounting. **434 automated tests across 57 files (401 pass locally; 33 environment-backed tests
+are skipped without live MySQL, MariaDB, or BigQuery services and run in CI) plus a three-process
+end-to-end smoke pass and a browser check of the column-configuration modal.**
 
 ---
 
@@ -27,9 +30,9 @@ of the column-configuration modal.**
 | Protocol | Versioned record/state messages, line-delimited codec, conformance tests | `src/protocol/` |
 | Domain | Catalogs, stream configuration, mode validation, primary keys, cursors, selected columns, destination column renames | `src/core/` |
 | Schedules | Manual, interval, and calendar schedules; timezones; missed-run policy | `src/core/schedule.ts` |
-| Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms, event triggers, bindings, deliveries, inbound webhooks, and lease fencing | `src/db/migrations/` |
-| Sync engine | Batch commit, prefetch pipeline, checkpointing, overwrite restart, parallel streams, destination-target collision rejection, reset-safe schema evolution, fail-fast abort, statement timeouts, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
-| Queue | Lease-UUID/attempt fencing, retries, immediate queued-job cancellation, priority ordering, depth limit, dedicated advisory-locked maintenance, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
+| Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms, event triggers, bindings, deliveries, inbound webhooks, lease fencing, and retention indexes | `src/db/migrations/` |
+| Sync engine | Batch commit, prefetch pipeline, single-serialization batch byte accounting, identical-state write skip, checkpointing, overwrite restart, parallel streams, destination-target collision rejection, reset-safe schema evolution, fail-fast abort, statement timeouts, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
+| Queue | Lease-UUID/attempt fencing, retries, immediate queued-job cancellation, priority ordering, per-connection enqueue lock, bounded depth check, LISTEN/NOTIFY wakeups, batched logs, dedicated advisory-locked maintenance and retention, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
 | Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
 | Schema policy | Locked pre-sync/manual discovery evaluation, mandatory approval while pending, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
 | Relational connectors | Postgres, MySQL, and BigQuery sources with discovery, paged full refresh, and keyset incremental reads; Postgres/MySQL JSON recordset and BigQuery JSON UNNEST set-based writes, with legacy parameterized/streaming fallbacks; typed/raw/history destinations with additive DDL and row error capture; BigQuery key-based upserts | `src/connectors/` |
@@ -46,8 +49,8 @@ of the column-configuration modal.**
 | Data quality | Row count, freshness, null fraction, and duplicate count; selected-stream and column-rename mapping, thresholds, samples, last-good time, alerts, cancel/timeout support | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
 | SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres-only gating, partial-run skip, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
 | Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
-| Event triggers | Durable outbox and dispatcher; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
-| API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
+| Event triggers | Durable outbox and single elected dispatcher with notification wakeups; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
+| API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, batched audit completions, throttled token touch, bounded inline connector work, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
 | Deployment | Multi-process package and cluster manifests with secret-change rollout checksums | `deploy/` |
 | Benchmark | Embedded-database throughput harness with peak memory sampling | `scripts/bench.ts` |
 
@@ -67,11 +70,32 @@ of the column-configuration modal.**
   refuses more than one worker replica unless that volume is `ReadWriteMany`. Backups embed
   offloaded state and import stages immutable blob keys without overwriting differing content.
 - **Queue fairness and leases.** Manual and retry jobs outrank scheduled jobs. Claim order is
-  priority, visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly. Each
-  claim issues a fresh `lease_id`; heartbeat, progress, state, completion, retry, and attempt writes
-  require the current attempt and lease. Heartbeat errors abort the attempt without terminal
-  ownership writes. Pending jobs cancel immediately; claimed/running jobs cancel cooperatively.
-  Lease reaping and log retention run in a dedicated maintenance loop using advisory locks.
+  priority, visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly; the
+  depth query is bounded by the configured limit and enqueue decisions serialize per connection via
+  a two-key advisory lock. Each claim issues a fresh `lease_id`; heartbeat, progress, state,
+  completion, retry, and attempt writes require the current attempt and lease. Heartbeat errors
+  abort the attempt without terminal ownership writes. Pending jobs cancel immediately;
+  claimed/running jobs cancel cooperatively via `gasbyte_job_cancel` notification with a heartbeat
+  fallback.
+- **Worker wakeups and timers.** Job enqueue/retry/requeue and event/replay changes emit pg_notify
+  events; worker loops snapshot channel versions before claiming and wait for change or the next
+  pending visibility deadline instead of polling every second (`GASBYTE_WORKER_POLL_MS` is now the
+  idle fallback, default 30s). A single worker per fleet is elected event dispatcher through a
+  session advisory lock; non-leaders retry after `GASBYTE_EVENT_LEADER_RETRY_MS`. Per-job progress
+  and fallback cancel checks share one 2s timer, and DB log inserts are buffered into multi-row
+  batches.
+- **Retention maintenance.** The worker maintenance pass takes an advisory lock and prunes logs
+  (14 days), terminal jobs/attempts (90 days), quality results (90 days), audit rows (365 days), and
+  delivered/dead events/deliveries (30 days) by default; each retention window can be changed with
+  its `GASBYTE_*_RETENTION_DAYS` environment variable or disabled with `0`. Indexes cover log
+  timestamps, quality result timestamps, audit timestamps, terminal job timestamps, and terminal
+  delivery creation timestamps.
+- **Audit and inline API work.** Request audit rows are inserted before handling and semantic
+  actions update immediately; completion status/duration updates are queued per API process and
+  flushed in batches (250ms/200-entry), before audit reads, and on shutdown. Token `last_used_at`
+  writes are throttled per token by `GASBYTE_TOKEN_TOUCH_INTERVAL_MS` (default 60s). Inline API
+  discover/check/certify/clear/quality/transform operations pass through a concurrency gate and
+  wall-clock timeout (`503` at capacity, `504` on timeout with abort signal).
 - **Destination DDL safety.** Stream setup takes a transaction-level advisory lock per destination
   schema, preventing concurrent schema creation. A unique primary-key index exists only for
   deduplicated modes, so repeated append full refreshes remain legal. Selected streams that resolve
@@ -192,7 +216,7 @@ The project's package scripts run:
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 409 tests across 52 files (376 pass locally, 33 environment-backed
+Last run: **type check clean, 434 tests across 57 files (401 pass locally, 33 environment-backed
 tests run in CI), end-to-end smoke pass, process-level HA failover pass, UI build passes.**
 
 ### Test coverage
@@ -219,6 +243,10 @@ tests run in CI), end-to-end smoke pass, process-level HA failover pass, UI buil
   dedupe validation and composite-key snapshots, selected-stream/renamed quality checks, partial-run
   transform behavior, cancel timeouts, destination soft-delete modes, atomic inbound concurrency,
   and web stream validation.
+- P2 regression tests cover batched audit completion flushing, token-touch throttling, inline-work
+  concurrency/timeout and abort behavior, notification hub snapshots/listeners/close, queue
+  notifications and per-connection locking, worker notification wakeups, batched log ordering,
+  retention deletions/cascades/indexes, and single-serialization batch byte accounting.
 
 Benchmark results on a 4 vCPU / 3.8 GiB host with an embedded Postgres:
 
