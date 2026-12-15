@@ -42,7 +42,6 @@ import {
   deleteState,
   setNextRunAt,
   putSecret,
-  finishAudit,
   type JobLogRow,
 } from "../db/repo.ts";
 import {
@@ -137,6 +136,8 @@ import {
   recordRequestAction,
   type RequestAuditUpdate,
 } from "./audit.ts";
+import { flushAuditUpdates, queueAuditFinish } from "./audit-buffer.ts";
+import { HttpError, InlineWorkGate, type InlineWorkGateOptions } from "./inline-work.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { normalizeColumnRenames, validateConfiguredStream } from "../core/catalog.ts";
 import { openApiDocument } from "./openapi.ts";
@@ -150,6 +151,7 @@ export interface ServerOptions {
   isDraining?: () => boolean;
   webRoot?: string;
   logger?: boolean;
+  inlineWork?: InlineWorkGateOptions;
 }
 
 const sourceBody = z.object({
@@ -307,7 +309,18 @@ function normalizeQuality(
   return { columnName: columns[0] ?? null, config: { ...parsed, columns } };
 }
 
-function safeError(error: unknown): { status: number; body: { error: string; class?: string } } {
+function safeError(error: unknown): {
+  status: number;
+  body: { error: string; class?: string };
+  retryAfterSeconds?: number;
+} {
+  if (error instanceof HttpError) {
+    return {
+      status: error.statusCode,
+      body: { error: error.message, class: "transient" },
+      retryAfterSeconds: error.retryAfterSeconds,
+    };
+  }
   if (error instanceof ZodError) {
     return {
       status: 400,
@@ -558,6 +571,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   const authConfig = options.auth ?? tokenAuthConfig();
+  const inlineWork = new InlineWorkGate(options.inlineWork);
   const recordAction = (request: FastifyRequest, input: RequestAuditUpdate) =>
     recordRequestAction(options.db, request, authConfig.mode, input);
 
@@ -631,14 +645,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (!request.url.startsWith("/api/")) return payload;
     const path = request.routeOptions.url || request.url.split("?")[0] || "/api";
     if (isAuditExempt(path)) return payload;
+    if (request.auditFinalized) return payload;
     const status = reply.statusCode;
     const durationMs = Math.round(reply.elapsedTime);
     if (request.auditId) {
-      try {
-        await finishAudit(options.db, request.auditId, status, durationMs);
-      } catch (error) {
-        request.log.error({ err: error }, "audit status update failed");
-      }
+      queueAuditFinish(options.db, request.auditId, status, durationMs);
       return payload;
     }
     try {
@@ -649,8 +660,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return payload;
   });
 
+  app.addHook("onClose", async () => {
+    await flushAuditUpdates(options.db);
+  });
+
   app.setErrorHandler(async (error, _request, reply) => {
-    const { status, body } = safeError(error);
+    const { status, body, retryAfterSeconds } = safeError(error);
+    if (retryAfterSeconds !== undefined) reply.header("retry-after", String(retryAfterSeconds));
     await reply.code(status).send(body);
   });
 
@@ -835,7 +851,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       return reply.code(403).send({ error: "using secret:// references requires admin role" });
     }
     const connector = await resolveSourceConnector(options.db, name);
-    const result = await certifySource(connector, body.config as JsonObject);
+    const result = await inlineWork.run(`connector.test:${name}`, () =>
+      certifySource(connector, body.config as JsonObject),
+    );
     return { name, ...result };
   });
 
@@ -850,13 +868,15 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     const spec = await findConnectorSpec(options.db, name);
     if (!spec) throw new ConnectorError("config", `unknown connector "${name}"`);
-    const result = await endpointCheck(
-      options,
-      name,
-      spec.actorType,
-      body.config as JsonObject,
-      request.log,
-      { operation: "connector_check" },
+    const result = await inlineWork.run(`connector.check:${name}`, () =>
+      endpointCheck(
+        options,
+        name,
+        spec.actorType,
+        body.config as JsonObject,
+        request.log,
+        { operation: "connector_check" },
+      ),
     );
     return {
       name,
@@ -887,10 +907,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);
     const check = body.check
-      ? await endpointCheck(options, body.connector, "source", config, request.log, {
-          operation: "source_create",
-          name: body.name,
-        })
+      ? await inlineWork.run("source.create.check", () =>
+          endpointCheck(options, body.connector, "source", config, request.log, {
+            operation: "source_create",
+            name: body.name,
+          }),
+        )
       : null;
     let row = await createSource(options.db, options.workspaceId, {
       connector: body.connector,
@@ -924,11 +946,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);
     const check = body.check
-      ? await endpointCheck(options, body.connector, "source", config, request.log, {
-          operation: "source_update",
-          source_id: id,
-          name: body.name,
-        })
+      ? await inlineWork.run("source.update.check", () =>
+          endpointCheck(options, body.connector, "source", config, request.log, {
+            operation: "source_update",
+            source_id: id,
+            name: body.name,
+          }),
+        )
       : null;
     const updated = await updateSource(options.db, options.workspaceId, id, {
       connector: body.connector,
@@ -967,7 +991,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
   app.post("/api/sources/:id/discover", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
-    return discoverSource(options, options.workspaceId, id);
+    return inlineWork.run(`source.discover:${id}`, () => discoverSource(options, options.workspaceId, id));
   });
 
   app.get("/api/destinations", async (request) => {
@@ -987,10 +1011,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const spec = await requireEndpointSpec(options, body.connector, "destination");
     assertRequiredConfig(spec, config);
     const check = body.check
-      ? await endpointCheck(options, body.connector, "destination", config, request.log, {
-          operation: "destination_create",
-          name: body.name,
-        })
+      ? await inlineWork.run("destination.create.check", () =>
+          endpointCheck(options, body.connector, "destination", config, request.log, {
+            operation: "destination_create",
+            name: body.name,
+          }),
+        )
       : null;
     let row = await createDestination(options.db, options.workspaceId, {
       connector: body.connector,
@@ -1021,11 +1047,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const spec = await requireEndpointSpec(options, body.connector, "destination");
     assertRequiredConfig(spec, config);
     const check = body.check
-      ? await endpointCheck(options, body.connector, "destination", config, request.log, {
-          operation: "destination_update",
-          destination_id: id,
-          name: body.name,
-        })
+      ? await inlineWork.run("destination.update.check", () =>
+          endpointCheck(options, body.connector, "destination", config, request.log, {
+            operation: "destination_update",
+            destination_id: id,
+            name: body.name,
+          }),
+        )
       : null;
     const updated = await updateDestination(options.db, options.workspaceId, id, {
       connector: body.connector,
@@ -1089,13 +1117,17 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
   app.post("/api/connections/:id/check", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
-    return checkConnection(options, options.workspaceId, id, (message, extra) => {
-      request.log.warn({ connection: id, ...extra }, message);
-    });
+    return inlineWork.run(`connection.check:${id}`, () =>
+      checkConnection(options, options.workspaceId, id, (message, extra) => {
+        request.log.warn({ connection: id, ...extra }, message);
+      }),
+    );
   });
   app.post("/api/connections/:id/discover", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
-    return refreshCatalog(options, options.workspaceId, id);
+    return inlineWork.run(`connection.discover:${id}`, () =>
+      refreshCatalog(options, options.workspaceId, id),
+    );
   });
   app.post("/api/connections/:id/streams", async (request, reply) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
@@ -1329,13 +1361,18 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       throw new ConnectorError("config", "connection has an active job; retry refresh after it finishes");
     }
     const destination = getDestinationConnector(bundle.destination.connector);
-    if (!destination.clearStream) throw new ConnectorError("config", "destination cannot clear streams");
+    const clearStream = destination.clearStream;
+    if (!clearStream) throw new ConnectorError("config", "destination cannot clear streams");
     const resolved = await resolveConnectionConfigs({ db: options.db, secretBox: options.secretBox }, bundle);
-    await destination.clearStream(resolved.destinationConfig, streamFromRow(row), {
-      signal: new AbortController().signal,
-      logger: () => {},
-      batchSize: 1000,
-    });
+    await inlineWork.run(
+      `stream.refresh:${bundle.connection.id}:${row.namespace}.${row.stream}`,
+      (signal) =>
+        clearStream(resolved.destinationConfig, streamFromRow(row), {
+          signal,
+          logger: () => {},
+          batchSize: 1000,
+        }),
+    );
     await deleteState(options.db, bundle.connection.id, row.namespace, row.stream);
     const { job } = await enqueueJob(options.db, options.workspaceId, bundle.connection.id, "manual");
     await recordAction(request, {
@@ -1460,15 +1497,18 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
     const resolved = await resolveConnectionConfigs({ db: options.db, secretBox: options.secretBox }, bundle);
-    const summary = await runQualityChecks(
-      { db: options.db },
-      {
-        workspaceId: options.workspaceId,
-        connectionId: bundle.connection.id,
-        jobId: null,
-        destinationConfig: resolved.destinationConfig,
-        streams: bundle.streams.map((row) => ({ namespace: row.namespace, stream: row.stream })),
-      },
+    const summary = await inlineWork.run(`quality.run:${bundle.connection.id}`, (signal) =>
+      runQualityChecks(
+        { db: options.db },
+        {
+          workspaceId: options.workspaceId,
+          connectionId: bundle.connection.id,
+          jobId: null,
+          destinationConfig: resolved.destinationConfig,
+          streams: bundle.streams.map((row) => ({ namespace: row.namespace, stream: row.stream })),
+          signal,
+        },
+      ),
     );
     await recordAction(request, {
       workspaceId: options.workspaceId,
@@ -1568,14 +1608,17 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
     const resolved = await resolveConnectionConfigs({ db: options.db, secretBox: options.secretBox }, bundle);
-    const summary = await runTransforms(
-      { db: options.db },
-      {
-        workspaceId: options.workspaceId,
-        connectionId: bundle.connection.id,
-        jobId: null,
-        destinationConfig: resolved.destinationConfig,
-      },
+    const summary = await inlineWork.run(`transform.run:${bundle.connection.id}`, (signal) =>
+      runTransforms(
+        { db: options.db },
+        {
+          workspaceId: options.workspaceId,
+          connectionId: bundle.connection.id,
+          jobId: null,
+          destinationConfig: resolved.destinationConfig,
+          signal,
+        },
+      ),
     );
     await recordAction(request, {
       workspaceId: options.workspaceId,
@@ -2271,10 +2314,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   app.get("/api/audit/filters", async () => {
+    await flushAuditUpdates(options.db);
     return listAuditFilterOptions(options.db, options.workspaceId);
   });
 
   app.get("/api/audit", async (request) => {
+    await flushAuditUpdates(options.db);
     const query = z
       .object({
         limit: z.coerce.number().int().min(1).max(200).default(100),

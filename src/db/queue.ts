@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
 import type { AttemptRow, JobRow, JobStream, LeaseFence } from "./repo.ts";
 import { emitEventSafe, type Queryable } from "./event-repo.ts";
+import { NOTIFY_CHANNELS, notify } from "./notify.ts";
 
 export const LEASE_SECONDS = 90;
 export const MAX_ATTEMPTS = 10;
@@ -41,8 +42,11 @@ export async function enqueueJobInTransaction(
     (Number.isFinite(configuredDepth) && configuredDepth > 0 ? configuredDepth : 1000);
   const priority = options.priority ?? defaultPriority(trigger);
 
-  // Serialize enqueue decisions so the queue-depth check cannot be raced.
-  await client.query("select pg_advisory_xact_lock(hashtext('gasbyte.queue'))");
+  // Serialize active-job decisions per connection while the bounded depth query caps scan cost.
+  await client.query(
+    "select pg_advisory_xact_lock(hashtext('gasbyte.queue'), hashtext($1::text))",
+    [connectionId],
+  );
   const existing = await client.query<JobRow>(
     `select * from jobs
      where connection_id = $1 and status in ('pending', 'claimed', 'running')
@@ -52,7 +56,8 @@ export async function enqueueJobInTransaction(
   if (existing.rows[0]) return { job: existing.rows[0], existing: true };
 
   const pending = await client.query<{ n: number }>(
-    "select count(*)::int as n from jobs where status = 'pending'",
+    "select count(*)::int as n from (select 1 from jobs where status = 'pending' limit $1) pending",
+    [maxQueueDepth],
   );
   if (pending.rows[0]!.n >= maxQueueDepth) {
     throw new Error(`queue is full: ${pending.rows[0]!.n} pending jobs (limit ${maxQueueDepth})`);
@@ -86,6 +91,7 @@ export async function enqueueJobInTransaction(
     },
     { savepoint: true },
   );
+  await notify(client, NOTIFY_CHANNELS.jobs);
   return { job: created, existing: false };
 }
 
@@ -167,21 +173,37 @@ export async function markRunning(
   return (await markRunningWithStart(db, jobId, expectedAttempt, leaseId)).ok;
 }
 
+export interface HeartbeatStatus {
+  held: boolean;
+  cancelRequested: boolean;
+}
+
+export async function heartbeatStatus(
+  db: Db,
+  jobId: string,
+  expectedAttempt?: number,
+  leaseId?: string,
+): Promise<HeartbeatStatus> {
+  const result = await db.query<{ cancel_requested: boolean }>(
+    `update jobs set lease_expires_at = now() + interval '${LEASE_SECONDS} seconds'
+     where id = $1
+       and status in ('claimed', 'running')
+       and ($2::int is null or attempts = $2)
+       and ($3::uuid is null or lease_id = $3::uuid)
+     returning cancel_requested`,
+    [jobId, expectedAttempt ?? null, leaseId ?? null],
+  );
+  const row = result.rows[0];
+  return { held: row !== undefined, cancelRequested: row?.cancel_requested ?? false };
+}
+
 export async function heartbeat(
   db: Db,
   jobId: string,
   expectedAttempt?: number,
   leaseId?: string,
 ): Promise<boolean> {
-  const result = await db.query(
-    `update jobs set lease_expires_at = now() + interval '${LEASE_SECONDS} seconds'
-     where id = $1
-       and status in ('claimed', 'running')
-       and ($2::int is null or attempts = $2)
-       and ($3::uuid is null or lease_id = $3::uuid)`,
-    [jobId, expectedAttempt ?? null, leaseId ?? null],
-  );
-  return (result.rowCount ?? 0) > 0;
+  return (await heartbeatStatus(db, jobId, expectedAttempt, leaseId)).held;
 }
 
 export async function isCancelRequested(db: Db, jobId: string): Promise<boolean> {
@@ -229,7 +251,9 @@ export async function requestCancel(db: Db, workspaceId: string, jobId: string):
        where id = $1 and workspace_id = $2 and status in ('claimed', 'running')`,
       [jobId, workspaceId],
     );
-    return (active.rowCount ?? 0) > 0;
+    if ((active.rowCount ?? 0) === 0) return false;
+    await notify(client, NOTIFY_CHANNELS.cancel, jobId);
+    return true;
   });
 }
 
@@ -284,7 +308,9 @@ export async function scheduleRetry(
       leaseId ?? null,
     ],
   );
-  return (result.rowCount ?? 0) > 0;
+  const updated = (result.rowCount ?? 0) > 0;
+  if (updated) await notify(db, NOTIFY_CHANNELS.jobs);
+  return updated;
 }
 
 export async function getJob(db: Db, workspaceId: string, jobId: string): Promise<JobWithConnection | null> {
@@ -619,6 +645,7 @@ export async function reapExpiredLeases(db: Queryable): Promise<ReapedLeases> {
   const cancelledJobs = result.rows.filter((job) => job.status === "cancelled");
   const failedJobs = result.rows.filter((job) => job.status === "failed");
   const requeuedJobs = result.rows.filter((job) => job.status === "pending");
+  if (requeuedJobs.length > 0) await notify(db, NOTIFY_CHANNELS.jobs);
   return {
     failed: failedJobs.length,
     requeued: requeuedJobs.length,

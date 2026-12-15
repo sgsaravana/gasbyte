@@ -17,7 +17,8 @@ worker:
   concurrency: 2
   # Streams per job; each holds a batch and opens one source connection.
   streamConcurrency: 8
-  pollMs: 1000
+  # Idle fallback when LISTEN/NOTIFY is unavailable; job wakeups are immediate.
+  pollMs: 30000
   logRetentionDays: 14
   # Workers finish their current job; expired leases are recovered by a peer.
   terminationGraceSeconds: 300

@@ -167,7 +167,7 @@ with different JSON shapes.
 | N2 | Delivery is at least once, never exactly once. Receivers must deduplicate by event ID. |
 | N3 | Event emission adds one insert plus one fan-out insert per matching trigger; no network I/O in the sync path. |
 | N4 | Outbox growth is bounded by retention and a per-workspace pending cap. |
-| N5 | Any number of worker replicas can run the dispatcher concurrently without duplicate active claims. |
+| N5 | Worker replicas elect one dispatcher leader via advisory lock; claims remain safe under `SKIP LOCKED` during leader transitions. |
 | N6 | The default path adds no new mandatory runtime dependency; HTTP uses the platform `fetch`. |
 | N7 | The schema change is additive and an older image remains readable. |
 | N8 | Secrets are resolved only at delivery time; API responses never expose secret values. |
@@ -654,10 +654,12 @@ Then, for each delivery:
 4. POST with a timeout and no redirect following;
 5. record `delivered`, `failed` with `next_attempt_at`, or `dead`.
 
-The dispatcher runs in the worker process alongside the sync loop, in its own timer loop, bounded by
-a concurrency setting. Multiple workers are safe because of `SKIP LOCKED` and the lease column. A
-dedicated dispatcher process is a phase-2 option for deployments that want delivery isolated from
-sync load; the same function runs unchanged.
+The dispatcher runs in the worker process alongside the sync loop, bounded by a concurrency
+setting. Worker replicas elect one dispatcher through a PostgreSQL session advisory lock; the
+leader waits on the `gasbyte_events` notification channel (with a visibility/due-time fallback)
+rather than polling. Multiple workers remain safe because claims use `SKIP LOCKED` and the lease
+column if leadership transitions. A dedicated dispatcher process remains a phase-2 option for
+deployments that want delivery isolated from sync load; the same function runs unchanged.
 
 ### 7.4 Retry policy
 
@@ -703,8 +705,10 @@ sync load; the same function runs unchanged.
 
 ### 7.7 Backpressure and retention
 
-- Default retention: 30 days for delivered/dead deliveries and their events. Cleanup runs like the
-  existing job-log pruner, in the scheduler or worker maintenance tick.
+- Default retention: 30 days for delivered/dead deliveries and their events
+  (`GASBYTE_EVENT_RETENTION_DAYS`, `0` disables). Cleanup runs in the worker maintenance retention
+  pass under its advisory lock with log/job/quality/audit retention, using the terminal-delivery
+  creation-time index and the event-log cleanup index.
 - Per-workspace pending cap (default 50,000). When exceeded, `emitEvent` refuses to insert new
   deliveries for that workspace, logs a warning, and records a metric. The sync still succeeds.
 - The API exposes pending/dead counts so operators see a growing backlog before it hits the cap.

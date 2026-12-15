@@ -52,3 +52,9 @@ export function pickFields(data: JsonObject, selected: string[] | null): JsonObj
 export function jsonByteLength(value: JsonValue): number {
   return Buffer.byteLength(JSON.stringify(value));
 }
+
+/** Rough byte size of a batch's record data in a single serialization pass. */
+export function jsonBatchByteLength(records: ReadonlyArray<{ data: JsonValue }>): number {
+  if (records.length === 0) return 0;
+  return Buffer.byteLength(JSON.stringify(records.map((record) => record.data)));
+}

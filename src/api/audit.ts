@@ -11,6 +11,7 @@ import {
 declare module "fastify" {
   interface FastifyRequest {
     auditId?: number;
+    auditFinalized?: boolean;
   }
 }
 
@@ -248,6 +249,7 @@ export async function recordFallbackAudit(
   status: number,
   durationMs: number,
 ): Promise<number> {
+  request.auditFinalized = true;
   return audit(db, {
     ...requestAuditInput(request, authMode, workspaceId),
     status,

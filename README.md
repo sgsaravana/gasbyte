@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.3.7`. The automated suite has 409 tests across 52 files; 376 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.3.7`. The automated suite has 434 tests across 57 files; 401 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -50,8 +50,12 @@ and event triggers.
 ### Operations
 
 - Durable queue with lease-token fencing, retries with backoff, immediate cancellation of queued
-  jobs, timeouts, and log retention. Lease recovery and log pruning run in a dedicated maintenance
-  loop independent of job processing.
+  jobs, timeouts, and configurable retention. Enqueue decisions take a per-connection advisory lock
+  and a bounded pending-depth check instead of a global queue lock/full scan. Job/retry/cancel and
+  event wakeups use PostgreSQL `LISTEN`/`NOTIFY` (with an idle fallback); one elected event
+  dispatcher runs per fleet. Worker log inserts, audit completion updates, progress reporting, and
+  lease recovery are batched/throttled, and lease recovery plus retention pruning run in a dedicated
+  maintenance loop independent of job processing.
 - Manual, interval, and calendar schedules with leader election and stale-run policy; the cron
   editor previews the next five runs and uses a grouped IANA timezone picker.
 - Schema policy per connection: manual approval, additive propagation, or pause on change. Manual
@@ -74,7 +78,12 @@ and event triggers.
   (jobs, attempts, logs, quality results, and inbound request history) instead of cascade-deleting it.
 - Role-based access for read-only, operator, and administrative roles.
 - Request audit trail for every API action, including reads, authentication failures, denials, and
-  failures, with an admin-only filtered view in the web UI.
+  failures, with an admin-only filtered view in the web UI. Semantic action enrichment is immediate;
+  completion status/duration updates are batched and flushed on audit reads and shutdown. Token
+  `last_used_at` writes are throttled per token (default once per minute).
+- Inline API connector operations (discover, check, certify, clear, quality run, transform run) are
+  bounded by a concurrency cap and wall-clock timeout; over-capacity requests return `503` and
+  timed-out operations abort/return `504` instead of occupying the API unboundedly.
 
 ### Data quality and transformations
 
@@ -254,7 +263,11 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_DRAIN_MS` | `10000` | Readiness drain window before the API closes its listener on SIGTERM |
 | `GASBYTE_WEB_ROOT` | `web/dist` | Static web UI root |
 | `GASBYTE_BATCH_SIZE` | connector `batch_size` (1000; Singer 100) | Global override for source pages and destination writes; unset uses each connector's `batch_size` where supported (connector config max 10000) |
-| `GASBYTE_WORKER_POLL_MS` | `1000` | Worker idle poll |
+| `GASBYTE_WORKER_POLL_MS` | `30000` | Worker idle fallback interval; job wakeups are immediate via `LISTEN`/`NOTIFY` |
+| `GASBYTE_EVENT_LEADER_RETRY_MS` | `2000` | Event dispatcher leader-election retry interval |
+| `GASBYTE_TOKEN_TOUCH_INTERVAL_MS` | `60000` | Minimum interval between `last_used_at` writes per token; `<= 0` writes every request |
+| `GASBYTE_API_INLINE_MAX_CONCURRENCY` | `8` | Maximum concurrent inline connector operations in one API process |
+| `GASBYTE_API_INLINE_TIMEOUT_MS` | `120000` | Wall-clock timeout for an inline API connector operation |
 | `GASBYTE_WORKER_CONCURRENCY` | `1` | Concurrent jobs per worker process |
 | `GASBYTE_STREAM_CONCURRENCY` | `4` | Streams per job, capped at 32; each adds a source/destination connection and batch memory |
 | `GASBYTE_PREFETCH_BATCHES` | `1` | Source batches read ahead while the current batch writes; `0` disables, capped at 8 |
@@ -267,8 +280,12 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_STATE_BLOB_THRESHOLD` | `65536` | State size before offload |
 | `GASBYTE_PII_SALT` | workspace id | HMAC key for configured hashed fields |
 | `GASBYTE_MAX_QUEUE_DEPTH` | `1000` | Pending jobs before enqueue fails |
-| `GASBYTE_LOG_RETENTION_DAYS` | `14` | Job log pruning |
-| `GASBYTE_LOG_RETENTION_INTERVAL_MS` | `3600000` | Log-retention maintenance interval |
+| `GASBYTE_LOG_RETENTION_DAYS` | `14` | Job log pruning (`<= 0` disables) |
+| `GASBYTE_JOB_RETENTION_DAYS` | `90` | Terminal job/attempt pruning (`<= 0` disables) |
+| `GASBYTE_QUALITY_RESULT_RETENTION_DAYS` | `90` | Quality result/sample pruning (`<= 0` disables) |
+| `GASBYTE_AUDIT_RETENTION_DAYS` | `365` | Audit log pruning (`<= 0` disables) |
+| `GASBYTE_EVENT_RETENTION_DAYS` | `30` | Delivered/dead event and delivery pruning (`<= 0` disables) |
+| `GASBYTE_RETENTION_INTERVAL_MS` | `3600000` | Maintenance retention interval (`GASBYTE_LOG_RETENTION_INTERVAL_MS` remains an alias) |
 | `GASBYTE_REAPER_INTERVAL_MS` | `30000` | Expired-lease reaper maintenance interval |
 | `GASBYTE_SCHEMA_CHECK_SECONDS` | `86400` | Pre-sync schema discovery interval |
 | `GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK` | `false` | Allow HTTP/declarative/Typeform connectors to reach loopback, private, link-local, and metadata addresses |
@@ -359,8 +376,14 @@ connection cannot impersonate a user even if the network policy is missing.
 - Workers claim jobs with a 90-second lease, a fresh lease UUID, and heartbeat every 15 seconds.
   Heartbeats, state checkpoints, progress, completions, and retries are fenced by both attempt
   number and lease UUID, so a worker that loses its lease (including heartbeat failure) cannot
-  overwrite state or the job after a peer reclaims it. Expired leases are reaped in a dedicated
-  maintenance loop with an advisory lock, not inside a job loop.
+  overwrite state or the job after a peer reclaims it. Job, retry, event, and cancellation wakeups
+  use PostgreSQL `LISTEN`/`NOTIFY`; idle workers fall back after `GASBYTE_WORKER_POLL_MS` rather
+  than polling every second. Cancellation is delivered immediately by notification, with a
+  heartbeat fallback query. Expired leases are reaped in a dedicated maintenance loop with an
+  advisory lock, not inside a job loop.
+- Worker replicas elect one event dispatcher through a PostgreSQL session advisory lock; the
+  dispatcher and its idle wait also wake from `gasbyte_events` notifications. If the leader exits,
+  another worker takes over after the leader retry interval.
 - Scheduler replicas coordinate through a PostgreSQL advisory lock. If the lock holder exits,
   another replica takes the next pass; missed runs are skipped rather than replayed in a burst.
 - The Helm chart defaults to one replica per workload. Raise `api.replicas`, `worker.replicas`,
@@ -403,7 +426,9 @@ full-refresh connection:
 - The prefetch pipeline overlaps the next source page with the destination write. With set-based
   writes at batch 5,000, the default prefetch depth of 1 measured about 2.1 s versus 2.85 s with
   prefetch disabled.
-- Memory tracks batch size times concurrent streams plus prefetch depth, not total rows. The
+- Memory tracks batch size times concurrent streams plus prefetch depth, not total rows. Batch
+  byte accounting uses one serialization per batch, identical consecutive stream states skip
+  redundant checkpoint upserts, and worker log lines are inserted in multi-row batches. The
   remaining bottleneck is JSON row construction and destination insertion.
 - `GASBYTE_PREFETCH_BATCHES` reads source pages ahead of the destination write. The default `1`
   overlaps one page; `0` disables it. Each prefetched page adds one batch of memory. CDC sources
@@ -424,11 +449,14 @@ full-refresh connection:
 
 ### Audit retention and export
 
-- Every API request except the health, readiness, and metrics probes writes one row to `audit_log`;
-  status and duration are finalized on the same row before the response is sent.
-- Gasbyte does not prune or rotate audit rows. Retention and export are operator-managed with
-  database tooling, for example `COPY (SELECT ... FROM audit_log ...) TO ...` or the provider's dump
-  and archiving. Audit data is intentionally excluded from `gb admin export`/`import` bundles.
+- Every API request except the health, readiness, and metrics probes inserts one row to `audit_log`
+  before handling. Semantic action updates are immediate; completion `status`/`duration_ms` updates
+  are buffered and flushed in batches (and synchronously before audit reads and on shutdown).
+- The worker maintenance pass prunes audit rows older than `GASBYTE_AUDIT_RETENTION_DAYS` (default
+  365 days; set `0` or negative to disable), using the `audit_log_ts` index. Archive or export audit
+  rows before the cutoff if you need longer retention, for example with
+  `COPY (SELECT ... FROM audit_log ...) TO ...` or the provider's dump/archiving. Audit data is
+  intentionally excluded from `gb admin export`/`import` bundles.
 - Rows carry no source IP by design. `detail` redacts tokens, passwords, secrets,
   authorization/cookie headers, and request bodies; it stores request field names, not values.
 - Tamper evidence is delegated to database permissions: grant the application role `SELECT`,
@@ -442,12 +470,13 @@ Automatic pruning:
 
 | Data | Retention |
 |---|---|
-| Job logs | Pruned hourly by the maintenance worker to `GASBYTE_LOG_RETENTION_DAYS` (default 14). |
-| Jobs, attempts, usage history | No automatic pruning; delete manually when no longer needed. |
+| Job logs | Pruned by the maintenance worker to `GASBYTE_LOG_RETENTION_DAYS` (default 14, `0` disables), indexed by `job_logs_ts`. |
+| Jobs, attempts, usage history | Terminal jobs and cascaded attempts/logs pruned to `GASBYTE_JOB_RETENTION_DAYS` (default 90, `0` disables); pending/running jobs are never pruned. |
 | Checkpoints and offloaded state | Latest state per connection/stream, written under immutable content-addressed blob keys. Old/new blob files for removed streams or connections are not garbage-collected. |
 | Quality checks | Configuration, included in `gb admin export`. |
-| Quality results and samples | No automatic pruning; up to five samples per failed check. Excluded from `gb admin export`. |
-| Audit log | No pruning; see [Audit retention and export](#audit-retention-and-export). |
+| Quality results and samples | Pruned to `GASBYTE_QUALITY_RESULT_RETENTION_DAYS` (default 90, up to five samples per failed check). Excluded from `gb admin export`. |
+| Audit log | Pruned to `GASBYTE_AUDIT_RETENTION_DAYS` (default 365, `0` disables); see [Audit retention and export](#audit-retention-and-export). |
+| Event log and deliveries | Delivered/dead rows pruned to `GASBYTE_EVENT_RETENTION_DAYS` (default 30, `0` disables); pending retries are retained. |
 
 Backup cadence and disaster recovery:
 
@@ -494,8 +523,8 @@ The repository's package scripts cover:
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **376 pass locally; 33 live-service tests run in CI**
-(409 tests across 52 files), **end-to-end smoke pass**, **process-level HA kill/failover pass**,
+Current results: type check clean, **401 pass locally; 33 live-service tests run in CI**
+(434 tests across 57 files), **end-to-end smoke pass**, **process-level HA kill/failover pass**,
 production UI build passes. The benchmark harness reports 26k–49k rows/s for 100k rows on the
 4 vCPU reference host, with roughly 112–150 MB peak process memory; see
 [Performance and capacity](#performance-and-capacity).
@@ -518,9 +547,12 @@ production UI build passes. The benchmark harness reports 26k–49k rows/s for 1
 - A transform or quality failure is recorded and alerted, but the data-load job remains successful.
 - Quality failure samples may contain source data; access is workspace-scoped, and field redaction is
   future work.
-- Audit logs have no built-in retention or export command; retention, export, and tamper-evidence
-  are operator-managed at the database level. See
+- Audit logs have configurable automatic retention and no built-in export command; export and
+  tamper-evidence are operator-managed at the database level. See
   [Audit retention and export](#audit-retention-and-export).
+- Inline API discover/check/certify/quality/transform/refresh operations are bounded by
+  concurrency and timeout but still execute in the API process; long fleet-wide work is not queued
+  as a worker job in this release.
 - The remaining platform scope is described in [`PLAN.md`](documentation/PLAN.md).
 
 ---

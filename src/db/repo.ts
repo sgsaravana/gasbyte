@@ -695,6 +695,22 @@ export async function appendLog(
   ]);
 }
 
+export async function appendLogs(
+  db: Db,
+  jobId: string,
+  attempt: number,
+  entries: Array<{ level: string; message: string }>,
+): Promise<void> {
+  if (entries.length === 0) return;
+  await db.query(
+    `insert into job_logs (job_id, attempt, level, message)
+     select $1, $2, entry.level, entry.message
+     from unnest($3::text[], $4::text[]) with ordinality as entry(level, message, ord)
+     order by entry.ord`,
+    [jobId, attempt, entries.map((entry) => entry.level), entries.map((entry) => entry.message)],
+  );
+}
+
 export async function listLogs(
   db: Db,
   jobId: string,
@@ -1150,9 +1166,39 @@ export async function listAuditFilterOptions(
 }
 
 export async function deleteLogsBefore(db: Queryable, days: number): Promise<number> {
+  if (!(days > 0)) return 0;
   const result = await db.query(
     "delete from job_logs where ts < now() - ($1 || ' days')::interval",
     [String(Math.max(1, days))],
+  );
+  return result.rowCount ?? 0;
+}
+
+export async function deleteTerminalJobsBefore(db: Queryable, days: number): Promise<number> {
+  if (!(days > 0)) return 0;
+  const result = await db.query(
+    `delete from jobs
+     where status in ('succeeded', 'failed', 'cancelled')
+       and coalesce(finished_at, created_at) < now() - ($1 || ' days')::interval`,
+    [String(days)],
+  );
+  return result.rowCount ?? 0;
+}
+
+export async function deleteQualityResultsBefore(db: Queryable, days: number): Promise<number> {
+  if (!(days > 0)) return 0;
+  const result = await db.query(
+    "delete from quality_results where checked_at < now() - ($1 || ' days')::interval",
+    [String(days)],
+  );
+  return result.rowCount ?? 0;
+}
+
+export async function deleteAuditBefore(db: Queryable, days: number): Promise<number> {
+  if (!(days > 0)) return 0;
+  const result = await db.query(
+    "delete from audit_log where ts < now() - ($1 || ' days')::interval",
+    [String(days)],
   );
   return result.rowCount ?? 0;
 }
