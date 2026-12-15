@@ -906,8 +906,9 @@ Notes:
   connection or trigger cascades its bindings.
 - No `delete`, `rename`, `drop`, or `truncate` appears in the migration.
 - Delivered event/delivery rows are operational history and are excluded from workspace backups.
-  Trigger definitions, bindings, and `secret_name` references are included; the secret values
-  already are.
+  Trigger definitions, bindings, inbound trigger definitions, and `secret_name` references are
+  included; secret values remain in the encrypted `secrets` table. Import preserves existing
+  event/delivery and inbound request history instead of cascade-deleting referenced triggers.
 
 ### 9.2 Repository surface
 
@@ -1102,7 +1103,10 @@ Exit: each sink has a send/retry test against a local fake, and its configuratio
 - Connection bindings accept `filters` with `streams`, `error_classes`, and payload path/value
   matching. Filters are evaluated in the same fan-out transaction as the event pattern.
 - Inbound webhooks enqueue a connection sync with a hashed bearer token, idempotency key, per-minute
-  rate limit, enabled state, last-used tracking, and audit rows.
+  rate limit, enabled state, last-used tracking, and audit rows. Idempotency lookup, rate-limit
+  accounting, job enqueue, request recording, and last-used tracking commit atomically under a
+  per-trigger advisory lock, so concurrent requests cannot overshoot the limit or create duplicate
+  jobs for one key.
 - Public endpoint: `POST /api/inbound/:name` with `Authorization: Bearer <token>` and optional
   `Idempotency-Key`.
 - Management endpoints: `GET/POST /api/connections/:id/inbound-triggers`,

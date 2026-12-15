@@ -10,6 +10,7 @@ import {
   refreshCatalog,
 } from "../../src/runtime/connections.ts";
 import { runSync } from "../../src/runtime/engine.ts";
+import { applyPendingSchema } from "../../src/runtime/schema.ts";
 import { sourceMysqlCdc } from "../../src/connectors/source-mysql-cdc.ts";
 
 const mysqlUrl = process.env.MYSQL_URL;
@@ -213,6 +214,7 @@ describeMysql("MySQL binlog CDC", () => {
 
     const deps = { db: env.db, secretBox: env.secretBox };
     await refreshCatalog(deps, env.workspace.id, bundle.connection.id);
+    await applyPendingSchema(deps, env.workspace.id, bundle.connection.id, false);
     const added = await addStreamsToConnection(deps, env.workspace.id, bundle.connection.id, [
       { namespace: database, stream: eventsTable, read: "cdc", write: "append_deduped" },
     ]);

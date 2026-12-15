@@ -199,8 +199,8 @@ backward-compatible feature release. A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.3.7` build passes the above gates with 335 automated tests across 38 files (305 pass
-locally; 30 environment-backed tests run in CI). It implements batch and CDC ingestion for the
+The current `1.3.7` build passes the above gates with 409 automated tests across 52 files (376 pass
+locally; 33 environment-backed tests run in CI). It implements batch and CDC ingestion for the
 relational path, per-stream column selection and destination renaming, quality checks, SQL
 transforms, lineage, usage reporting, and event triggers with inbound webhooks. The remaining scope
 is tracked in [`PLAN.md`](PLAN.md) and the active gates in

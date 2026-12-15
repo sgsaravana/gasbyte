@@ -11,10 +11,12 @@ delivery, object-storage archives, delivery replay, and authenticated inbound we
 API readiness/drain, worker lease-attempt fencing,
 scheduler advisory-lock failover, data quality checks, dependency-ordered SQL transforms, a derived
 lineage graph with optional standard lineage events, per-connection usage reporting, and S3/GCS
-JSONL object-storage destinations. **344 automated tests across 40 files (314 pass locally; 30
-environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in
-CI) plus a three-process end-to-end smoke pass and a browser check of the column-configuration
-modal.**
+JSONL object-storage destinations. P1 reliability hardening adds lease-token fencing, policy-safe
+schema discovery, reset-safe schema evolution, atomic inbound webhooks, snapshot-safe CDC,
+collision checks, statement timeouts, and history-preserving backups. **409 automated tests across
+52 files (376 pass locally; 33 environment-backed tests are skipped without live MySQL, MariaDB,
+or BigQuery services and run in CI) plus a three-process end-to-end smoke pass and a browser check
+of the column-configuration modal.**
 
 ---
 
@@ -25,28 +27,28 @@ modal.**
 | Protocol | Versioned record/state messages, line-delimited codec, conformance tests | `src/protocol/` |
 | Domain | Catalogs, stream configuration, mode validation, primary keys, cursors, selected columns, destination column renames | `src/core/` |
 | Schedules | Manual, interval, and calendar schedules; timezones; missed-run policy | `src/core/schedule.ts` |
-| Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms, event triggers, bindings, deliveries, and inbound webhooks | `src/db/migrations/` |
-| Sync engine | Batch commit, prefetch pipeline, checkpointing, overwrite restart, parallel streams, fail-fast abort, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
-| Queue | Leased jobs, retries, cancellation, priority ordering, depth limit, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
+| Metadata | Migrations for configuration, jobs, states, logs, secrets, audit, tokens, alerts, connector manifests, priorities, blob pointers, quality, transforms, event triggers, bindings, deliveries, inbound webhooks, and lease fencing | `src/db/migrations/` |
+| Sync engine | Batch commit, prefetch pipeline, checkpointing, overwrite restart, parallel streams, destination-target collision rejection, reset-safe schema evolution, fail-fast abort, statement timeouts, redaction | `src/runtime/engine.ts`, `src/runtime/concurrency.ts` |
+| Queue | Lease-UUID/attempt fencing, retries, immediate queued-job cancellation, priority ordering, depth limit, dedicated advisory-locked maintenance, worker concurrency | `src/db/queue.ts`, `src/runtime/worker.ts` |
 | Scheduler | Leader-elected pass, due connections, missed-run policy | `src/scheduler/` |
-| Schema policy | Pre-sync discovery, manual approval, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
+| Schema policy | Locked pre-sync/manual discovery evaluation, mandatory approval while pending, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
 | Relational connectors | Postgres, MySQL, and BigQuery sources with discovery, paged full refresh, and keyset incremental reads; Postgres/MySQL JSON recordset and BigQuery JSON UNNEST set-based writes, with legacy parameterized/streaming fallbacks; typed/raw/history destinations with additive DDL and row error capture; BigQuery key-based upserts | `src/connectors/` |
 | Object-storage destinations | S3 and GCS JSONL writers with append/overwrite modes, run-scoped object keys, optional gzip, prefix cleanup, and bucket checks | `src/connectors/object-storage.ts`, `destination-s3.ts`, `destination-gcs.ts` |
 | SaaS form source | Typeform form discovery, personal access token authentication, flattened answer columns, and `submitted_at` cursor reads | `src/connectors/source-typeform.ts` |
-| Change data capture | Native logical replication, consistent snapshot handoff, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
+| Change data capture | Native logical replication, keyset snapshot spooling outside long transactions, per-stream MySQL checkpoints, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
 | PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
 | Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |
 | Custom connectors | Manifest storage, resolution cache, semantic-version and breaking-change gates | `src/connectors/` |
 | External protocol adapter | Starts external processes, parses schema/record/state messages, resumes from state, aborts children | `src/connectors/` |
 | Certification | Specification, connectivity, discovery, read, pagination termination, state-resume checks | `src/cdk/` |
-| State storage | Inline JSON under threshold; file-backed offload above it; backups include offloaded state | `src/db/repo.ts`, `src/runtime/blob-store.ts`, `src/runtime/backup.ts` |
+| State storage | Inline JSON under threshold; immutable content-addressed blob offload above it; file, S3, or GCS backend; snapshot backups include offloaded state | `src/db/repo.ts`, `src/runtime/blob-store.ts`, `src/runtime/backup.ts` |
 | Metrics | Prometheus-style exposition derived from jobs, attempts, and connections | `src/runtime/metrics.ts`, `src/api/server.ts` |
-| Data quality | Row count, freshness, null fraction, and duplicate count; thresholds, samples, last-good time, alerts | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
-| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
+| Data quality | Row count, freshness, null fraction, and duplicate count; selected-stream and column-rename mapping, thresholds, samples, last-good time, alerts, cancel/timeout support | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
+| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres-only gating, partial-run skip, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
 | Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
 | Event triggers | Durable outbox and dispatcher; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
 | API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
-| Deployment | Multi-process package and cluster manifests | `deploy/` |
+| Deployment | Multi-process package and cluster manifests with secret-change rollout checksums | `deploy/` |
 | Benchmark | Embedded-database throughput harness with peak memory sampling | `scripts/bench.ts` |
 
 ### Semantics
@@ -58,38 +60,55 @@ modal.**
   Per-stream state keys keep checkpoints independent.
 - **Resumable full refresh.** Declarative page/offset/cursor/link streams persist their position after
   each batch. Append runs resume; overwrite runs restart because the destination truncates first.
-- **Large state.** State above the configured threshold is written to file-backed storage and
-  referenced by URI; loading requires a blob store. Backups embed offloaded state. The blob store
-  is the worker's local `data/blobs` directory, so workers must share it: the Helm chart mounts a
-  persistent volume at `/app/data` and refuses more than one worker replica unless that volume is
-  `ReadWriteMany`.
-- **Queue fairness.** Manual and retry jobs outrank scheduled jobs. Claim order is priority,
-  visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly.
+- **Large state.** State above the configured threshold is written to content-addressed blob keys
+  (connection, namespace, stream, and payload hashes) and referenced by URI; loading requires a
+  blob store. Backends are `file` (`data/blobs`), `s3`, or `gcs` via `GASBYTE_BLOB_BACKEND`; file
+  storage is local to a worker, so the Helm chart mounts a persistent volume at `/app/data` and
+  refuses more than one worker replica unless that volume is `ReadWriteMany`. Backups embed
+  offloaded state and import stages immutable blob keys without overwriting differing content.
+- **Queue fairness and leases.** Manual and retry jobs outrank scheduled jobs. Claim order is
+  priority, visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly. Each
+  claim issues a fresh `lease_id`; heartbeat, progress, state, completion, retry, and attempt writes
+  require the current attempt and lease. Heartbeat errors abort the attempt without terminal
+  ownership writes. Pending jobs cancel immediately; claimed/running jobs cancel cooperatively.
+  Lease reaping and log retention run in a dedicated maintenance loop using advisory locks.
 - **Destination DDL safety.** Stream setup takes a transaction-level advisory lock per destination
   schema, preventing concurrent schema creation. A unique primary-key index exists only for
-  deduplicated modes, so repeated append full refreshes remain legal.
+  deduplicated modes, so repeated append full refreshes remain legal. Selected streams that resolve
+  to the same destination table or object prefix are rejected before any truncate/write. Overwrite
+  truncation runs only on initial stream setup (`reset: true`), never on schema-evolution DDL
+  (`reset: false`). Postgres/MySQL connectors apply statement timeouts and abort in-flight clients
+  on cancellation.
 - **Metrics are metadata-derived**, so an API replica reports the whole fleet rather than only its
   own process.
 - **CDC scope.** Postgres logical replication and MySQL/MariaDB row-based binlog replication ship in
   1.1.0.
-- **CDC snapshot handoff.** With no stream checkpoint, the source records the current log position,
-  opens a consistent read snapshot, pages each table by primary key, commits, then streams from the
-  recorded position. Postgres uses a repeatable-read transaction and advances the logical slot;
-  MySQL uses `START TRANSACTION WITH CONSISTENT SNAPSHOT` and resumes from the recorded file/position
-  or GTID set. Changes committed between the position and the snapshot are present in both and are
-  deduplicated by the destination. CDC streams require a primary key and a deduplicated write mode.
+- **CDC snapshot handoff.** With no stream checkpoint, the source records the current log position
+  before opening a consistent read snapshot (Postgres also captures the WAL LSN before starting
+  `REPEATABLE READ`), pages each table by composite-safe primary-key keyset into a temporary spool,
+  commits the snapshot transaction before any destination writes, then streams from the recorded
+  position. Postgres advances the logical slot only for a slot created for this snapshot or a
+  single-stream run; MySQL uses `START TRANSACTION WITH CONSISTENT SNAPSHOT` and resumes from the
+  recorded file/position or GTID set. Changes committed between the position and the snapshot are
+  present in both and are deduplicated by the destination. CDC streams require a primary key and a
+  deduplicated write mode enforced both server-side and in the web UI.
 - **Bounded CDC runs.** Each sync captures a target log position and streams until a commit reaches it,
   then stops after an idle interval. This keeps CDC inside the durable job model without a
   permanently running sidecar. All selected CDC streams in a connection share one replication stream
   (a Postgres publication/slot or one MySQL binlog connection); the engine reads them in one pass and
   splits each commit batch per stream, so a transaction touching several tables advances each
-  stream's checkpoint.
+  stream's checkpoint. MySQL starts from the earliest per-stream checkpoint but filters commits
+  already covered by each stream's own checkpoint and never regresses an ahead stream; Postgres
+  acknowledges a commit only after all per-stream batches are consumed and state is persisted, with
+  a bounded message queue.
 - **Commit ordering.** The engine persists commit state before invoking the connector's
   post-commit hook; the connector advances its checkpoint only then. A crash re-delivers the last
   transaction and the destination merge deduplicates it.
-- **Schema evolution.** A Postgres relation message or MySQL table map whose column set adds fields
-  triggers discovery and a schema batch before the transaction records; the engine updates stream
-  schema and applies additive destination columns in the same run.
+- **Schema policy.** Manual discovery and pre-sync discovery both evaluate through the connection's
+  policy under a per-connection advisory lock; discovery never writes stream schemas directly.
+  A stored pending diff blocks every sync immediately, including when the periodic schema-check
+  interval has not elapsed, and clears when a fresh evaluation is clean. Schema evolution detected
+  mid-run adds destination columns without re-running overwrite truncation.
 - **Column selection and renaming.** Each stream stores its selected source columns and a
   source-to-destination rename map. The connection stream picker exposes the same column dialog
   before a stream is created or added, so the first sync uses the intended selection and names. All
@@ -114,17 +133,27 @@ modal.**
   limit).
 - **Refresh.** A per-stream refresh truncates destination stream tables, deletes state, and enqueues a
   job; the next CDC run re-snapshots.
-- **Post-load order.** A successful sync runs enabled transform models in dependency order, then
-  enabled quality checks. A transform or quality failure is recorded and alerted but does not roll
-  back loaded data or change the job from successful.
+- **Post-load order.** A successful sync against a Postgres destination runs enabled transform
+  models in dependency order, then enabled quality checks for the streams selected in that job. A
+  transform or quality failure is recorded and alerted but does not roll back loaded data or change
+  the job from successful. Other destination connectors log an explicit warning and skip post-load
+  SQL; transforms are also skipped for partial-stream runs. Both query with statement timeouts and
+  are interrupted on cancellation.
 - **Transforms.** Models are connection-scoped SQL executed one statement per model under a
   per-connection advisory lock. Missing dependencies and cycles produce a failed run; a failed model
   skips its dependents while independent models continue. Runs are manual or post-sync; no separate
   transform scheduler exists yet.
 - **Quality.** Checks query the destination typed table, excluding soft-deleted rows by default.
-  Thresholds are minimum/maximum row count, maximum age, maximum null fraction, and maximum extra
-  duplicate rows. Failures store up to five samples and the previous passing timestamp. Samples can
-  contain data; access is workspace-scoped read.
+  Checks are filtered to the job's selected streams, and configured column names follow the
+  stream's destination column renames. Thresholds are minimum/maximum row count, maximum age,
+  maximum null fraction, and maximum extra duplicate rows. Failures store up to five samples and the
+  previous passing timestamp. Samples can contain data; access is workspace-scoped read.
+- **Backup and restore.** Export reads all configuration tables in one repeatable-read read-only
+  snapshot and includes inbound trigger definitions. CLI export writes mode `0600`. Import stages
+  content-addressed blobs before the DB transaction, rewrites restored blob URIs, upserts
+  configuration, and avoids cascade-deleting connections referenced by jobs, attempts, logs,
+  quality results, events, or inbound requests; configuration rows absent from the backup are
+  removed only when no operational history protects them.
 - **Lineage and usage.** Lineage is derived from sources, connections, stream configuration,
   destination table names, and transform models; root transforms are inferred to read all connection
   datasets. Lineage event delivery is best-effort when configured. Usage aggregates jobs and attempts
@@ -136,15 +165,18 @@ modal.**
   use a shared egress guard that blocks private, loopback, link-local, and metadata addresses unless
   the operator sets `GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK` (connectors) or an admin enables the
   per-trigger exception; redirects are not followed. Postgres/MySQL SSL verifies certificates.
+  Postgres/MySQL connectors enforce statement timeouts and abort in-flight work on cancellation.
   Postgres CDC acknowledges committed LSNs after state persistence and bounds its message queue.
+  Release images tag `latest` only for stable semver versions; Helm pod templates roll on rendered
+  Secret checksum changes (or `secretChecksum` when using `existingSecret`).
 - **Event triggers.** Business transitions write an event and matching delivery rows in the same
   transaction, with a savepoint so trigger bookkeeping cannot roll back a sync. Bindings select
   events plus optional stream, error-class, and payload filters, and may override the payload with
   per-event message templates, a configurable message attribute, and connection-scoped variables. Delivery is at least once with
   exponential retry, dead-letter state, signature headers, delivery history, and replay. Legacy
   alert channels remain workspace-wide until bound. Inbound webhooks authenticate with a hashed
-  bearer token, deduplicate by idempotency key, and enforce a per-minute rate limit before enqueueing
-  a manual sync.
+  bearer token and atomically deduplicate by idempotency key, enforce a per-minute rate limit,
+  enqueue a manual sync, record the request, and update last-used under a per-trigger advisory lock.
 
 ---
 
@@ -160,8 +192,8 @@ The project's package scripts run:
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 325 tests across 38 files (295 pass locally, 30 environment-backed tests
-run in CI), end-to-end smoke pass, UI build passes.**
+Last run: **type check clean, 409 tests across 52 files (376 pass locally, 33 environment-backed
+tests run in CI), end-to-end smoke pass, process-level HA failover pass, UI build passes.**
 
 ### Test coverage
 
@@ -180,7 +212,13 @@ run in CI), end-to-end smoke pass, UI build passes.**
   classification, outbox fan-out, connection isolation, legacy fallback, lifecycle and failure
   events, HTTP retries/tokens/signatures, SSRF blocking, 410 disabling, delivery replay, trigger and
   binding API validation, RBAC/audit matrices, object-storage target/key handling, inbound token,
-  idempotency, rate limits, and the UI route.
+  atomic idempotency/rate-limit enforcement, and the UI route.
+- P1 regression tests cover pending-schema blocking and policy-safe discovery, reset-safe schema
+  evolution, destination-target collision rejection, lease-token fencing and maintenance primitives,
+  immediate queued cancellation, backup history/blob preservation, shared blob backends, CDC
+  dedupe validation and composite-key snapshots, selected-stream/renamed quality checks, partial-run
+  transform behavior, cancel timeouts, destination soft-delete modes, atomic inbound concurrency,
+  and web stream validation.
 
 Benchmark results on a 4 vCPU / 3.8 GiB host with an embedded Postgres:
 
@@ -220,7 +258,7 @@ The web UI was checked manually against the local demo app; there is no automate
 | Cluster-native runner | Verified by staging-equivalent render | Staging runs this chart's pod specs with single-replica rolling restarts; a direct `helm install` of `deploy/helm/gasbyte` was not run |
 | Multi-workspace isolation | Deferred | API is scoped to one workspace/token set; metadata already carries workspace identifiers |
 | Billing-grade metering | Deferred | Usage attribution exists; billing reconciliation is not implemented |
-| High-availability drain/failover | Partial | API readiness/drain, worker attempt fencing, and scheduler lock failover shipped in beta.13, covered by integration tests and the process-level kill harness; single-replica rolling restarts verified on a cluster; multi-replica cluster verification is an accepted deferral to the first production deployment |
+| High-availability drain/failover | Partial | API readiness/drain, worker lease-token fencing, and scheduler lock failover shipped, covered by integration tests and the process-level kill harness; single-replica rolling restarts verified on a cluster; multi-replica cluster verification is an accepted deferral to the first production deployment |
 | Throughput commitment | Re-baselined to ~26k rows/s for 100k rows; measured 26k–49k across batch 1k–10k with set-based writes and prefetch | Measured honestly; binary/columnar transport is the remaining optimization path |
 | Container-isolated connectors | Deferred | No sandbox runtime in this environment |
 

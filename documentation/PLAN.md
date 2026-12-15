@@ -49,7 +49,7 @@ The core invariants across all phases:
   visibility and replay, and authenticated inbound webhooks with idempotency and rate limits.
 
 - Durable queue, leases, retries, cancellation, timeouts, and job history.
-- API readiness/drain, worker lease-attempt fencing, and scheduler advisory-lock failover.
+- API readiness/drain, worker lease-token fencing with dedicated maintenance, and scheduler advisory-lock failover.
 - Manual, interval, and calendar schedules with leader election.
 - Schema discovery, manual approval, additive propagation, and pause policies.
 - Relational source and destination connectors; S3/GCS JSONL object-storage destinations; HTTP

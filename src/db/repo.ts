@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
+import type { Queryable } from "./event-repo.ts";
 import type { Catalog, DeleteMode, JsonObject, JsonSchema, ReadMode, StreamState } from "../core/types.ts";
 import type { EncryptedValue } from "../core/crypto.ts";
+import { ConnectorError } from "../core/errors.ts";
+import { stateBlobKey } from "../runtime/blob-store.ts";
 
 export interface WorkspaceRow {
   id: string;
@@ -81,6 +84,7 @@ export interface JobRow {
   status: "pending" | "claimed" | "running" | "succeeded" | "failed" | "cancelled";
   visible_at: Date;
   lease_expires_at: Date | null;
+  lease_id: string | null;
   attempts: number;
   max_attempts: number;
   priority: number;
@@ -93,6 +97,13 @@ export interface JobRow {
   created_at: Date;
   started_at: Date | null;
   finished_at: Date | null;
+}
+
+/** Fencing token proving a worker still owns the attempt it is writing for. */
+export interface LeaseFence {
+  jobId: string;
+  attempt: number;
+  leaseId: string;
 }
 
 export interface AttemptRow {
@@ -474,29 +485,59 @@ export async function saveState(
   namespace: string,
   stream: string,
   state: StreamState,
-  options: { blobs?: BlobWriter; thresholdBytes?: number } = {},
+  options: { blobs?: BlobWriter; thresholdBytes?: number; fence?: LeaseFence } = {},
 ): Promise<void> {
   const threshold =
     options.thresholdBytes ?? Number(process.env.GASBYTE_STATE_BLOB_THRESHOLD ?? DEFAULT_STATE_BLOB_THRESHOLD);
   const serialized = JSON.stringify(state.data);
   if (options.blobs && Buffer.byteLength(serialized) > threshold) {
-    const uri = await options.blobs.put(`states/${connectionId}/${namespace}/${stream}.json`, serialized);
+    const uri = await options.blobs.put(stateBlobKey(connectionId, namespace, stream, serialized), serialized);
+    await writeStateRow(db, connectionId, namespace, stream, state.version, null, uri, options.fence);
+    return;
+  }
+  await writeStateRow(db, connectionId, namespace, stream, state.version, state.data, null, options.fence);
+}
+
+async function writeStateRow(
+  db: Db,
+  connectionId: string,
+  namespace: string,
+  stream: string,
+  version: number,
+  data: unknown,
+  blobUri: string | null,
+  fence?: LeaseFence,
+): Promise<void> {
+  if (!fence) {
     await db.query(
       `insert into states (connection_id, namespace, stream, version, data, blob_uri, updated_at)
-       values ($1, $2, $3, $4, null, $5, now())
+       values ($1, $2, $3, $4, $5, $6, now())
        on conflict (connection_id, namespace, stream)
-       do update set version = excluded.version, data = null, blob_uri = excluded.blob_uri, updated_at = now()`,
-      [connectionId, namespace, stream, state.version, uri],
+       do update set version = excluded.version, data = excluded.data,
+         blob_uri = excluded.blob_uri, updated_at = now()`,
+      [connectionId, namespace, stream, version, data, blobUri],
     );
     return;
   }
-  await db.query(
-    `insert into states (connection_id, namespace, stream, version, data, blob_uri, updated_at)
-     values ($1, $2, $3, $4, $5, null, now())
+  const result = await db.query(
+    `with lease as (
+       select j.id from jobs j
+       where j.id = $7 and j.connection_id = $1 and j.attempts = $8
+         and j.lease_id = $9::uuid and j.status = 'running'
+         and j.lease_expires_at > now()
+       for update
+     )
+     insert into states (connection_id, namespace, stream, version, data, blob_uri, updated_at)
+     select $1, $2, $3, $4, $5, $6, now() from lease
      on conflict (connection_id, namespace, stream)
-     do update set version = excluded.version, data = excluded.data, blob_uri = null, updated_at = now()`,
-    [connectionId, namespace, stream, state.version, state.data],
+     do update set version = excluded.version, data = excluded.data,
+       blob_uri = excluded.blob_uri, updated_at = now()
+     returning 1`,
+    [connectionId, namespace, stream, version, data, blobUri, fence.jobId, fence.attempt, fence.leaseId],
   );
+  if ((result.rowCount ?? 0) === 0) {
+    throw new ConnectorError("platform", "lease lost; another worker owns this job");
+  }
 }
 
 export async function deleteState(
@@ -1108,7 +1149,7 @@ export async function listAuditFilterOptions(
   };
 }
 
-export async function deleteLogsBefore(db: Db, days: number): Promise<number> {
+export async function deleteLogsBefore(db: Queryable, days: number): Promise<number> {
   const result = await db.query(
     "delete from job_logs where ts < now() - ($1 || ' days')::interval",
     [String(Math.max(1, days))],

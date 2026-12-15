@@ -1,8 +1,16 @@
+import { createReadStream } from "node:fs";
+import { mkdtemp, open as openFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { z } from "zod";
 import ZongJi, {
+  GtidSet,
+  MariadbGtidPosition,
   type AnyBinlogEvent,
   type DeleteRowsEvent,
   type QueryEvent,
+  type RotateEvent,
   type RowsEvent,
   type TableMapEvent,
   type UpdateRowsEvent,
@@ -228,6 +236,116 @@ function atOrPast(current: BinlogPosition, target: BinlogPosition): boolean {
   return current.position >= target.position;
 }
 
+type ParsedGtidSet =
+  | { kind: "mysql"; sets: Map<string, Array<[number, number]>> }
+  | { kind: "mariadb"; sets: Map<string, number> };
+
+function mergeIntervals(intervals: Array<[number, number]>): Array<[number, number]> {
+  const sorted = [...intervals].sort((left, right) => left[0] - right[0] || left[1] - right[1]);
+  const merged: Array<[number, number]> = [];
+  for (const [start, end] of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && start <= last[1] + 1) {
+      if (end > last[1]) last[1] = end;
+    } else {
+      merged.push([start, end]);
+    }
+  }
+  return merged;
+}
+
+function parseGtidSet(value: string): ParsedGtidSet | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  const parts = trimmed
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  if (parts.length === 0) return null;
+
+  if (parts.every((part) => /^[0-9]+-[0-9]+-[0-9]+$/.test(part))) {
+    const sets = new Map<string, number>();
+    for (const part of parts) {
+      const [domain, server, sequence] = part.split("-") as [string, string, string];
+      const seq = Number(sequence);
+      if (!Number.isFinite(seq)) return null;
+      const key = `${domain}-${server}`;
+      const previous = sets.get(key);
+      if (previous === undefined || seq > previous) sets.set(key, seq);
+    }
+    return { kind: "mariadb", sets };
+  }
+
+  const sets = new Map<string, Array<[number, number]>>();
+  for (const part of parts) {
+    const segments = part.split(":");
+    if (segments.length < 2) return null;
+    const uuid = segments[0]!;
+    const intervals: Array<[number, number]> = [];
+    for (let index = 1; index < segments.length; index++) {
+      const match = /^([0-9]+)(?:-([0-9]+))?$/.exec(segments[index]!);
+      if (!match) return null;
+      const start = Number(match[1]);
+      const end = match[2] === undefined ? start : Number(match[2]);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+      intervals.push([start, end]);
+    }
+    sets.set(uuid, mergeIntervals([...(sets.get(uuid) ?? []), ...intervals]));
+  }
+  return { kind: "mysql", sets };
+}
+
+function gtidSetContains(container: ParsedGtidSet, subset: ParsedGtidSet): boolean {
+  if (container.kind === "mariadb" && subset.kind === "mariadb") {
+    for (const [key, sequence] of subset.sets) {
+      const containerSequence = container.sets.get(key);
+      if (containerSequence === undefined || containerSequence < sequence) return false;
+    }
+    return true;
+  }
+  if (container.kind === "mysql" && subset.kind === "mysql") {
+    for (const [uuid, intervals] of subset.sets) {
+      const containerIntervals = container.sets.get(uuid);
+      if (!containerIntervals) return false;
+      for (const [start, end] of intervals) {
+        if (!containerIntervals.some(([cStart, cEnd]) => cStart <= start && end <= cEnd)) return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/** True when `current` is at or before `checkpoint` in binlog or GTID order. */
+function positionAtOrBefore(current: BinlogPosition, checkpoint: BinlogPosition): boolean {
+  if (current.gtid && checkpoint.gtid) {
+    if (current.gtid === checkpoint.gtid) return true;
+    const currentSet = parseGtidSet(current.gtid);
+    const checkpointSet = parseGtidSet(checkpoint.gtid);
+    if (currentSet && checkpointSet && currentSet.kind === checkpointSet.kind) {
+      if (gtidSetContains(checkpointSet, currentSet)) return true;
+      if (gtidSetContains(currentSet, checkpointSet)) return false;
+    }
+  }
+  return comparePositions(current, checkpoint) <= 0;
+}
+
+/** Whether a checkpoint's GTID position already covers one commit's transaction GTID. */
+function checkpointCoversCommit(
+  checkpoint: BinlogPosition,
+  commitGtid: string | undefined,
+): boolean | null {
+  if (!commitGtid || !checkpoint.gtid) return null;
+  try {
+    if (checkpoint.gtid.includes(":")) {
+      return GtidSet.parse(checkpoint.gtid).contains(commitGtid);
+    }
+    return MariadbGtidPosition.parse(checkpoint.gtid).covers(commitGtid);
+  } catch {
+    return null;
+  }
+}
+
 async function readServerPosition(client: Connection, gtidEnabled: boolean): Promise<BinlogPosition> {
   let rows: RowDataPacket[];
   try {
@@ -299,13 +417,13 @@ function placeholders(count: number): string {
   return Array.from({ length: count }, () => "?").join(", ");
 }
 
-async function* snapshotTable(
+async function spoolSnapshotTable(
   client: Connection,
   stream: ConfiguredStream,
   batchSize: number,
   ctx: ConnectorContext,
-  position: BinlogPosition,
-): AsyncGenerator<ReadBatch> {
+  filePath: string,
+): Promise<void> {
   const primaryKey = stream.primaryKey[0] ?? [];
   if (primaryKey.length === 0) {
     throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
@@ -313,46 +431,95 @@ async function* snapshotTable(
   const table = qualified(stream.namespace, stream.name);
   const pkIdents = primaryKey.map(quoteIdent);
   const order = pkIdents.map((column) => `${column} asc`).join(", ");
-  let lastPk: JsonValue[] = [];
+  let lastPk: unknown[] = [];
+  const handle = await openFile(filePath, "w");
+  try {
+    for (;;) {
+      if (ctx.signal.aborted) throw new CancelledError();
+      let rows: RowDataPacket[];
+      if (lastPk.length === 0) {
+        [rows] = await client.query<RowDataPacket[]>(`select * from ${table} order by ${order} limit ?`, [
+          batchSize,
+        ]);
+      } else if (primaryKey.length === 1) {
+        [rows] = await client.query<RowDataPacket[]>(
+          `select * from ${table} where ${pkIdents[0]} > ? order by ${order} limit ?`,
+          [...lastPk, batchSize],
+        );
+      } else {
+        [rows] = await client.query<RowDataPacket[]>(
+          `select * from ${table}
+           where (${pkIdents.join(", ")}) > (${placeholders(primaryKey.length)})
+           order by ${order}
+           limit ?`,
+          [...lastPk, batchSize],
+        );
+      }
+      if (rows.length === 0) break;
 
-  for (;;) {
-    if (ctx.signal.aborted) throw new CancelledError();
-    let rows: RowDataPacket[];
-    if (lastPk.length === 0) {
-      [rows] = await client.query<RowDataPacket[]>(`select * from ${table} order by ${order} limit ?`, [
-        batchSize,
-      ]);
-    } else if (primaryKey.length === 1) {
-      [rows] = await client.query<RowDataPacket[]>(
-        `select * from ${table} where ${pkIdents[0]} > ? order by ${order} limit ?`,
-        [...lastPk, batchSize],
-      );
-    } else {
-      [rows] = await client.query<RowDataPacket[]>(
-        `select * from ${table}
-         where (${pkIdents.join(", ")}) > (${placeholders(primaryKey.length)})
-         order by ${order}
-         limit ?`,
-        [...lastPk, batchSize],
-      );
+      lastPk = primaryKey.map((field) => rows[rows.length - 1]![field]);
+      const chunk = rows
+        .map((row) => `${JSON.stringify(pickFields(toJsonObject(row), stream.selectedFields))}\n`)
+        .join("");
+      const buffer = Buffer.from(chunk, "utf8");
+      let offset = 0;
+      while (offset < buffer.length) {
+        if (ctx.signal.aborted) throw new CancelledError();
+        const { bytesWritten } = await handle.write(buffer, offset, buffer.length - offset, null);
+        if (bytesWritten <= 0) {
+          throw new ConnectorError("platform", `failed to write snapshot spool for ${stream.name}`);
+        }
+        offset += bytesWritten;
+      }
+      if (rows.length < batchSize) break;
     }
-    if (rows.length === 0) return;
+  } finally {
+    await handle.close();
+  }
+}
 
-    lastPk = primaryKey.map((field) => toJsonValue(rows[rows.length - 1]![field]));
-    const emittedAt = new Date().toISOString();
-    yield {
-      stream: { namespace: stream.namespace, name: stream.name },
-      records: rows.map((row) => ({
+async function* snapshotBatchesFromSpool(
+  stream: ConfiguredStream,
+  filePath: string,
+  batchSize: number,
+  ctx: ConnectorContext,
+  position: BinlogPosition,
+): AsyncGenerator<ReadBatch> {
+  const input = createReadStream(filePath, { encoding: "utf8" });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  let records: RecordMessage[] = [];
+  try {
+    for await (const line of lines) {
+      if (ctx.signal.aborted) throw new CancelledError();
+      if (line.trim() === "") continue;
+      records.push({
         stream: stream.name,
         namespace: stream.namespace,
-        data: pickFields(toJsonObject(row), stream.selectedFields),
-        emittedAt,
+        data: toJsonObject(JSON.parse(line)),
+        emittedAt: new Date().toISOString(),
         meta: { op: "r", snapshot: true },
-      })),
-      state: null,
-      stats: cdcStats(position, 0),
-    };
-    if (rows.length < batchSize) return;
+      });
+      if (records.length >= batchSize) {
+        yield {
+          stream: { namespace: stream.namespace, name: stream.name },
+          records,
+          state: null,
+          stats: cdcStats(position, 0),
+        };
+        records = [];
+      }
+    }
+    if (records.length > 0) {
+      yield {
+        stream: { namespace: stream.namespace, name: stream.name },
+        records,
+        state: null,
+        stats: cdcStats(position, 0),
+      };
+    }
+  } finally {
+    lines.close();
+    input.destroy();
   }
 }
 
@@ -499,6 +666,7 @@ async function* streamChanges(
   target: BinlogPosition,
   sourceId: number | null,
   gtidEnabled: boolean,
+  checkpoints: Map<string, BinlogPosition>,
 ): AsyncGenerator<ReadBatch> {
   const byKey = new Map(streams.map((stream) => [streamKey(stream.namespace, stream.name), stream]));
   const includeSchema: Record<string, string[]> = {};
@@ -548,6 +716,18 @@ async function* streamChanges(
   const recordsByStream = new Map<string, RecordMessage[]>();
   const pendingSchemas = new Map<string, JsonSchema>();
   const lastTableColumns = new Map<string, string>();
+  const durableCheckpoints = new Map(checkpoints);
+  let currentFile = start.file;
+  let processedGtid: GtidSet | MariadbGtidPosition | null = null;
+  if (gtidEnabled && start.gtid) {
+    try {
+      processedGtid = start.gtid.includes(":")
+        ? GtidSet.parse(start.gtid)
+        : MariadbGtidPosition.parse(start.gtid);
+    } catch {
+      processedGtid = null;
+    }
+  }
   let committed: BinlogPosition | null = null;
   let lastLagSeconds = 0;
   let lastActivity = Date.now();
@@ -610,7 +790,7 @@ async function* streamChanges(
     const key = streamKey(stream.namespace, stream.name);
     const records = recordsByStream.get(key) ?? [];
     const emittedAt = new Date().toISOString();
-    const binlog = `${zongji.options.filename ?? ""}:${event.nextPosition}`;
+    const binlog = `${currentFile}:${event.nextPosition}`;
 
     const add = (row: Record<string, unknown>, op: "c" | "u" | "d"): void => {
       const data = pickFields(toJsonObject(row), stream.selectedFields);
@@ -655,6 +835,11 @@ async function* streamChanges(
       started = true;
       const name = event.getEventName();
 
+      if (name === "rotate") {
+        const binlogName = (event as RotateEvent).binlogName;
+        if (typeof binlogName === "string" && binlogName !== "") currentFile = binlogName;
+        continue;
+      }
       if (name === "tablemap") {
         await handleTableMap(event as TableMapEvent);
         continue;
@@ -688,13 +873,56 @@ async function* streamChanges(
         continue;
       }
 
-      const position = currentPosition();
+      if (processedGtid && event.gtid) {
+        try {
+          if (processedGtid instanceof GtidSet) {
+            processedGtid.add(event.gtid);
+          } else {
+            const match = /^([0-9]+)-([0-9]+)-([0-9]+)$/.exec(event.gtid);
+            if (match) {
+              processedGtid.add({
+                domainId: Number(match[1]),
+                serverId: Number(match[2]),
+                seqNo: match[3]!,
+              });
+            }
+          }
+        } catch {
+          // Keep the last exact GTID set; the file/position below still advances.
+        }
+      }
+      let position: BinlogPosition;
+      if (event.nextPosition > 0) {
+        const gtid = processedGtid ? processedGtid.toString() : "";
+        position =
+          gtid === ""
+            ? { file: currentFile, position: event.nextPosition }
+            : { file: currentFile, position: event.nextPosition, gtid };
+      } else {
+        position = currentPosition();
+      }
       const lagSeconds = Math.max(0, Date.now() / 1000 - event.timestamp / 1000);
+      const eligible = new Set<string>();
       for (const stream of streams) {
         const key = streamKey(stream.namespace, stream.name);
+        const checkpoint = checkpoints.get(key);
+        if (checkpoint) {
+          const covered = checkpointCoversCommit(checkpoint, event.gtid);
+          if (covered === true || (covered === null && positionAtOrBefore(position, checkpoint))) {
+            pendingSchemas.delete(key);
+            recordsByStream.delete(key);
+            continue;
+          }
+        }
+        eligible.add(key);
+      }
+      for (const stream of streams) {
+        const key = streamKey(stream.namespace, stream.name);
+        if (!eligible.has(key)) continue;
         const schema = pendingSchemas.get(key);
         if (!schema) continue;
         pendingSchemas.delete(key);
+        checkpoints.set(key, position);
         yield {
           stream: { namespace: stream.namespace, name: stream.name },
           records: [],
@@ -705,10 +933,13 @@ async function* streamChanges(
       }
       for (const stream of streams) {
         const key = streamKey(stream.namespace, stream.name);
+        if (!eligible.has(key)) continue;
         const buffered = recordsByStream.get(key);
         if (!buffered || buffered.length === 0) continue;
         recordsByStream.delete(key);
         const records = coalesceRecords(buffered, stream);
+        checkpoints.set(key, position);
+        durableCheckpoints.set(key, position);
         yield {
           stream: { namespace: stream.namespace, name: stream.name },
           records,
@@ -726,9 +957,14 @@ async function* streamChanges(
 
     if (ctx.signal.aborted) throw new CancelledError();
     if (committed) {
-      // Advance idle streams to the last commit this run observed so every
-      // stream has an up-to-date resume point for the next bounded run.
+      // Advance idle streams to the last commit this run observed, but never
+      // move a stream whose durable checkpoint is already ahead of it.
       for (const stream of streams) {
+        const key = streamKey(stream.namespace, stream.name);
+        const durable = durableCheckpoints.get(key);
+        if (durable && positionAtOrBefore(committed, durable)) continue;
+        checkpoints.set(key, committed);
+        durableCheckpoints.set(key, committed);
         yield {
           stream: { namespace: stream.namespace, name: stream.name },
           records: [],
@@ -765,32 +1001,62 @@ async function* readCdc(
   }
 
   const client = await connectMysql(parsed);
+  let spoolDir: string | null = null;
+  const spooled: Array<{ stream: ConfiguredStream; file: string }> = [];
   let snapshotPosition: BinlogPosition | null = null;
-  let target: BinlogPosition;
+  let target: BinlogPosition | null = null;
   let serverId: number | null = null;
   let gtidEnabled = false;
   try {
-    const { isMariaDb } = await serverVersion(client);
-    gtidEnabled = await serverUsesGtid(client, isMariaDb);
+    try {
+      const { isMariaDb } = await serverVersion(client);
+      gtidEnabled = await serverUsesGtid(client, isMariaDb);
 
-    if (needsSnapshot.length > 0) {
-      // Read the position before opening the snapshot. Changes committed
-      // between the two are present in both the snapshot and the replayed
-      // binlog; the destination dedupe makes that overlap harmless. The
-      // reverse order could miss changes committed in between.
-      snapshotPosition = await readServerPosition(client, gtidEnabled);
-      await client.query("start transaction with consistent snapshot");
-      try {
-        for (const stream of needsSnapshot) {
-          yield* snapshotTable(client, stream, batchSize, ctx, snapshotPosition);
+      if (needsSnapshot.length > 0) {
+        // Read the position before opening the snapshot. Changes committed
+        // between the two are present in both the snapshot and the replayed
+        // binlog; the destination dedupe makes that overlap harmless. The
+        // reverse order could miss changes committed in between.
+        snapshotPosition = await readServerPosition(client, gtidEnabled);
+        spoolDir = await mkdtemp(join(tmpdir(), "gasbyte-mysql-cdc-"));
+        await client.query("start transaction with consistent snapshot");
+        try {
+          for (let index = 0; index < needsSnapshot.length; index++) {
+            const stream = needsSnapshot[index]!;
+            const file = join(spoolDir, `snapshot-${index}.ndjson`);
+            await spoolSnapshotTable(client, stream, batchSize, ctx, file);
+            spooled.push({ stream, file });
+          }
+          await client.query("commit");
+        } catch (error) {
+          await client.query("rollback").catch(() => undefined);
+          throw error;
         }
-        await client.query("commit");
-      } catch (error) {
-        await client.query("rollback").catch(() => undefined);
-        throw error;
+        for (const stream of needsSnapshot) {
+          checkpoints.set(streamKey(stream.namespace, stream.name), snapshotPosition);
+        }
+      }
+
+      target = await readServerPosition(client, gtidEnabled);
+      serverId = await sourceServerId(client);
+    } finally {
+      await client.end();
+    }
+
+    if (needsSnapshot.length > 0 && snapshotPosition) {
+      try {
+        for (const item of spooled) {
+          yield* snapshotBatchesFromSpool(item.stream, item.file, batchSize, ctx, snapshotPosition);
+        }
+      } finally {
+        if (spoolDir) {
+          const dir = spoolDir;
+          spoolDir = null;
+          await rm(dir, { recursive: true, force: true });
+        }
       }
       for (const stream of needsSnapshot) {
-        checkpoints.set(streamKey(stream.namespace, stream.name), snapshotPosition);
+        if (ctx.signal.aborted) throw new CancelledError();
         yield {
           stream: { namespace: stream.namespace, name: stream.name },
           records: [],
@@ -800,23 +1066,21 @@ async function* readCdc(
       }
     }
 
-    target = await readServerPosition(client, gtidEnabled);
-    serverId = await sourceServerId(client);
+    const start = [...checkpoints.values()].sort(comparePositions)[0] ?? snapshotPosition;
+    if (!start || !target) throw new ConnectorError("config", "no checkpoint and snapshot=false");
+    yield* streamChanges(
+      parsed,
+      streams,
+      ctx,
+      gtidEnabled ? start : { file: start.file, position: start.position },
+      target,
+      serverId,
+      gtidEnabled,
+      checkpoints,
+    );
   } finally {
-    await client.end();
+    if (spoolDir) await rm(spoolDir, { recursive: true, force: true });
   }
-
-  const start = [...checkpoints.values()].sort(comparePositions)[0] ?? snapshotPosition;
-  if (!start) throw new ConnectorError("config", "no checkpoint and snapshot=false");
-  yield* streamChanges(
-    parsed,
-    streams,
-    ctx,
-    gtidEnabled ? start : { file: start.file, position: start.position },
-    target,
-    serverId,
-    gtidEnabled,
-  );
 }
 
 export const sourceMysqlCdc: SourceConnector = {

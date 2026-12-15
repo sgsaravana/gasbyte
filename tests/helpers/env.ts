@@ -158,6 +158,7 @@ export function fakeJob(connectionId: string, workspaceId: string): JobRow {
     status: "running",
     visible_at: new Date(),
     lease_expires_at: null,
+    lease_id: null,
     attempts: 1,
     max_attempts: 10,
     priority: 10,

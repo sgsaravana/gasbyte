@@ -125,9 +125,23 @@ export function mysqlCdcConnectionBudget(config: JsonObject): ConnectionBudget {
   };
 }
 
+export const DEFAULT_CONNECTOR_STATEMENT_TIMEOUT_MS = 300_000;
+const MAX_CONNECTOR_STATEMENT_TIMEOUT_MS = 2_147_483_647;
+
+/** Session MAX_EXECUTION_TIME shared by MySQL connectors. */
+export function connectorStatementTimeoutMs(
+  raw: string | undefined = process.env.GASBYTE_CONNECTOR_STATEMENT_TIMEOUT_MS,
+): number {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_CONNECTOR_STATEMENT_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_CONNECTOR_STATEMENT_TIMEOUT_MS;
+  return Math.min(Math.max(Math.floor(value), 1), MAX_CONNECTOR_STATEMENT_TIMEOUT_MS);
+}
+
 export async function connectMysql(config: MysqlConnectionConfig): Promise<Connection> {
+  let connection: Connection;
   try {
-    return await createConnection(mysqlConnectionOptions(config));
+    connection = await createConnection(mysqlConnectionOptions(config));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!/access denied for user/i.test(message)) {
@@ -149,6 +163,14 @@ export async function connectMysql(config: MysqlConnectionConfig): Promise<Conne
       { cause: error },
     );
   }
+  try {
+    // MAX_EXECUTION_TIME is MySQL-only and can be missing on MariaDB, older
+    // servers, or ProxySQL; the timeout is best effort.
+    await connection.query(`set session MAX_EXECUTION_TIME = ${connectorStatementTimeoutMs()}`);
+  } catch {
+    // Unsupported or insufficient privilege; keep the connection usable.
+  }
+  return connection;
 }
 
 export function quoteIdent(name: string): string {

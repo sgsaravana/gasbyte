@@ -62,15 +62,12 @@ import {
   type TriggerRow,
 } from "../db/event-repo.ts";
 import {
-  countInboundRequestsSince,
+  acceptInboundRequest,
   createInboundTrigger,
   deleteInboundTrigger,
   findInboundByName,
-  findInboundRequest,
   getInboundTrigger,
   listInboundTriggers,
-  recordInboundRequest,
-  touchInboundTrigger,
   updateInboundTrigger,
   verifyInboundToken,
 } from "../db/inbound-repo.ts";
@@ -2254,21 +2251,23 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const rawKey = request.headers["idempotency-key"];
     const idempotencyKey =
       typeof rawKey === "string" && rawKey.trim() ? rawKey.trim().slice(0, 200) : randomUUID();
-    const existing = await findInboundRequest(options.db, inbound.id, idempotencyKey);
-    if (existing?.job_id) {
-      return reply.code(200).send({ job_id: existing.job_id, existing: true });
+    const result = await acceptInboundRequest(options.db, {
+      workspaceId: options.workspaceId,
+      inboundId: inbound.id,
+      connectionId: inbound.connection_id,
+      rateLimitPerMinute: inbound.rate_limit_per_minute,
+      idempotencyKey,
+    });
+    if (result.status === "existing") {
+      return reply.code(200).send({ job_id: result.jobId, existing: true });
     }
-    if (existing) return reply.code(409).send({ error: "request in progress" });
-
-    const since = new Date(Date.now() - 60_000);
-    if ((await countInboundRequestsSince(options.db, inbound.id, since)) >= inbound.rate_limit_per_minute) {
+    if (result.status === "in_progress") {
+      return reply.code(409).send({ error: "request in progress" });
+    }
+    if (result.status === "rate_limited") {
       return reply.code(429).header("retry-after", "60").send({ error: "rate limit exceeded" });
     }
-
-    const queued = await enqueueJob(options.db, options.workspaceId, inbound.connection_id, "manual");
-    await recordInboundRequest(options.db, inbound.id, idempotencyKey, queued.job.id);
-    await touchInboundTrigger(options.db, inbound.id);
-    return reply.code(202).send({ job_id: queued.job.id, existing: queued.existing });
+    return reply.code(202).send({ job_id: result.jobId, existing: result.existing });
   });
 
   app.get("/api/audit/filters", async () => {

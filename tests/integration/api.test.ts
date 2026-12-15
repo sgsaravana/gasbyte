@@ -273,6 +273,15 @@ describe("REST API", () => {
       headers: auth,
     });
     expect(refresh.statusCode).toBe(200);
+    expect((await json(refresh)).status).toBe("pending");
+
+    const apply = await app.inject({
+      method: "POST",
+      url: "/api/connections/api-sync/schema/apply",
+      headers: auth,
+      payload: { includeNewStreams: false },
+    });
+    expect(apply.statusCode).toBe(200);
 
     const add = await app.inject({
       method: "POST",
@@ -730,8 +739,11 @@ describe("REST API", () => {
     const job = (await json(sync)).job as { id: string };
     const cancel = await app.inject({ method: "POST", url: `/api/jobs/${job.id}/cancel`, headers: auth });
     expect(cancel.statusCode).toBe(200);
+    expect((await json(cancel)).cancelled).toBe(true);
+    const state = await env.db.query<{ status: string }>("select status from jobs where id = $1", [job.id]);
+    expect(state.rows[0]?.status).toBe("cancelled");
     const processed = await processNextJob({ db: env.db, secretBox: env.secretBox, logToConsole: false });
-    expect(processed.status).toBe("cancelled");
+    expect(processed.processed).toBe(false);
   });
 
   it("exposes the auth mode without requiring credentials", async () => {

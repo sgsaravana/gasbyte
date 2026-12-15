@@ -158,6 +158,12 @@ export function validateConfiguredStream(stream: ConfiguredStream): void {
   if (read === "cdc" && stream.primaryKey.length === 0) {
     throw new ConnectorError("config", `stream ${stream.name}: CDC requires a primary key`);
   }
+  if (read === "cdc" && write !== "append_deduped" && write !== "overwrite_deduped") {
+    throw new ConnectorError(
+      "config",
+      `stream ${stream.name}: CDC requires a deduplicated write mode (append_deduped or overwrite_deduped)`,
+    );
+  }
   if (stream.cursor && !(stream.jsonSchema.properties ?? {})[stream.cursor]) {
     const names = fieldNames(stream.jsonSchema);
     throw new ConnectorError(

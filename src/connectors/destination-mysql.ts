@@ -12,7 +12,7 @@ import type {
   JsonValue,
   RecordMessage,
 } from "../core/types.ts";
-import { ConnectorError } from "../core/errors.ts";
+import { CancelledError, ConnectorError } from "../core/errors.ts";
 import { pickFields } from "../core/json.ts";
 import { safeTableName } from "../core/catalog.ts";
 import {
@@ -91,6 +91,37 @@ export function parseMysqlDestinationConfig(config: JsonObject): DestinationConf
   return destinationConfigSchema.parse(config);
 }
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new CancelledError();
+}
+
+/** Destroy the socket on cancellation so an in-flight query rejects promptly. */
+function attachAbort(client: Connection, signal: AbortSignal | undefined): () => void {
+  if (!signal) return () => undefined;
+  const onAbort = (): void => {
+    if ("connection" in client) {
+      const core = client.connection;
+      if (core && typeof core === "object" && "stream" in core) {
+        const stream = core.stream;
+        if (stream && typeof stream === "object" && "destroy" in stream && typeof stream.destroy === "function") {
+          stream.destroy();
+        }
+      }
+    }
+    try {
+      client.destroy();
+    } catch {
+      // The connection is already closed.
+    }
+  };
+  if (signal.aborted) {
+    onAbort();
+    return () => undefined;
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
+}
+
 function targetDatabase(config: DestinationConfig): string {
   const database = config.schema ?? databaseName(config);
   if (!database) {
@@ -107,10 +138,22 @@ function tableNames(
   return { schema: targetDatabase(config), table: base, raw: `_raw_${base}`, history: `${base}__history` };
 }
 
+type StreamSelector = string | { namespace?: string; stream: string };
+
 /** Resolve the typed destination table for a stream without connecting. */
-export function destinationTableName(config: JsonObject, stream: string): { schema: string; table: string } {
+export function destinationTableName(
+  config: JsonObject,
+  stream: StreamSelector,
+): { schema: string; table: string } {
   const parsed = parseMysqlDestinationConfig(config);
-  return { schema: targetDatabase(parsed), table: safeTableName(`${parsed.prefix}${stream}`) };
+  const name = typeof stream === "string" ? stream : stream.stream;
+  return { schema: targetDatabase(parsed), table: safeTableName(`${parsed.prefix}${name}`) };
+}
+
+/** Stable identity of the destination table a stream writes to. */
+export function resolveTarget(config: JsonObject, stream: ConfiguredStream): string {
+  const names = tableNames(parseMysqlDestinationConfig(config), stream);
+  return `${names.schema}.${names.table}`;
 }
 
 export function mysqlSqlType(schema: JsonSchema): string {
@@ -341,6 +384,7 @@ async function writeBatchLegacy(
   ctx: ConnectorContext,
 ): Promise<void> {
   if (records.length === 0) return;
+  throwIfAborted(ctx.signal);
   const names = tableNames(config, stream);
   const allColumns = Object.keys(stream.jsonSchema.properties ?? {});
   const columns = stream.selectedFields
@@ -353,9 +397,11 @@ async function writeBatchLegacy(
   const rowsPerStatement = Math.max(1, Math.floor(MAX_PARAMS / (columns.length + 3)));
   const batches = chunk(records, Math.min(rowsPerStatement, ctx.batchSize ?? config.batch_size));
 
-  await client.beginTransaction();
   try {
+    await client.beginTransaction();
+    throwIfAborted(ctx.signal);
     for (const batch of batches) {
+      throwIfAborted(ctx.signal);
       if (config.write_raw) {
         const rawParams: unknown[] = [];
         const rawTuples: string[] = [];
@@ -437,9 +483,11 @@ async function writeBatchLegacy(
         }
       }
     }
+    throwIfAborted(ctx.signal);
     await client.commit();
   } catch (error) {
     await client.rollback().catch(() => undefined);
+    if (ctx.signal.aborted) throw new CancelledError();
     throw error;
   }
 }
@@ -493,6 +541,7 @@ async function writeBatchSetBased(
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> {
+  throwIfAborted(ctx.signal);
   const names = tableNames(config, stream);
   const allColumns = Object.keys(stream.jsonSchema.properties ?? {});
   const columns = stream.selectedFields
@@ -529,9 +578,11 @@ async function writeBatchSetBased(
       ? mysqlUpsertClause(columns, primaryKey, false, incomingColumn)
       : "";
 
-  await client.beginTransaction();
   try {
+    await client.beginTransaction();
+    throwIfAborted(ctx.signal);
     for (const batch of chunks) {
+      throwIfAborted(ctx.signal);
       const normal = batch.filter((record) => record.meta?.deleted !== true);
       const deleted = batch.filter((record) => record.meta?.deleted === true);
 
@@ -627,6 +678,13 @@ async function writeBatchSetBased(
             row._meta = { deleted: true };
             return row;
           });
+          const tombstoneConflict =
+            dedupe && primaryKey.length > 0
+              ? `on duplicate key update
+                   ${quoteIdent("_deleted")} = true,
+                   ${quoteIdent("_deleted_at")} = now(6),
+                   ${quoteIdent("_extracted_at")} = greatest(${quoteIdent("_extracted_at")}, ${incomingColumn("_extracted_at")})`
+              : "";
           await client.query(
             `insert into ${qualified(names.schema, names.table)}
                (${typedColumns}, ${quoteIdent("_deleted")}, ${quoteIdent("_deleted_at")})
@@ -634,18 +692,17 @@ async function writeBatchSetBased(
                select ${typedInputSelects}
                from ${typedSource}
              ) as incoming
-             on duplicate key update
-               ${quoteIdent("_deleted")} = true,
-               ${quoteIdent("_deleted_at")} = now(6),
-               ${quoteIdent("_extracted_at")} = greatest(${quoteIdent("_extracted_at")}, ${incomingColumn("_extracted_at")})`,
+             ${tombstoneConflict}`,
             [JSON.stringify(tombstones)],
           );
         }
       }
     }
+    throwIfAborted(ctx.signal);
     await client.commit();
   } catch (error) {
     await client.rollback().catch(() => undefined);
+    if (ctx.signal.aborted) throw new CancelledError();
     throw error;
   }
 }
@@ -657,6 +714,7 @@ async function writeBatch(
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> {
+  throwIfAborted(ctx.signal);
   if (records.length === 0) return;
   if (config.set_based_writes && jsonTableSupport.get(ctx) === true) {
     await writeBatchSetBased(client, config, stream, records, ctx);
@@ -689,11 +747,20 @@ async function withDdlLock<T>(client: Connection, config: DestinationConfig, wor
   }
 }
 
-async function beginStream(config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> {
+async function beginStream(
+  config: JsonObject,
+  stream: ConfiguredStream,
+  ctx: ConnectorContext,
+  options: { reset?: boolean } = {},
+): Promise<void> {
+  throwIfAborted(ctx.signal);
   const parsed = parseMysqlDestinationConfig(config);
   const client = await connectMysql(parsed as MysqlConnectionConfig);
+  const detach = attachAbort(client, ctx.signal);
   try {
+    throwIfAborted(ctx.signal);
     const [versionRows] = await client.query<RowDataPacket[]>("select version() as version");
+    throwIfAborted(ctx.signal);
     let jsonTable = supportsJsonTable(String(versionRows[0]?.version ?? ""));
     if (jsonTable) {
       try {
@@ -707,25 +774,42 @@ async function beginStream(config: JsonObject, stream: ConfiguredStream, ctx: Co
         jsonTable = false;
       }
     }
+    throwIfAborted(ctx.signal);
     jsonTableSupport.set(ctx, jsonTable);
     await withDdlLock(client, parsed, async () => {
+      throwIfAborted(ctx.signal);
       await ensureTables(client, parsed, stream);
-      if (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") {
+      throwIfAborted(ctx.signal);
+      if (
+        (stream.syncMode.write === "overwrite" || stream.syncMode.write === "overwrite_deduped") &&
+        options.reset !== false
+      ) {
         const names = tableNames(parsed, stream);
         await client.query(`truncate table ${qualified(names.schema, names.table)}`);
         if (parsed.write_raw) await client.query(`truncate table ${qualified(names.schema, names.raw)}`);
         await client.query(`truncate table ${qualified(names.schema, names.history)}`);
       }
+      throwIfAborted(ctx.signal);
     });
+  } catch (error) {
+    if (ctx.signal.aborted) throw new CancelledError();
+    throw error;
   } finally {
-    await client.end();
+    detach();
+    await client.end().catch(() => undefined);
   }
 }
 
+interface StreamClient {
+  client: Connection;
+  detach: () => void;
+}
+
 /** One connection per stream for the lifetime of a stream's sync. */
-const clients = new WeakMap<ConnectorContext, Map<string, Connection>>();
+const clients = new WeakMap<ConnectorContext, Map<string, StreamClient>>();
 
 async function clientFor(config: DestinationConfig, stream: ConfiguredStream, ctx: ConnectorContext): Promise<Connection> {
+  throwIfAborted(ctx.signal);
   let byStream = clients.get(ctx);
   if (!byStream) {
     byStream = new Map();
@@ -733,9 +817,17 @@ async function clientFor(config: DestinationConfig, stream: ConfiguredStream, ct
   }
   const key = `${stream.namespace}.${stream.name}`;
   const existing = byStream.get(key);
-  if (existing) return existing;
+  if (existing) {
+    throwIfAborted(ctx.signal);
+    return existing.client;
+  }
   const client = await connectMysql(config as MysqlConnectionConfig);
-  byStream.set(key, client);
+  if (ctx.signal.aborted) {
+    client.destroy();
+    throw new CancelledError();
+  }
+  const detach = attachAbort(client, ctx.signal);
+  byStream.set(key, { client, detach });
   return client;
 }
 
@@ -745,6 +837,7 @@ const write = async (
   records: RecordMessage[],
   ctx: ConnectorContext,
 ): Promise<void> => {
+  throwIfAborted(ctx.signal);
   const parsed = parseMysqlDestinationConfig(config);
   const client = await clientFor(parsed, stream, ctx);
   await writeBatch(client, parsed, stream, records, ctx);
@@ -753,25 +846,40 @@ const write = async (
 const finishStream = async (_config: JsonObject, stream: ConfiguredStream, ctx: ConnectorContext): Promise<void> => {
   const byStream = clients.get(ctx);
   const key = `${stream.namespace}.${stream.name}`;
-  const client = byStream?.get(key);
-  if (!client) return;
+  const entry = byStream?.get(key);
+  if (!entry) return;
   byStream!.delete(key);
-  await client.end();
+  entry.detach();
+  await entry.client.end().catch(() => undefined);
 };
 
-const clearStream = async (config: JsonObject, stream: ConfiguredStream): Promise<void> => {
+const clearStream = async (
+  config: JsonObject,
+  stream: ConfiguredStream,
+  ctx?: ConnectorContext,
+): Promise<void> => {
+  throwIfAborted(ctx?.signal);
   const parsed = parseMysqlDestinationConfig(config);
   const client = await connectMysql(parsed as MysqlConnectionConfig);
+  const detach = attachAbort(client, ctx?.signal);
   try {
+    throwIfAborted(ctx?.signal);
     await withDdlLock(client, parsed, async () => {
+      throwIfAborted(ctx?.signal);
       await ensureTables(client, parsed, stream);
+      throwIfAborted(ctx?.signal);
       const names = tableNames(parsed, stream);
       await client.query(`truncate table ${qualified(names.schema, names.table)}`);
       if (parsed.write_raw) await client.query(`truncate table ${qualified(names.schema, names.raw)}`);
       await client.query(`truncate table ${qualified(names.schema, names.history)}`);
+      throwIfAborted(ctx?.signal);
     });
+  } catch (error) {
+    if (ctx?.signal.aborted) throw new CancelledError();
+    throw error;
   } finally {
-    await client.end();
+    detach();
+    await client.end().catch(() => undefined);
   }
 };
 
@@ -785,4 +893,5 @@ export const destinationMysql: DestinationConnector = {
   writeBatch: write,
   finishStream,
   clearStream,
+  resolveTarget,
 };

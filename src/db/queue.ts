@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
-import type { AttemptRow, JobRow, JobStream } from "./repo.ts";
+import type { AttemptRow, JobRow, JobStream, LeaseFence } from "./repo.ts";
 import { emitEventSafe, type Queryable } from "./event-repo.ts";
 
 export const LEASE_SECONDS = 90;
@@ -28,8 +28,8 @@ function defaultPriority(trigger: "manual" | "schedule" | "retry"): number {
   return 0;
 }
 
-export async function enqueueJob(
-  db: Db,
+export async function enqueueJobInTransaction(
+  client: Queryable,
   workspaceId: string,
   connectionId: string,
   trigger: "manual" | "schedule" | "retry" = "manual",
@@ -41,54 +41,64 @@ export async function enqueueJob(
     (Number.isFinite(configuredDepth) && configuredDepth > 0 ? configuredDepth : 1000);
   const priority = options.priority ?? defaultPriority(trigger);
 
-  return db.transaction(async (client) => {
-    // Serialize enqueue decisions so the queue-depth check cannot be raced.
-    await client.query("select pg_advisory_xact_lock(hashtext('gasbyte.queue'))");
-    const existing = await client.query<JobRow>(
-      `select * from jobs
-       where connection_id = $1 and status in ('pending', 'claimed', 'running')
-       order by created_at desc limit 1`,
-      [connectionId],
-    );
-    if (existing.rows[0]) return { job: existing.rows[0], existing: true };
+  // Serialize enqueue decisions so the queue-depth check cannot be raced.
+  await client.query("select pg_advisory_xact_lock(hashtext('gasbyte.queue'))");
+  const existing = await client.query<JobRow>(
+    `select * from jobs
+     where connection_id = $1 and status in ('pending', 'claimed', 'running')
+     order by created_at desc limit 1`,
+    [connectionId],
+  );
+  if (existing.rows[0]) return { job: existing.rows[0], existing: true };
 
-    const pending = await client.query<{ n: number }>(
-      "select count(*)::int as n from jobs where status = 'pending'",
-    );
-    if (pending.rows[0]!.n >= maxQueueDepth) {
-      throw new Error(`queue is full: ${pending.rows[0]!.n} pending jobs (limit ${maxQueueDepth})`);
-    }
+  const pending = await client.query<{ n: number }>(
+    "select count(*)::int as n from jobs where status = 'pending'",
+  );
+  if (pending.rows[0]!.n >= maxQueueDepth) {
+    throw new Error(`queue is full: ${pending.rows[0]!.n} pending jobs (limit ${maxQueueDepth})`);
+  }
 
-    const job = await client.query<JobRow>(
-      `insert into jobs (id, workspace_id, connection_id, trigger, status, max_attempts, priority, streams)
-       values ($1, $2, $3, $4, 'pending', $5, $6, $7::jsonb) returning *`,
-      [
-        randomUUID(),
-        workspaceId,
-        connectionId,
-        trigger,
-        MAX_ATTEMPTS,
-        priority,
-        options.streams ? JSON.stringify(options.streams) : null,
-      ],
-    );
-    const created = job.rows[0]!;
-    await emitEventSafe(
-      client,
-      {
-        type: "sync.queued",
-        workspaceId,
-        connectionId,
-        jobId: created.id,
-        data: {
-          connection: { id: connectionId },
-          job: { id: created.id, trigger, priority },
-        },
+  const job = await client.query<JobRow>(
+    `insert into jobs (id, workspace_id, connection_id, trigger, status, max_attempts, priority, streams)
+     values ($1, $2, $3, $4, 'pending', $5, $6, $7::jsonb) returning *`,
+    [
+      randomUUID(),
+      workspaceId,
+      connectionId,
+      trigger,
+      MAX_ATTEMPTS,
+      priority,
+      options.streams ? JSON.stringify(options.streams) : null,
+    ],
+  );
+  const created = job.rows[0]!;
+  await emitEventSafe(
+    client,
+    {
+      type: "sync.queued",
+      workspaceId,
+      connectionId,
+      jobId: created.id,
+      data: {
+        connection: { id: connectionId },
+        job: { id: created.id, trigger, priority },
       },
-      { savepoint: true },
-    );
-    return { job: created, existing: false };
-  });
+    },
+    { savepoint: true },
+  );
+  return { job: created, existing: false };
+}
+
+export async function enqueueJob(
+  db: Db,
+  workspaceId: string,
+  connectionId: string,
+  trigger: "manual" | "schedule" | "retry" = "manual",
+  options: EnqueueOptions = {},
+): Promise<{ job: JobRow; existing: boolean }> {
+  return db.transaction((client) =>
+    enqueueJobInTransaction(client, workspaceId, connectionId, trigger, options),
+  );
 }
 
 export async function claimJob(db: Db): Promise<JobRow | null> {
@@ -104,6 +114,7 @@ export async function claimJob(db: Db): Promise<JobRow | null> {
        update jobs
        set status = 'claimed',
            attempts = attempts + 1,
+           lease_id = gen_random_uuid(),
            lease_expires_at = now() + interval '${LEASE_SECONDS} seconds',
            started_at = coalesce(started_at, now())
        where id = (select id from candidate)
@@ -126,12 +137,14 @@ export async function markRunningWithStart(
   db: Queryable,
   jobId: string,
   expectedAttempt?: number,
+  leaseId?: string,
 ): Promise<MarkRunningResult> {
   const result = await db.query<JobRow & { was_start_notified: boolean }>(
     `with target as (
        select id, start_notified from jobs
        where id = $1 and status = 'claimed'
          and ($2::int is null or attempts = $2)
+         and ($3::uuid is null or lease_id = $3::uuid)
        for update
      )
      update jobs
@@ -139,7 +152,7 @@ export async function markRunningWithStart(
      from target
      where jobs.id = target.id
      returning jobs.*, target.start_notified as was_start_notified`,
-    [jobId, expectedAttempt ?? null],
+    [jobId, expectedAttempt ?? null, leaseId ?? null],
   );
   const row = result.rows[0];
   return { ok: row !== undefined, firstStart: row !== undefined && !row.was_start_notified };
@@ -149,17 +162,24 @@ export async function markRunning(
   db: Queryable,
   jobId: string,
   expectedAttempt?: number,
+  leaseId?: string,
 ): Promise<boolean> {
-  return (await markRunningWithStart(db, jobId, expectedAttempt)).ok;
+  return (await markRunningWithStart(db, jobId, expectedAttempt, leaseId)).ok;
 }
 
-export async function heartbeat(db: Db, jobId: string, expectedAttempt?: number): Promise<boolean> {
+export async function heartbeat(
+  db: Db,
+  jobId: string,
+  expectedAttempt?: number,
+  leaseId?: string,
+): Promise<boolean> {
   const result = await db.query(
     `update jobs set lease_expires_at = now() + interval '${LEASE_SECONDS} seconds'
      where id = $1
        and status in ('claimed', 'running')
-       and ($2::int is null or attempts = $2)`,
-    [jobId, expectedAttempt ?? null],
+       and ($2::int is null or attempts = $2)
+       and ($3::uuid is null or lease_id = $3::uuid)`,
+    [jobId, expectedAttempt ?? null, leaseId ?? null],
   );
   return (result.rowCount ?? 0) > 0;
 }
@@ -170,12 +190,47 @@ export async function isCancelRequested(db: Db, jobId: string): Promise<boolean>
 }
 
 export async function requestCancel(db: Db, workspaceId: string, jobId: string): Promise<boolean> {
-  const result = await db.query(
-    `update jobs set cancel_requested = true
-     where id = $1 and workspace_id = $2 and status in ('pending', 'claimed', 'running')`,
-    [jobId, workspaceId],
-  );
-  return (result.rowCount ?? 0) > 0;
+  return db.transaction(async (client) => {
+    const pending = await client.query<JobRow>(
+      `update jobs
+       set status = 'cancelled', finished_at = now(), error_class = 'cancelled',
+           error_message = 'cancelled', cancel_requested = true,
+           lease_expires_at = null, lease_id = null
+       where id = $1 and workspace_id = $2 and status = 'pending'
+       returning *`,
+      [jobId, workspaceId],
+    );
+    const job = pending.rows[0];
+    if (job) {
+      await emitEventSafe(
+        client,
+        {
+          type: "sync.cancelled",
+          workspaceId,
+          connectionId: job.connection_id,
+          jobId: job.id,
+          data: {
+            connection: { id: job.connection_id },
+            job: {
+              id: job.id,
+              trigger: job.trigger,
+              attempts: job.attempts,
+              max_attempts: job.max_attempts,
+            },
+            reason: "cancel_requested",
+          },
+        },
+        { savepoint: true },
+      );
+      return true;
+    }
+    const active = await client.query(
+      `update jobs set cancel_requested = true
+       where id = $1 and workspace_id = $2 and status in ('claimed', 'running')`,
+      [jobId, workspaceId],
+    );
+    return (active.rowCount ?? 0) > 0;
+  });
 }
 
 export async function finishJob(
@@ -184,14 +239,23 @@ export async function finishJob(
   status: "succeeded" | "failed" | "cancelled",
   error?: { class: string; message: string },
   expectedAttempt?: number,
+  leaseId?: string,
 ): Promise<boolean> {
   const result = await db.query(
     `update jobs
-     set status = $2, finished_at = now(), lease_expires_at = null,
+     set status = $2, finished_at = now(), lease_expires_at = null, lease_id = null,
          error_class = $3, error_message = $4
      where id = $1
-       and ($5::int is null or (attempts = $5 and status in ('claimed', 'running')))`,
-    [jobId, status, error?.class ?? null, error?.message ?? null, expectedAttempt ?? null],
+       and ($5::int is null or (attempts = $5 and status in ('claimed', 'running')))
+       and ($6::uuid is null or (lease_id = $6::uuid and status in ('claimed', 'running')))`,
+    [
+      jobId,
+      status,
+      error?.class ?? null,
+      error?.message ?? null,
+      expectedAttempt ?? null,
+      leaseId ?? null,
+    ],
   );
   return (result.rowCount ?? 0) > 0;
 }
@@ -202,14 +266,23 @@ export async function scheduleRetry(
   error: { class: string; message: string },
   delaySeconds: number,
   expectedAttempt?: number,
+  leaseId?: string,
 ): Promise<boolean> {
   const result = await db.query(
     `update jobs
      set status = 'pending', visible_at = now() + ($2 || ' seconds')::interval,
-         lease_expires_at = null, error_class = $3, error_message = $4
+         lease_expires_at = null, lease_id = null, error_class = $3, error_message = $4
      where id = $1
-       and ($5::int is null or (attempts = $5 and status in ('claimed', 'running')))`,
-    [jobId, String(Math.max(1, Math.round(delaySeconds))), error.class, error.message, expectedAttempt ?? null],
+       and ($5::int is null or (attempts = $5 and status in ('claimed', 'running')))
+       and ($6::uuid is null or (lease_id = $6::uuid and status in ('claimed', 'running')))`,
+    [
+      jobId,
+      String(Math.max(1, Math.round(delaySeconds))),
+      error.class,
+      error.message,
+      expectedAttempt ?? null,
+      leaseId ?? null,
+    ],
   );
   return (result.rowCount ?? 0) > 0;
 }
@@ -396,12 +469,42 @@ export async function finishAttempt(
   status: "succeeded" | "failed" | "cancelled",
   stats: { records: number; bytes: number; plannedRecords?: number | null },
   error?: { class: string; message: string },
+  fence?: LeaseFence | string,
 ): Promise<void> {
+  if (fence === undefined) {
+    await db.query(
+      `update attempts
+       set status = $2, finished_at = now(), records = $3, bytes = $4,
+           planned_records = coalesce($7, planned_records), error_class = $5, error_message = $6
+       where id = $1`,
+      [
+        attemptId,
+        status,
+        stats.records,
+        stats.bytes,
+        error?.class ?? null,
+        error?.message ?? null,
+        stats.plannedRecords ?? null,
+      ],
+    );
+    return;
+  }
+  const leaseId = typeof fence === "string" ? fence : fence.leaseId;
+  const jobId = typeof fence === "string" ? null : fence.jobId;
+  const attempt = typeof fence === "string" ? null : fence.attempt;
   await db.query(
-    `update attempts
+    `update attempts a
      set status = $2, finished_at = now(), records = $3, bytes = $4,
          planned_records = coalesce($7, planned_records), error_class = $5, error_message = $6
-     where id = $1`,
+     where a.id = $1 and a.status = 'running'
+       and exists (
+         select 1 from jobs j
+         where j.id = a.job_id
+           and j.status in ('claimed', 'running')
+           and j.lease_id = $8::uuid
+           and ($9::uuid is null or j.id = $9::uuid)
+           and ($10::int is null or (j.attempts = $10::int and a.n = $10::int))
+       )`,
     [
       attemptId,
       status,
@@ -410,6 +513,9 @@ export async function finishAttempt(
       error?.class ?? null,
       error?.message ?? null,
       stats.plannedRecords ?? null,
+      leaseId,
+      jobId,
+      attempt,
     ],
   );
 }
@@ -419,39 +525,107 @@ export async function updateAttemptProgress(
   db: Queryable,
   attemptId: string,
   progress: { records: number; plannedRecords: number | null },
+  fence?: LeaseFence | string,
 ): Promise<void> {
+  if (fence === undefined) {
+    await db.query(
+      `update attempts set records = $2, planned_records = $3
+       where id = $1 and status = 'running'`,
+      [attemptId, progress.records, progress.plannedRecords],
+    );
+    return;
+  }
+  const leaseId = typeof fence === "string" ? fence : fence.leaseId;
+  const jobId = typeof fence === "string" ? null : fence.jobId;
+  const attempt = typeof fence === "string" ? null : fence.attempt;
   await db.query(
-    `update attempts set records = $2, planned_records = $3
-     where id = $1 and status = 'running'`,
-    [attemptId, progress.records, progress.plannedRecords],
+    `update attempts a
+     set records = $2, planned_records = $3
+     where a.id = $1 and a.status = 'running'
+       and exists (
+         select 1 from jobs j
+         where j.id = a.job_id
+           and j.status in ('claimed', 'running')
+           and j.lease_id = $4::uuid
+           and j.lease_expires_at > now()
+           and ($5::uuid is null or j.id = $5::uuid)
+           and ($6::int is null or (j.attempts = $6::int and a.n = $6::int))
+       )`,
+    [attemptId, progress.records, progress.plannedRecords, leaseId, jobId, attempt],
   );
 }
 
 export interface ReapedLeases {
   failed: number;
   requeued: number;
+  cancelled: number;
   failedJobs: JobRow[];
   requeuedJobs: JobRow[];
+  cancelledJobs: JobRow[];
 }
 
 export async function reapExpiredLeases(db: Queryable): Promise<ReapedLeases> {
-  const failed = await db.query<JobRow>(
-    `update jobs set status = 'failed', error_class = 'platform',
-       error_message = 'lease expired after maximum attempts', finished_at = now(), lease_expires_at = null
-     where status in ('claimed', 'running') and lease_expires_at < now() and attempts >= max_attempts
-     returning *`,
+  const result = await db.query<JobRow>(
+    `with expired as (
+       select id from jobs
+       where status in ('claimed', 'running') and lease_expires_at < now()
+       for update
+     ),
+     updated as (
+       update jobs j
+       set status = case
+             when j.cancel_requested then 'cancelled'
+             when j.attempts >= j.max_attempts then 'failed'
+             else 'pending'
+           end,
+           finished_at = case
+             when j.cancel_requested or j.attempts >= j.max_attempts then now()
+             else j.finished_at
+           end,
+           error_class = case
+             when j.cancel_requested then 'cancelled'
+             when j.attempts >= j.max_attempts then 'platform'
+             else j.error_class
+           end,
+           error_message = case
+             when j.cancel_requested then coalesce(j.error_message, 'cancelled')
+             when j.attempts >= j.max_attempts then 'lease expired after maximum attempts'
+             else j.error_message
+           end,
+           lease_expires_at = null,
+           lease_id = null,
+           visible_at = case
+             when not j.cancel_requested and j.attempts < j.max_attempts
+               then now() + interval '5 seconds'
+             else j.visible_at
+           end
+       from expired e
+       where j.id = e.id
+       returning j.*
+     ),
+     attempts_updated as (
+       update attempts a
+       set status = case when u.status = 'cancelled' then 'cancelled' else 'failed' end,
+           finished_at = now(),
+           error_class = case when u.status = 'cancelled' then 'cancelled' else 'platform' end,
+           error_message = case when u.status = 'cancelled' then 'cancelled' else 'lease expired' end
+       from updated u
+       where a.job_id = u.id and a.status = 'running'
+       returning a.id
+     )
+     select u.* from updated u
+     order by u.id`,
   );
-  const requeued = await db.query<JobRow>(
-    `update jobs set status = 'pending', lease_expires_at = null,
-       visible_at = now() + interval '5 seconds'
-     where status in ('claimed', 'running') and lease_expires_at < now() and attempts < max_attempts
-     returning *`,
-  );
+  const cancelledJobs = result.rows.filter((job) => job.status === "cancelled");
+  const failedJobs = result.rows.filter((job) => job.status === "failed");
+  const requeuedJobs = result.rows.filter((job) => job.status === "pending");
   return {
-    failed: failed.rows.length,
-    requeued: requeued.rows.length,
-    failedJobs: failed.rows,
-    requeuedJobs: requeued.rows,
+    failed: failedJobs.length,
+    requeued: requeuedJobs.length,
+    cancelled: cancelledJobs.length,
+    failedJobs,
+    requeuedJobs,
+    cancelledJobs,
   };
 }
 
