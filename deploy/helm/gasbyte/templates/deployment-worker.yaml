@@ -7,7 +7,8 @@ metadata:
     app.kubernetes.io/component: worker
 spec:
   replicas: {{ .Values.worker.replicas }}
-  {{- if and .Values.worker.persistence.enabled (ne .Values.worker.persistence.accessMode "ReadWriteMany") }}
+  {{- $useFileStore := and (eq .Values.blobStore.backend "file") .Values.worker.persistence.enabled }}
+  {{- if and $useFileStore (ne .Values.worker.persistence.accessMode "ReadWriteMany") }}
   # A ReadWriteOnce volume cannot attach to the new pod while the old one still holds it.
   strategy:
     type: Recreate
@@ -52,6 +53,28 @@ spec:
                   key: GASBYTE_SECRET_KEY
             - name: GASBYTE_DATA_DIR
               value: /app/data
+            - name: GASBYTE_BLOB_BACKEND
+              value: {{ .Values.blobStore.backend | quote }}
+            {{- if eq .Values.blobStore.backend "s3" }}
+            - name: GASBYTE_BLOB_S3_BUCKET
+              value: {{ .Values.blobStore.s3.bucket | quote }}
+            - name: GASBYTE_BLOB_S3_REGION
+              value: {{ .Values.blobStore.s3.region | quote }}
+            - name: GASBYTE_BLOB_S3_PREFIX
+              value: {{ .Values.blobStore.s3.prefix | quote }}
+            {{- end }}
+            {{- if eq .Values.blobStore.backend "gcs" }}
+            - name: GASBYTE_BLOB_GCS_BUCKET
+              value: {{ .Values.blobStore.gcs.bucket | quote }}
+            - name: GASBYTE_BLOB_GCS_PREFIX
+              value: {{ .Values.blobStore.gcs.prefix | quote }}
+            - name: GASBYTE_BLOB_GCS_PROJECT_ID
+              value: {{ .Values.blobStore.gcs.projectId | quote }}
+            {{- if .Values.blobStore.gcs.existingSecret }}
+            - name: GOOGLE_APPLICATION_CREDENTIALS
+              value: /var/secrets/google/key.json
+            {{- end }}
+            {{- end }}
             - name: GASBYTE_WORKER_CONCURRENCY
               value: {{ .Values.worker.concurrency | quote }}
             - name: GASBYTE_STREAM_CONCURRENCY
@@ -63,18 +86,40 @@ spec:
             # Read by the sync engine, which runs in the worker.
             - name: GASBYTE_SCHEMA_CHECK_SECONDS
               value: {{ .Values.schemaCheckSeconds | quote }}
-          {{- if .Values.worker.persistence.enabled }}
+          {{- if and (eq .Values.blobStore.backend "s3") .Values.blobStore.s3.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.blobStore.s3.existingSecret }}
+          {{- end }}
+          {{- if or $useFileStore (and (eq .Values.blobStore.backend "gcs") .Values.blobStore.gcs.existingSecret) }}
           volumeMounts:
+            {{- if $useFileStore }}
             - name: data
               mountPath: /app/data
+            {{- end }}
+            {{- if and (eq .Values.blobStore.backend "gcs") .Values.blobStore.gcs.existingSecret }}
+            - name: google-credentials
+              mountPath: /var/secrets/google
+              readOnly: true
+            {{- end }}
           {{- end }}
           resources:
             {{- toYaml (.Values.worker.resources | default .Values.resources) | nindent 12 }}
-      {{- if .Values.worker.persistence.enabled }}
+      {{- if or $useFileStore (and (eq .Values.blobStore.backend "gcs") .Values.blobStore.gcs.existingSecret) }}
       volumes:
+        {{- if $useFileStore }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Values.worker.persistence.existingClaim | default (printf "%s-worker-data" (include "gasbyte.fullname" .)) }}
+        {{- end }}
+        {{- if and (eq .Values.blobStore.backend "gcs") .Values.blobStore.gcs.existingSecret }}
+        - name: google-credentials
+          secret:
+            secretName: {{ .Values.blobStore.gcs.existingSecret }}
+            items:
+              - key: key.json
+                path: key.json
+        {{- end }}
       {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

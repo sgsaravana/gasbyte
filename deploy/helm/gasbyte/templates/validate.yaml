@@ -4,6 +4,23 @@
 {{- if and (contains "*" .Values.auth.trustedProxies) (not .Values.auth.allowUnsafe) }}
 {{- fail "auth.trustedProxies contains * and trusts every peer; set auth.allowUnsafe=true only on an isolated trusted network" }}
 {{- end }}
-{{- if and (gt (int .Values.worker.replicas) 1) (not (and .Values.worker.persistence.enabled (eq .Values.worker.persistence.accessMode "ReadWriteMany"))) }}
-{{- fail "worker.replicas > 1 needs worker.persistence.enabled=true with accessMode=ReadWriteMany; otherwise each worker keeps its own sync state and streams cannot resume on another worker" }}
+{{- $backend := .Values.blobStore.backend | default "" }}
+{{- if not (has $backend (list "file" "s3" "gcs")) }}
+{{- fail (printf "blobStore.backend must be file, s3, or gcs (got %q)" $backend) }}
+{{- end }}
+{{- if eq $backend "s3" }}
+{{- if not .Values.blobStore.s3.bucket }}
+{{- fail "blobStore.backend=s3 requires blobStore.s3.bucket" }}
+{{- end }}
+{{- if not .Values.blobStore.s3.region }}
+{{- fail "blobStore.backend=s3 requires blobStore.s3.region" }}
+{{- end }}
+{{- end }}
+{{- if eq $backend "gcs" }}
+{{- if not .Values.blobStore.gcs.bucket }}
+{{- fail "blobStore.backend=gcs requires blobStore.gcs.bucket" }}
+{{- end }}
+{{- end }}
+{{- if and (gt (int .Values.worker.replicas) 1) (eq $backend "file") (not (and .Values.worker.persistence.enabled (eq .Values.worker.persistence.accessMode "ReadWriteMany"))) }}
+{{- fail "worker.replicas > 1 with blobStore.backend=file needs worker.persistence.enabled=true with accessMode=ReadWriteMany; otherwise each worker keeps its own sync state and streams cannot resume on another worker. Use blobStore.backend=s3 or gcs for shared object state." }}
 {{- end }}

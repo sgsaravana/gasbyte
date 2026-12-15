@@ -67,6 +67,23 @@ export function onUnauthorized(listener: () => void): () => void {
   };
 }
 
+function handleUnauthorized(): Unauthorized {
+  setToken("");
+  for (const listener of unauthorizedListeners) listener();
+  return new Unauthorized();
+}
+
+function errorFromText(text: string, status: number): Error {
+  let message = text || `HTTP ${status}`;
+  try {
+    const parsed = JSON.parse(text) as { error?: string };
+    if (parsed.error) message = parsed.error;
+  } catch {
+    // keep raw
+  }
+  return new Error(message);
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
   const response = await fetch(`/api${path}`, {
@@ -78,23 +95,71 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...init.headers,
     },
   });
-  if (response.status === 401) {
-    setToken("");
-    for (const listener of unauthorizedListeners) listener();
-    throw new Unauthorized();
-  }
+  if (response.status === 401) throw handleUnauthorized();
   const text = await response.text();
-  if (!response.ok) {
-    let message = text || `HTTP ${response.status}`;
-    try {
-      const parsed = JSON.parse(text) as { error?: string };
-      if (parsed.error) message = parsed.error;
-    } catch {
-      // keep raw
-    }
-    throw new Error(message);
-  }
+  if (!response.ok) throw errorFromText(text, response.status);
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+export async function streamJobEvents(
+  jobId: string,
+  options: { after?: number; signal?: AbortSignal; onEvent: (event: JobStreamEvent) => void },
+): Promise<void> {
+  const token = getToken();
+  const after = options.after ?? 0;
+  const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/events?after=${after}`, {
+    method: "GET",
+    headers: {
+      accept: "text/event-stream",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    signal: options.signal,
+  });
+  if (response.status === 401) throw handleUnauthorized();
+  if (!response.ok) throw errorFromText(await response.text(), response.status);
+  const body = response.body;
+  if (!body) return;
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const dispatch = (frame: string): void => {
+    const dataLines: string[] = [];
+    for (const line of frame.split(/\r?\n/)) {
+      if (!line || line.startsWith(":")) continue;
+      const colon = line.indexOf(":");
+      const field = colon === -1 ? line : line.slice(0, colon);
+      if (field !== "data") continue;
+      let value = colon === -1 ? "" : line.slice(colon + 1);
+      if (value.startsWith(" ")) value = value.slice(1);
+      dataLines.push(value);
+    }
+    if (dataLines.length === 0) return;
+    let event: JobStreamEvent;
+    try {
+      event = JSON.parse(dataLines.join("\n")) as JobStreamEvent;
+    } catch {
+      return;
+    }
+    options.onEvent(event);
+  };
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      for (;;) {
+        const match = /\r?\n\r?\n/.exec(buffer);
+        if (!match) break;
+        const frame = buffer.slice(0, match.index);
+        buffer = buffer.slice(match.index + match[0].length);
+        dispatch(frame);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) dispatch(buffer);
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export interface ConfigSchema {
@@ -164,6 +229,8 @@ export interface Catalog {
 export interface ConnectionSummary {
   id: string;
   name: string;
+  source_id: string;
+  destination_id: string;
   source_name: string;
   destination_name: string;
   stream_count: number;
@@ -208,6 +275,11 @@ export interface JobAttempt {
   error_class: string | null;
   error_message: string | null;
 }
+
+export type JobStreamEvent =
+  | { type: "log"; id: number; job_id?: string; attempt: number; ts: string; level: string; message: string }
+  | { type: "job"; job: Job; attempts: JobAttempt[] }
+  | { type: "end"; status: Job["status"] };
 
 export interface JobDetail {
   job: Job;

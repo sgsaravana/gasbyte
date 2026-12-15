@@ -17,7 +17,26 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    minify: false,
+    minify: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("/node_modules/")) return undefined;
+          if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react-vendor";
+          if (
+            id.includes("/node_modules/@radix-ui/") ||
+            id.includes("/node_modules/@floating-ui/") ||
+            id.includes("/node_modules/lucide-react/") ||
+            id.includes("/node_modules/class-variance-authority/") ||
+            id.includes("/node_modules/clsx/") ||
+            id.includes("/node_modules/tailwind-merge/")
+          ) {
+            return "ui-vendor";
+          }
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,

@@ -28,13 +28,30 @@ worker:
   # pod restart, and the affected streams cannot resume.
   persistence:
     enabled: true
-    # More than one worker replica needs ReadWriteMany (for example EFS) so every worker sees the same state.
+    # With blobStore.backend=file, more than one worker replica needs ReadWriteMany (for example EFS)
+    # so every worker sees the same state. Object backends do not use this PVC.
     accessMode: ReadWriteOnce
     size: 10Gi
     # Empty uses the cluster default StorageClass.
     storageClass: ""
     # Use an existing PVC instead of creating one.
     existingClaim: ""
+
+blobStore:
+  # file (worker PVC-backed), s3, or gcs
+  backend: file
+  s3:
+    bucket: ""
+    region: ""
+    prefix: ""
+    # Optional Secret with AWS credentials (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY)
+    existingSecret: ""
+  gcs:
+    bucket: ""
+    prefix: ""
+    projectId: ""
+    # Optional Secret containing key.json for GOOGLE_APPLICATION_CREDENTIALS
+    existingSecret: ""
 
 scheduler:
   replicas: 1

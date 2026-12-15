@@ -17,9 +17,12 @@ collision checks, statement timeouts, and history-preserving backups. P2 runtime
 LISTEN/NOTIFY worker and dispatcher wakeups, a single elected event dispatcher, per-connection
 queue locking with bounded depth checks, batched audit/log/progress writes, bounded inline API
 operations, configurable retention for jobs/results/audit/events, and cheaper engine batch
-accounting. **434 automated tests across 57 files (401 pass locally; 33 environment-backed tests
-are skipped without live MySQL, MariaDB, or BigQuery services and run in CI) plus a three-process
-end-to-end smoke pass and a browser check of the column-configuration modal.**
+accounting. Remaining P2 efficiency work adds lazy-loaded web feature modules with a minified
+vendor-split bundle, visibility-aware dashboard polling, notification-driven SSE job logs with a
+bounded client window, and Helm blob-store values/env wiring for S3/GCS multi-replica workers.
+**445 automated tests across 59 files (412 pass locally; 33 environment-backed tests are skipped
+without live MySQL, MariaDB, or BigQuery services and run in CI) plus a three-process end-to-end
+smoke pass and a browser check of the column-configuration modal.**
 
 ---
 
@@ -50,8 +53,8 @@ end-to-end smoke pass and a browser check of the column-configuration modal.**
 | SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres-only gating, partial-run skip, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
 | Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
 | Event triggers | Durable outbox and single elected dispatcher with notification wakeups; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
-| API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, batched audit completions, throttled token touch, bounded inline connector work, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
-| Deployment | Multi-process package and cluster manifests with secret-change rollout checksums | `deploy/` |
+| API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, batched audit completions, throttled token touch, bounded inline connector work, lazy-loaded feature UI modules, SSE job logs, visibility-aware polling, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
+| Deployment | Multi-process package and cluster manifests with secret-change rollout checksums and Helm blobStore S3/GCS wiring for multi-replica object-backed workers | `deploy/` |
 | Benchmark | Embedded-database throughput harness with peak memory sampling | `scripts/bench.ts` |
 
 ### Semantics
@@ -96,6 +99,17 @@ end-to-end smoke pass and a browser check of the column-configuration modal.**
   writes are throttled per token by `GASBYTE_TOKEN_TOUCH_INTERVAL_MS` (default 60s). Inline API
   discover/check/certify/clear/quality/transform operations pass through a concurrency gate and
   wall-clock timeout (`503` at capacity, `504` on timeout with abort signal).
+- **Web UI and job log stream.** The web bundle is minified with stable React/UI vendor chunks and
+  lazy feature modules for connections, jobs/logs, triggers, connectors, and audit. App startup
+  loads its shell data once instead of reloading all endpoints on login/tab switches; dashboard
+  polling intervals pause while the document is hidden and refresh on return. Job log drawers open
+  a notification-driven SSE stream (`gasbyte_job_updates`) with `after` cursor resume and a 500ms
+  terminal grace drain for the final worker log, replacing 500ms DB polling; the client keeps only
+  the newest 2,000 lines and reconnects with bounded backoff.
+- **Helm blob store.** `blobStore.backend=file|s3|gcs` selects worker state storage. Object backends
+  wire the existing S3/GCS environment variables (optional credential Secrets) and skip the worker
+  PVC; `worker.replicas > 1` is accepted for object backends or for file persistence with
+  ReadWriteMany, and bucket/region/backend values are validated at render time.
 - **Destination DDL safety.** Stream setup takes a transaction-level advisory lock per destination
   schema, preventing concurrent schema creation. A unique primary-key index exists only for
   deduplicated modes, so repeated append full refreshes remain legal. Selected streams that resolve
@@ -216,7 +230,7 @@ The project's package scripts run:
 - the production UI build;
 - the throughput benchmark.
 
-Last run: **type check clean, 434 tests across 57 files (401 pass locally, 33 environment-backed
+Last run: **type check clean, 445 tests across 59 files (412 pass locally, 33 environment-backed
 tests run in CI), end-to-end smoke pass, process-level HA failover pass, UI build passes.**
 
 ### Test coverage
@@ -246,7 +260,8 @@ tests run in CI), end-to-end smoke pass, process-level HA failover pass, UI buil
 - P2 regression tests cover batched audit completion flushing, token-touch throttling, inline-work
   concurrency/timeout and abort behavior, notification hub snapshots/listeners/close, queue
   notifications and per-connection locking, worker notification wakeups, batched log ordering,
-  retention deletions/cascades/indexes, and single-serialization batch byte accounting.
+  retention deletions/cascades/indexes, single-serialization batch byte accounting, notification-
+  driven job SSE log/state/final-log delivery and cursor resume, and capped web log-line windows.
 
 Benchmark results on a 4 vCPU / 3.8 GiB host with an embedded Postgres:
 

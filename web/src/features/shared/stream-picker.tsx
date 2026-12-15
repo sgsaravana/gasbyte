@@ -1,0 +1,185 @@
+import { Fragment, useState } from "react";
+import { ChevronDown, Columns3 } from "lucide-react";
+import type { StreamSchema } from "../../api.ts";
+import { PrimaryKeyPicker } from "../../components/primary-key-picker.tsx";
+import { SelectField } from "../../components/select-field.tsx";
+import { Button } from "../../components/ui/button.tsx";
+import { Checkbox } from "../../components/ui/checkbox.tsx";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "../../components/ui/table.tsx";
+import { READ_MODES, WRITE_MODES, modeLabel } from "../../stream-modes.ts";
+import { ColumnConfigDialog } from "./column-config-dialog.tsx";
+import { ModeGuide } from "./mode-guide.tsx";
+import {
+  keyOf,
+  requiredColumnsForChoice,
+  streamColumnState,
+  validateStreamChoice,
+  type StreamChoice,
+} from "./stream-selection.ts";
+
+export function StreamPicker(props: {
+  streams: StreamSchema[];
+  choices: Record<string, StreamChoice>;
+  setChoices: (update: (previous: Record<string, StreamChoice>) => Record<string, StreamChoice>) => void;
+  busy?: boolean;
+  columnFooterNote?: string;
+}) {
+  const [columnDialogKey, setColumnDialogKey] = useState<string | null>(null);
+  const update = (key: string, patch: Partial<StreamChoice>) => {
+    props.setChoices((previous) => {
+      const current = previous[key]!;
+      const next = { ...current, ...patch };
+      // CDC replays the recent log on each bounded run, so the destination must dedupe by key.
+      if (patch.read === "cdc" && current.read !== "cdc" && next.write === "append") {
+        next.write = "append_deduped";
+      }
+      return { ...previous, [key]: next };
+    });
+  };
+  const allSelected =
+    props.streams.length > 0 && props.streams.every((stream) => props.choices[keyOf(stream)]?.enabled);
+  const toggleAll = (checked: boolean) => {
+    props.setChoices((previous) => {
+      const next = { ...previous };
+      for (const stream of props.streams) {
+        const key = keyOf(stream);
+        next[key] = { ...next[key]!, enabled: checked };
+      }
+      return next;
+    });
+  };
+  const columnStream = columnDialogKey
+    ? props.streams.find((stream) => keyOf(stream) === columnDialogKey)
+    : undefined;
+  const columnChoice = columnDialogKey ? props.choices[columnDialogKey] : undefined;
+  return (
+    <div className="stream-picker">
+      <div className="streams">
+        <Table wrapperClassName="overflow-visible">
+          <TableHeader>
+            <TableRow>
+              <TableHead>
+                <Checkbox checked={allSelected} onCheckedChange={(checked) => toggleAll(checked === true)} />
+              </TableHead>
+              <TableHead>Stream</TableHead>
+              <TableHead>Read</TableHead>
+              <TableHead>Write</TableHead>
+              <TableHead>Cursor</TableHead>
+              <TableHead>Primary key</TableHead>
+              <TableHead>Columns</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {props.streams.map((stream) => {
+              const key = keyOf(stream);
+              const choice = props.choices[key]!;
+              const columns = streamColumnState(stream, choice);
+              const errors = choice.enabled ? validateStreamChoice(stream, choice) : [];
+              return (
+                <Fragment key={key}>
+                  <TableRow>
+                  <TableCell>
+                    <Checkbox checked={choice.enabled} onCheckedChange={(checked) => update(key, { enabled: checked === true })} />
+                  </TableCell>
+                  <TableCell>{key}</TableCell>
+                  <TableCell>
+                    <SelectField
+                      value={choice.read}
+                      onValueChange={(value) => update(key, { read: value })}
+                      className="min-w-[140px]"
+                      options={stream.supportedReadModes.map((mode) => ({
+                        value: mode,
+                        label: modeLabel(READ_MODES, mode),
+                      }))}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <SelectField
+                      value={choice.write}
+                      onValueChange={(value) => update(key, { write: value })}
+                      className="min-w-[170px]"
+                      options={WRITE_MODES.map((mode) => ({ value: mode.value, label: mode.label }))}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <SelectField
+                      value={choice.cursor}
+                      onValueChange={(value) => update(key, { cursor: value })}
+                      placeholder="None"
+                      className="min-w-[130px]"
+                      options={stream.cursorFields.map((field) => ({ value: field, label: field }))}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <PrimaryKeyPicker
+                      value={choice.pk}
+                      fields={Object.keys(stream.jsonSchema.properties ?? {})}
+                      onChange={(value) => update(key, { pk: value })}
+                    />
+                  </TableCell>
+                  <TableCell>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="min-w-[155px] justify-between gap-2"
+                      title="Advanced column configuration"
+                      aria-label={`Advanced column configuration for ${key}`}
+                      disabled={props.busy}
+                      onClick={() => setColumnDialogKey(key)}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Columns3 className="h-4 w-4 shrink-0" />
+                        <span className="truncate">
+                          {columns.selectedFields === null
+                            ? `All ${columns.fields.length} columns`
+                            : `${columns.selectedFields.length} of ${columns.fields.length} columns`}
+                        </span>
+                      </span>
+                      <ChevronDown className="h-4 w-4 shrink-0" />
+                    </Button>
+                  </TableCell>
+                </TableRow>
+                {errors.length > 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={7}>
+                      <p className="error small">{errors.join(" ")}</p>
+                    </TableCell>
+                  </TableRow>
+                ) : null}
+                </Fragment>
+              );
+            })}
+          </TableBody>
+        </Table>
+      </div>
+      {columnStream && columnChoice && columnDialogKey ? (
+        <ColumnConfigDialog
+          key={columnDialogKey}
+          namespace={columnStream.namespace}
+          stream={columnStream.name}
+          jsonSchema={columnStream.jsonSchema}
+          selectedFields={columnChoice.selectedFields}
+          columnRenames={columnChoice.columnRenames}
+          requiredFields={requiredColumnsForChoice(columnChoice)}
+          busy={props.busy}
+          applyLabel="Apply columns"
+          footerNote={props.columnFooterNote ?? "Column settings apply when you add the stream."}
+          onClose={() => setColumnDialogKey(null)}
+          onApply={(selection) => {
+            update(columnDialogKey, selection);
+            setColumnDialogKey(null);
+          }}
+        />
+      ) : null}
+      <ModeGuide />
+    </div>
+  );
+}

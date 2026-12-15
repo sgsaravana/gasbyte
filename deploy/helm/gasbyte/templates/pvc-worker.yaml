@@ -1,4 +1,4 @@
-{{- if and .Values.worker.persistence.enabled (not .Values.worker.persistence.existingClaim) }}
+{{- if and (eq .Values.blobStore.backend "file") .Values.worker.persistence.enabled (not .Values.worker.persistence.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

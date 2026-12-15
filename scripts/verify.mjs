@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 
@@ -48,6 +48,11 @@ for (const [file, pattern] of versionedDocs) {
   check(match?.[1]?.trim() === version, `${file} version does not match package.json ${version}`);
 }
 
+const releaseNoteDocs = readdirSync("documentation/releases")
+  .filter((name) => name.endsWith(".md"))
+  .sort()
+  .map((name) => `documentation/releases/${name}`);
+
 const linkPattern = /\[[^\]]*\]\(([^)\s]+)\)/g;
 for (const file of [
   "README.md",
@@ -61,8 +66,7 @@ for (const file of [
   "documentation/DESIGN_SYSTEM.md",
   "documentation/EVENT_TRIGGERS.md",
   "documentation/RELEASE_CHECKLIST.md",
-  "documentation/releases/1.1.0.md",
-  "documentation/releases/1.2.0.md",
+  ...releaseNoteDocs,
   "documentation/archive/STABLE_RELEASE_CHECKLIST.md",
 ]) {
   const text = readFileSync(file, "utf8");
