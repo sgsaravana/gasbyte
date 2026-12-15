@@ -33,7 +33,7 @@ export async function connectPg(config: PgConnectionConfig): Promise<pg.Client> 
     database: config.url ? undefined : config.database,
     user: config.url ? undefined : config.user,
     password: config.url ? undefined : config.password,
-    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+    ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
     application_name: "gasbyte-connector",
     connectionTimeoutMillis: 10_000,
     // Keep the database's microsecond timestamp text so incremental cursors are

@@ -1,7 +1,7 @@
 import { bootstrap } from "../runtime/bootstrap.ts";
 import { runSchedulerOnce } from "./scheduler.ts";
 
-const runtime = await bootstrap();
+const runtime = await bootstrap(process.env, { createToken: false, createSecretBox: false });
 const intervalMs = Number(process.env.GASBYTE_SCHEDULER_INTERVAL_MS ?? 15_000);
 const graceSeconds = Number(process.env.GASBYTE_SCHEDULE_GRACE_SECONDS ?? 300);
 

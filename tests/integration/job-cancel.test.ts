@@ -14,6 +14,7 @@ let server: ReturnType<typeof Bun.serve>;
 let baseUrl: string;
 const token = "cancel-token";
 const auth = { authorization: `Bearer ${token}` };
+const previousPrivateNetwork = process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
 
 function json<T>(response: { body: string }): T {
   return JSON.parse(response.body) as T;
@@ -32,6 +33,7 @@ async function waitFor(check: () => Promise<boolean>, timeoutMs = 10_000): Promi
 
 describe("job cancellation", () => {
   beforeAll(async () => {
+    process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = "true";
     env = await startEnv();
     server = Bun.serve({
       port: 0,
@@ -115,6 +117,8 @@ describe("job cancellation", () => {
     await app?.close();
     server?.stop(true);
     await env?.stop();
+    if (previousPrivateNetwork === undefined) delete process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
+    else process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = previousPrivateNetwork;
   });
 
   it("cancels a running job after the current batch", async () => {

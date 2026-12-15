@@ -129,6 +129,14 @@ modal.**
   destination table names, and transform models; root transforms are inferred to read all connection
   datasets. Lineage event delivery is best-effort when configured. Usage aggregates jobs and attempts
   in a day window; cost is a flat per-gigabyte estimate when configured.
+- **Security boundaries.** Token mode fails closed when no token is configured; shipped placeholder
+  credentials are rejected. SQL transform mutations, `source-singer` configuration, `secret://`
+  usage in endpoint/trigger configs, and private-network webhook overrides require `admin`. Viewer
+  API responses redact inline credentials. HTTP/declarative/Typeform connectors and webhook targets
+  use a shared egress guard that blocks private, loopback, link-local, and metadata addresses unless
+  the operator sets `GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK` (connectors) or an admin enables the
+  per-trigger exception; redirects are not followed. Postgres/MySQL SSL verifies certificates.
+  Postgres CDC acknowledges committed LSNs after state persistence and bounds its message queue.
 - **Event triggers.** Business transitions write an event and matching delivery rows in the same
   transaction, with a savepoint so trigger bookkeeping cannot roll back a sync. Bindings select
   events plus optional stream, error-class, and payload filters, and may override the payload with

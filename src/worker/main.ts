@@ -3,7 +3,9 @@ import { runWorker } from "../runtime/worker.ts";
 import { runEventDispatcher } from "../runtime/event-dispatcher.ts";
 import { blobStoreFromEnv } from "../runtime/blob-store.ts";
 
-const runtime = await bootstrap();
+const runtime = await bootstrap(process.env, { createToken: false });
+if (!runtime.secretBox) throw new Error("worker bootstrap did not create a secret box");
+const secretBox = runtime.secretBox;
 const pollMs = Number(process.env.GASBYTE_WORKER_POLL_MS ?? 1000);
 
 function optionalBatchSize(): number | undefined {
@@ -30,7 +32,7 @@ console.log(JSON.stringify({ level: "INFO", msg: "gasbyte worker started", pollM
 await Promise.all([
   runWorker({
     db: runtime.db,
-    secretBox: runtime.secretBox,
+    secretBox,
     pollMs,
     batchSize,
     blobs: blobStoreFromEnv(),
@@ -38,7 +40,7 @@ await Promise.all([
   }),
   runEventDispatcher({
     db: runtime.db,
-    secretBox: runtime.secretBox,
+    secretBox,
     pollMs,
     shouldStop: () => stopping,
   }),

@@ -102,9 +102,10 @@ import {
   updateTransformModel,
 } from "../db/transform-repo.ts";
 import { runQualityChecks } from "../runtime/quality.ts";
-import { runTransforms } from "../runtime/transforms.ts";
+import { assertSingleSqlStatement, runTransforms } from "../runtime/transforms.ts";
 import { buildLineageGraph } from "../runtime/lineage.ts";
-import { collectSecretValues, redact, resolveSecretRefs, type SecretBox } from "../core/crypto.ts";
+import { collectSecretValues, containsSecretRef, redact, resolveSecretRefs, type SecretBox } from "../core/crypto.ts";
+import { redactSensitiveValue } from "./redaction.ts";
 import { classifyError, ConnectorError, publicError } from "../core/errors.ts";
 import { assertRequiredConfig } from "../core/config.ts";
 import type { ConnectorSpec, JsonObject } from "../core/types.ts";
@@ -211,10 +212,11 @@ async function endpointCheck(
       kind === "source"
         ? await (await resolveSourceConnector(options.db, connector)).check(resolved)
         : await getDestinationConnector(connector).check(resolved);
-    if (result.status !== "SUCCEEDED") logFailure(result.message, "check");
-    return { ok: result.status === "SUCCEEDED", message: result.message };
+    const message = redact(result.message, secretValues);
+    if (result.status !== "SUCCEEDED") logFailure(message, "check");
+    return { ok: result.status === "SUCCEEDED", message };
   } catch (error) {
-    const message = publicError(error);
+    const message = redact(publicError(error), secretValues);
     logFailure(message, classifyError(error).errorClass);
     if (!checking) throw error;
     return { ok: false, message };
@@ -490,6 +492,27 @@ async function validateTriggerInput(
   }
 }
 
+function triggerConfigUsesSecrets(config: unknown): boolean {
+  if (!config || typeof config !== "object" || Array.isArray(config)) return false;
+  if (containsSecretRef(config as JsonObject)) return true;
+  const token = (config as Record<string, unknown>).token;
+  return Boolean(
+    token &&
+      typeof token === "object" &&
+      !Array.isArray(token) &&
+      typeof (token as Record<string, unknown>).secret === "string" &&
+      String((token as Record<string, unknown>).secret).trim() !== "",
+  );
+}
+
+function triggerUsesWorkspaceSecrets(trigger: { url: string; config: unknown; secret_name: string | null }): boolean {
+  return (
+    trigger.url.startsWith("secret://") ||
+    Boolean(trigger.secret_name) ||
+    triggerConfigUsesSecrets(trigger.config)
+  );
+}
+
 function testDeliveryContext(workspaceId: string, trigger: TriggerRow): DeliveryContext {
   const now = new Date();
   return {
@@ -747,9 +770,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const spec = await findConnectorSpec(options.db, name);
     if (!spec) throw new ConnectorError("config", `connector "${name}" not found`);
     const definition = await getConnectorDef(options.db, name);
+    const manifest = definition?.builtin ? null : (definition?.manifest ?? null);
     return {
       spec,
-      manifest: definition?.builtin ? null : (definition?.manifest ?? null),
+      manifest: manifest && request.auth?.role === "viewer" ? redactSensitiveValue(manifest) : manifest,
       builtin: definition?.builtin ?? true,
     };
   });
@@ -804,17 +828,29 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     await reply.code(204).send();
   });
 
-  app.post("/api/connectors/:name/test", async (request) => {
+  app.post("/api/connectors/:name/test", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);
+    if (name === "source-singer" && request.auth?.role !== "admin") {
+      return reply.code(403).send({ error: "source-singer requires admin role" });
+    }
     const body = z.object({ config: z.record(z.string(), z.unknown()) }).parse(request.body ?? {});
+    if (request.auth?.role !== "admin" && containsSecretRef(body.config as JsonObject)) {
+      return reply.code(403).send({ error: "using secret:// references requires admin role" });
+    }
     const connector = await resolveSourceConnector(options.db, name);
     const result = await certifySource(connector, body.config as JsonObject);
     return { name, ...result };
   });
 
-  app.post("/api/connectors/:name/check", async (request) => {
+  app.post("/api/connectors/:name/check", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);
+    if (name === "source-singer" && request.auth?.role !== "admin") {
+      return reply.code(403).send({ error: "source-singer requires admin role" });
+    }
     const body = z.object({ config: z.record(z.string(), z.unknown()) }).parse(request.body ?? {});
+    if (request.auth?.role !== "admin" && containsSecretRef(body.config as JsonObject)) {
+      return reply.code(403).send({ error: "using secret:// references requires admin role" });
+    }
     const spec = await findConnectorSpec(options.db, name);
     if (!spec) throw new ConnectorError("config", `unknown connector "${name}"`);
     const result = await endpointCheck(
@@ -834,10 +870,23 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get("/api/openapi.json", async () => openApiDocument);
 
-  app.get("/api/sources", async () => ({ sources: await listSources(options.db, options.workspaceId) }));
+  app.get("/api/sources", async (request) => {
+    const rows = await listSources(options.db, options.workspaceId);
+    return {
+      sources: request.auth?.role === "viewer"
+        ? rows.map((row) => ({ ...row, config: redactSensitiveValue(row.config) }))
+        : rows,
+    };
+  });
   app.post("/api/sources", async (request, reply) => {
     const body = sourceBody.parse(request.body);
     const config = body.config as JsonObject;
+    if (body.connector === "source-singer" && request.auth?.role !== "admin") {
+      return reply.code(403).send({ error: "source-singer requires admin role" });
+    }
+    if (request.auth?.role !== "admin" && containsSecretRef(config)) {
+      return reply.code(403).send({ error: "using secret:// references requires admin role" });
+    }
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);
     const check = body.check
@@ -869,6 +918,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const body = sourceBody.parse(request.body);
     const config = body.config as JsonObject;
+    if (body.connector === "source-singer" && request.auth?.role !== "admin") {
+      return reply.code(403).send({ error: "source-singer requires admin role" });
+    }
+    if (request.auth?.role !== "admin" && containsSecretRef(config)) {
+      return reply.code(403).send({ error: "using secret:// references requires admin role" });
+    }
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);
     const check = body.check
@@ -902,7 +957,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const row = await getSource(options.db, options.workspaceId, id);
     if (!row) throw new ConnectorError("config", "source not found");
-    return { source: row };
+    return {
+      source: request.auth?.role === "viewer"
+        ? { ...row, config: redactSensitiveValue(row.config) }
+        : row,
+    };
   });
   app.delete("/api/sources/:id", async (request, reply) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
@@ -914,12 +973,20 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return discoverSource(options, options.workspaceId, id);
   });
 
-  app.get("/api/destinations", async () => ({
-    destinations: await listDestinations(options.db, options.workspaceId),
-  }));
+  app.get("/api/destinations", async (request) => {
+    const rows = await listDestinations(options.db, options.workspaceId);
+    return {
+      destinations: request.auth?.role === "viewer"
+        ? rows.map((row) => ({ ...row, config: redactSensitiveValue(row.config) }))
+        : rows,
+    };
+  });
   app.post("/api/destinations", async (request, reply) => {
     const body = destinationBody.parse(request.body);
     const config = body.config as JsonObject;
+    if (request.auth?.role !== "admin" && containsSecretRef(config)) {
+      return reply.code(403).send({ error: "using secret:// references requires admin role" });
+    }
     const spec = await requireEndpointSpec(options, body.connector, "destination");
     assertRequiredConfig(spec, config);
     const check = body.check
@@ -951,6 +1018,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const body = destinationBody.parse(request.body);
     const config = body.config as JsonObject;
+    if (request.auth?.role !== "admin" && containsSecretRef(config)) {
+      return reply.code(403).send({ error: "using secret:// references requires admin role" });
+    }
     const spec = await requireEndpointSpec(options, body.connector, "destination");
     assertRequiredConfig(spec, config);
     const check = body.check
@@ -984,7 +1054,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const row = await getDestination(options.db, options.workspaceId, id);
     if (!row) throw new ConnectorError("config", "destination not found");
-    return { destination: row };
+    return {
+      destination: request.auth?.role === "viewer"
+        ? { ...row, config: redactSensitiveValue(row.config) }
+        : row,
+    };
   });
   app.delete("/api/destinations/:id", async (request, reply) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
@@ -1002,7 +1076,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
-    return bundle;
+    if (request.auth?.role !== "viewer") return bundle;
+    return {
+      ...bundle,
+      source: { ...bundle.source, config: redactSensitiveValue(bundle.source.config) },
+      destination: { ...bundle.destination, config: redactSensitiveValue(bundle.destination.config) },
+    };
   });
   app.delete("/api/connections/:id", async (request, reply) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
@@ -1427,6 +1506,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       .refine((value) => new Set(value.dependsOn).size === value.dependsOn.length, "dependsOn contains duplicates")
       .refine((value) => !value.dependsOn.includes(value.name), "a transform cannot depend on itself")
       .parse(request.body);
+    assertSingleSqlStatement(body.sql);
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
     const model = await createTransformModel(options.db, options.workspaceId, bundle.connection.id, body);
@@ -1451,6 +1531,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       })
       .refine((value) => value.dependsOn === undefined || new Set(value.dependsOn).size === value.dependsOn.length, "dependsOn contains duplicates")
       .parse(request.body ?? {});
+    if (body.sql !== undefined) assertSingleSqlStatement(body.sql);
     const existing = await getTransformModel(options.db, options.workspaceId, id);
     if (!existing) throw new ConnectorError("config", "transform not found");
     if (body.name !== undefined && body.name !== existing.name) {
@@ -1759,7 +1840,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     await reply.code(deleted ? 204 : 404).send();
   });
 
-  app.get("/api/alerts", async () => ({ channels: await listTriggers(options.db, options.workspaceId) }));
+  app.get("/api/alerts", async (request) => {
+    const channels = await listTriggers(options.db, options.workspaceId);
+    return {
+      channels: request.auth?.role === "viewer"
+        ? channels.map((row) => redactSensitiveValue(row))
+        : channels,
+    };
+  });
   app.post("/api/alerts", async (request, reply) => {
     const body = z
       .object({
@@ -1777,13 +1865,16 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
           ]))
           .default(["job_failed", "schema_change"]),
         enabled: z.boolean().default(true),
+        allow_private_network: z.boolean().default(false),
       })
       .parse(request.body);
+    if (body.allow_private_network && request.auth?.role !== "admin") {
+      return reply.code(403).send({ error: "allow_private_network requires admin role" });
+    }
     if (!/^https?:\/\//.test(body.url)) throw new ConnectorError("config", "alert url must be http(s)");
     const row = await createTrigger(options.db, options.workspaceId, {
       ...body,
       payload_format: "legacy_alert",
-      allow_private_network: true,
       created_by: request.auth?.actor ?? null,
     });
     await recordAction(request, {
@@ -1803,12 +1894,30 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get("/api/event-types", async () => ({ events: eventTypes() }));
 
-  app.get("/api/triggers", async () => ({
-    triggers: await listTriggerSummaries(options.db, options.workspaceId),
-  }));
+  app.get("/api/triggers", async (request) => {
+    const triggers = await listTriggerSummaries(options.db, options.workspaceId);
+    return {
+      triggers: request.auth?.role === "viewer"
+        ? triggers.map((row) => redactSensitiveValue(row))
+        : triggers,
+    };
+  });
 
   app.post("/api/triggers", async (request, reply) => {
     const body = triggerBody.parse(request.body);
+    if (body.allow_private_network && request.auth?.role !== "admin") {
+      return reply.code(403).send({ error: "allow_private_network requires admin role" });
+    }
+    if (
+      request.auth?.role !== "admin" &&
+      triggerUsesWorkspaceSecrets({
+        url: body.url,
+        config: body.config,
+        secret_name: body.secret_name ?? null,
+      })
+    ) {
+      return reply.code(403).send({ error: "using workspace secrets requires admin role" });
+    }
     await validateTriggerInput(options.db, options.workspaceId, {
       kind: body.kind,
       url: body.url,
@@ -1845,7 +1954,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (!trigger) return reply.code(404).send({ error: "trigger not found" });
     const summaries = await listTriggerSummaries(options.db, options.workspaceId);
     const summary = summaries.find((row) => row.id === id) ?? trigger;
-    return { trigger: summary, usage: await listTriggerUsage(options.db, options.workspaceId, id) };
+    return {
+      trigger: request.auth?.role === "viewer" ? redactSensitiveValue(summary) : summary,
+      usage: await listTriggerUsage(options.db, options.workspaceId, id),
+    };
   });
 
   app.patch("/api/triggers/:id", async (request, reply) => {
@@ -1853,6 +1965,20 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const body = triggerPatchBody.parse(request.body ?? {});
     const existing = await getTrigger(options.db, options.workspaceId, id);
     if (!existing) return reply.code(404).send({ error: "trigger not found" });
+    const nextUrl = body.url ?? existing.url;
+    const nextConfig = (body.config ?? (existing.config as Record<string, unknown>)) as JsonObject;
+    const nextSecretName = body.secret_name === undefined ? existing.secret_name : body.secret_name;
+    if (request.auth?.role !== "admin") {
+      if (body.allow_private_network ?? existing.allow_private_network) {
+        return reply.code(403).send({ error: "private-network triggers require admin role" });
+      }
+      if (
+        triggerUsesWorkspaceSecrets(existing) ||
+        triggerUsesWorkspaceSecrets({ url: nextUrl, config: nextConfig, secret_name: nextSecretName })
+      ) {
+        return reply.code(403).send({ error: "this trigger requires admin role" });
+      }
+    }
 
     if (
       body.kind !== undefined ||
@@ -1862,9 +1988,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     ) {
       await validateTriggerInput(options.db, options.workspaceId, {
         kind: body.kind ?? existing.kind,
-        url: body.url ?? existing.url,
-        config: body.config ?? (existing.config as Record<string, unknown>),
-        secret_name: body.secret_name === undefined ? existing.secret_name : body.secret_name,
+        url: nextUrl,
+        config: nextConfig as Record<string, unknown>,
+        secret_name: nextSecretName,
       });
     }
 
@@ -1943,6 +2069,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       .parse(request.params);
     const trigger = await getTrigger(options.db, options.workspaceId, params.id);
     if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    if (
+      (trigger.allow_private_network || triggerUsesWorkspaceSecrets(trigger)) &&
+      request.auth?.role !== "admin"
+    ) {
+      return reply.code(403).send({ error: "this trigger requires admin role" });
+    }
     const replayed = await replayDelivery(
       options.db,
       options.workspaceId,
@@ -1964,6 +2096,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const trigger = await getTrigger(options.db, options.workspaceId, id);
     if (!trigger) return reply.code(404).send({ error: "trigger not found" });
+    if (
+      (trigger.allow_private_network || triggerUsesWorkspaceSecrets(trigger)) &&
+      request.auth?.role !== "admin"
+    ) {
+      return reply.code(403).send({ error: "this trigger requires admin role" });
+    }
     const result = await deliverEvent(
       { db: options.db, secretBox: options.secretBox },
       testDeliveryContext(options.workspaceId, trigger),
@@ -1987,9 +2125,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
     const connection = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!connection) return reply.code(404).send({ error: "connection not found" });
+    const triggers = await listTriggerSummaries(options.db, options.workspaceId);
     return {
       bindings: await listConnectionBindings(options.db, options.workspaceId, id),
-      triggers: await listTriggerSummaries(options.db, options.workspaceId),
+      triggers: request.auth?.role === "viewer"
+        ? triggers.map((row) => redactSensitiveValue(row))
+        : triggers,
     };
   });
 
@@ -1998,6 +2139,17 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const connection = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!connection) return reply.code(404).send({ error: "connection not found" });
     const body = triggerBindingsBody.parse(request.body);
+    if (request.auth?.role !== "admin") {
+      const triggers = await listTriggers(options.db, options.workspaceId);
+      const restrictedIds = new Set(
+        triggers
+          .filter((trigger) => trigger.allow_private_network || triggerUsesWorkspaceSecrets(trigger))
+          .map((trigger) => trigger.id),
+      );
+      if (body.bindings.some((binding) => restrictedIds.has(binding.trigger_id))) {
+        return reply.code(403).send({ error: "this trigger requires admin role" });
+      }
+    }
     const bindings = await replaceConnectionBindings(
       options.db,
       options.workspaceId,

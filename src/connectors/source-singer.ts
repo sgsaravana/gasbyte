@@ -21,6 +21,43 @@ import type {
 import { streamKey } from "../core/types.ts";
 import { CancelledError, ConnectorError, errorMessage } from "../core/errors.ts";
 import { pickFields, toJsonObject } from "../core/json.ts";
+import { redact } from "../core/crypto.ts";
+
+const INHERITED_ENV_KEYS = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP"] as const;
+
+/** Only pass the runtime essentials plus explicit tap env; never the worker's secrets. */
+function tapEnvironment(config: SingerConfig): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of INHERITED_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...config.env };
+}
+
+function tapSecrets(config: SingerConfig): string[] {
+  const values: string[] = [];
+  const visit = (value: unknown): void => {
+    if (typeof value === "string") {
+      if (value.length >= 4) values.push(value);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value !== null && typeof value === "object") {
+      for (const item of Object.values(value)) visit(item);
+    }
+  };
+  visit(config.tap_config);
+  visit(config.env);
+  return values;
+}
+
+function redactTapText(text: string, config: SingerConfig): string {
+  return redact(text, tapSecrets(config));
+}
 
 const singerConfigSchema = z.object({
   command: z.string().min(1),
@@ -97,7 +134,7 @@ async function openTap(
   let child: ChildProcessByStdio<null, Readable, Readable>;
   try {
     child = spawn(config.command, args, {
-      env: { ...process.env, ...config.env },
+      env: tapEnvironment(config),
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
@@ -132,18 +169,24 @@ async function openTap(
   lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   if (spawnError) lines.close();
 
+  let hardKillTimer: ReturnType<typeof setTimeout> | undefined;
+  const terminate = (): void => {
+    child.kill("SIGTERM");
+    hardKillTimer ??= setTimeout(() => {
+      if (child.exitCode === null) child.kill("SIGKILL");
+    }, 5_000);
+  };
   const timer = options.timeoutMs
-    ? setTimeout(() => {
-        child.kill("SIGTERM");
-      }, options.timeoutMs)
+    ? setTimeout(terminate, options.timeoutMs)
     : undefined;
   const onAbort = (): void => {
-    child.kill("SIGTERM");
+    terminate();
   };
   ctx.signal.addEventListener("abort", onAbort, { once: true });
 
   const cleanup = async (): Promise<void> => {
     if (timer) clearTimeout(timer);
+    if (hardKillTimer) clearTimeout(hardKillTimer);
     ctx.signal.removeEventListener("abort", onAbort);
     lines.close();
     if (child.exitCode === null) child.kill("SIGKILL");
@@ -201,7 +244,7 @@ async function discoverTap(config: SingerConfig, ctx: ConnectorContext): Promise
     }
     const code = await session.done;
     if (code !== 0 && !ctx.signal.aborted) {
-      throw new ConnectorError("config", `tap discovery exited ${code}: ${session.stderr()}`);
+      throw new ConnectorError("config", `tap discovery exited ${code}: ${redactTapText(session.stderr(), config)}`);
     }
   } finally {
     await session.cleanup();
@@ -240,7 +283,7 @@ async function* read(
   for (const stream of streams) {
     if (ctx.signal.aborted) throw new CancelledError();
     const stored = states.get(streamKey(stream.namespace, stream.name));
-    const session = await openTap(parsed, [], ctx, { state: stored?.data });
+    const session = await openTap(parsed, [], ctx, { state: stored?.data, timeoutMs: parsed.timeout_ms });
     let pending = [] as ReadBatch["records"];
     let lastState: JsonValue | undefined;
     try {
@@ -270,7 +313,7 @@ async function* read(
       }
       const code = await session.done;
       if (code !== 0 && !ctx.signal.aborted) {
-        throw new ConnectorError("transient", `tap exited ${code}: ${session.stderr()}`);
+        throw new ConnectorError("transient", `tap exited ${code}: ${redactTapText(session.stderr(), parsed)}`);
       }
       if (pending.length > 0) {
         yield {

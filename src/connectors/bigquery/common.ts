@@ -73,7 +73,7 @@ export function destinationTableName(
 
 export function quoteIdent(name: string): string {
   if (name.includes("\u0000")) throw new Error("identifier contains a NUL byte");
-  return `\`${name.replaceAll("`", "\\`")}\``;
+  return `\`${name.replaceAll("\\", "\\\\").replaceAll("`", "\\`")}\``;
 }
 
 export function bigQueryType(schema: JsonSchema): string {

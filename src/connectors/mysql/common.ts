@@ -81,7 +81,7 @@ export function mysqlConnectionOptions(config: MysqlConnectionConfig): Connectio
     user: mysqlUsername(url?.username ? decodeUrlComponent(url.username) : config.user),
     password: url ? decodeUrlComponent(url.password) : config.password,
     database: databaseName(config),
-    ssl: config.ssl ? { rejectUnauthorized: false } : undefined,
+    ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
     connectTimeout: 10_000,
     dateStrings: true,
     supportBigNumbers: true,

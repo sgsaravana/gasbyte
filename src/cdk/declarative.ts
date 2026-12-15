@@ -15,6 +15,7 @@ import { CancelledError, ConnectorError, errorMessage } from "../core/errors.ts"
 import { pickFields, toJsonObject } from "../core/json.ts";
 import { compareCursor, extractRecords, inferSchema, valueAt } from "./jsonpath.ts";
 import { manifestToSpec, renderTemplate, renderValue, type Manifest, type ManifestStream } from "./manifest.ts";
+import { assertSafeOutboundUrl, connectorAllowsPrivateNetwork, sameOrigin } from "../core/egress.ts";
 
 interface ResponsePayload {
   payload: JsonValue;
@@ -61,10 +62,16 @@ export function buildDeclarativeSource(manifest: Manifest): SourceConnector {
     });
     if (manifest.auth.scopes.length > 0) body.set("scope", manifest.auth.scopes.join(" "));
     if (manifest.auth.audience) body.set("audience", renderTemplate(manifest.auth.audience, context));
-    const response = await fetch(renderTemplate(manifest.auth.token_url, context), {
+    const tokenUrl = renderTemplate(manifest.auth.token_url, context);
+    await assertSafeOutboundUrl(tokenUrl, {
+      allowPrivateNetwork: connectorAllowsPrivateNetwork(),
+      label: "OAuth token URL",
+    });
+    const response = await fetch(tokenUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body,
+      redirect: "manual",
       signal: AbortSignal.any([signal, AbortSignal.timeout(manifest.timeout_ms)]),
     });
     if (!response.ok) {
@@ -119,7 +126,15 @@ export function buildDeclarativeSource(manifest: Manifest): SourceConnector {
       throw new ConnectorError("config", "connector config must provide base_url (or the manifest must define it)");
     }
     const rawPath = renderTemplate(stream.path, context);
-    const url = new URL(options.urlOverride ?? rawPath.replace(/^\//, ""), baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+    const base = new URL(baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
+    const url = new URL(options.urlOverride ?? rawPath.replace(/^\//, ""), base);
+    if (!sameOrigin(url, base)) {
+      throw new ConnectorError("config", "connector requests and pagination links must stay on the configured origin");
+    }
+    await assertSafeOutboundUrl(url, {
+      allowPrivateNetwork: connectorAllowsPrivateNetwork(),
+      label: "connector URL",
+    });
     for (const [key, value] of Object.entries(stream.query)) {
       url.searchParams.set(key, renderTemplate(String(value), context));
     }
@@ -156,6 +171,7 @@ export function buildDeclarativeSource(manifest: Manifest): SourceConnector {
           method: stream.method,
           headers,
           body,
+          redirect: "manual",
           signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(manifest.timeout_ms)]),
         });
       } catch (error) {
@@ -165,6 +181,10 @@ export function buildDeclarativeSource(manifest: Manifest): SourceConnector {
         continue;
       }
 
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new ConnectorError("config", `HTTP redirects are not followed for ${stream.name}`);
+      }
       if (response.status === 401 && manifest.auth.type === "oauth2" && options.allowAuthRetry !== false) {
         oauthToken = null;
         return request(config, stream, params, ctx, { urlOverride: options.urlOverride, allowAuthRetry: false });

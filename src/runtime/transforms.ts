@@ -2,7 +2,7 @@ import type { Db } from "../db/client.ts";
 import type { TransformModelRow, TransformResult, TransformRunRow } from "../db/transform-repo.ts";
 import { createTransformRun, listEnabledTransformModels } from "../db/transform-repo.ts";
 import type { JsonObject } from "../core/types.ts";
-import { CancelledError, publicError } from "../core/errors.ts";
+import { CancelledError, ConnectorError, publicError } from "../core/errors.ts";
 import { connectPg } from "../connectors/postgres/common.ts";
 import { emitEventSafe } from "../db/event-repo.ts";
 
@@ -21,6 +21,93 @@ export interface TransformRunSummary {
   failed: number;
   skipped: number;
   run: TransformRunRow | null;
+}
+
+/**
+ * Reject empty or multi-statement models. Allows one trailing semicolon and skips
+ * quoted strings, dollar-quoted bodies, and comments while scanning.
+ */
+export function assertSingleSqlStatement(sql: string): void {
+  const multiple = "transform models may contain only one SQL statement";
+  let index = 0;
+  let sawCode = false;
+  let completedStatements = 0;
+  const length = sql.length;
+
+  while (index < length) {
+    const char = sql[index]!;
+    const next = sql[index + 1];
+
+    if (char === "-" && next === "-") {
+      index += 2;
+      while (index < length && sql[index] !== "\n") index += 1;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      index += 2;
+      let depth = 1;
+      while (index < length && depth > 0) {
+        if (sql[index] === "/" && sql[index + 1] === "*") {
+          depth += 1;
+          index += 2;
+        } else if (sql[index] === "*" && sql[index + 1] === "/") {
+          depth -= 1;
+          index += 2;
+        } else {
+          index += 1;
+        }
+      }
+      if (depth > 0) throw new ConnectorError("config", "transform SQL has an unterminated block comment");
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      sawCode = true;
+      index += 1;
+      while (index < length) {
+        const current = sql[index];
+        if (current === char) {
+          if (sql[index + 1] === char) {
+            index += 2;
+            continue;
+          }
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
+    if (char === "$") {
+      const match = /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/.exec(sql.slice(index));
+      if (match) {
+        sawCode = true;
+        const tag = match[0];
+        const end = sql.indexOf(tag, index + tag.length);
+        if (end === -1) throw new ConnectorError("config", "transform SQL has an unterminated dollar-quoted string");
+        index = end + tag.length;
+        continue;
+      }
+    }
+    if (char === ";") {
+      if (sawCode) {
+        completedStatements += 1;
+        sawCode = false;
+      } else if (completedStatements > 0) {
+        throw new ConnectorError("config", multiple);
+      }
+      index += 1;
+      continue;
+    }
+    if (!/\s/.test(char)) {
+      if (completedStatements > 0) throw new ConnectorError("config", multiple);
+      sawCode = true;
+    }
+    index += 1;
+  }
+
+  if (sawCode) completedStatements += 1;
+  if (completedStatements === 0) throw new ConnectorError("config", "transform model SQL is empty");
+  if (completedStatements > 1) throw new ConnectorError("config", multiple);
 }
 
 function orderModels(models: TransformModelRow[]): TransformModelRow[] {
@@ -95,8 +182,20 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
   let skipped = 0;
   let firstError: string | null = null;
   const client = await connectPg(input.destinationConfig);
+  let locked = false;
+  const configuredTimeout = Number(process.env.GASBYTE_TRANSFORM_STATEMENT_TIMEOUT_MS ?? 300_000);
+  const statementTimeoutMs =
+    Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 300_000;
   try {
-    await client.query("select pg_advisory_lock(hashtext($1))", [`gasbyte:transforms:${input.connectionId}`]);
+    await client.query("select set_config('statement_timeout', $1, false)", [String(statementTimeoutMs)]);
+    const lock = await client.query<{ locked: boolean }>(
+      "select pg_try_advisory_lock(hashtext($1)) as locked",
+      [`gasbyte:transforms:${input.connectionId}`],
+    );
+    if (!lock.rows[0]?.locked) {
+      throw new ConnectorError("transient", "another transform run is already active for this connection");
+    }
+    locked = true;
     for (const model of ordered) {
       if (input.signal?.aborted) throw new CancelledError();
       const dependencyFailure = model.depends_on.find((dependency) => {
@@ -117,6 +216,7 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
 
       const modelStart = Date.now();
       try {
+        assertSingleSqlStatement(model.sql);
         await client.query(model.sql);
         const durationMs = Date.now() - modelStart;
         succeeded += 1;
@@ -131,9 +231,11 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
       }
     }
   } finally {
-    await client.query("select pg_advisory_unlock(hashtext($1))", [`gasbyte:transforms:${input.connectionId}`]).catch(
-      () => undefined,
-    );
+    if (locked) {
+      await client.query("select pg_advisory_unlock(hashtext($1))", [`gasbyte:transforms:${input.connectionId}`]).catch(
+        () => undefined,
+      );
+    }
     await client.end().catch(() => undefined);
   }
 
