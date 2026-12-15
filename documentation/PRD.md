@@ -199,7 +199,7 @@ backward-compatible feature release. A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.3.7` build passes the above gates with 434 automated tests across 57 files (401 pass
+The current `1.3.7` build passes the above gates with 445 automated tests across 59 files (412 pass
 locally; 33 environment-backed tests run in CI). It implements batch and CDC ingestion for the
 relational path, per-stream column selection and destination renaming, quality checks, SQL
 transforms, lineage, usage reporting, and event triggers with inbound webhooks. The remaining scope

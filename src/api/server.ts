@@ -42,7 +42,6 @@ import {
   deleteState,
   setNextRunAt,
   putSecret,
-  type JobLogRow,
 } from "../db/repo.ts";
 import {
   createTrigger,
@@ -79,6 +78,8 @@ import {
   listAttempts,
   listJobs as listJobRows,
   requestCancel,
+  type JobAttempt,
+  type JobWithConnection,
 } from "../db/queue.ts";
 import { VERSION } from "../core/version.ts";
 import {
@@ -137,6 +138,8 @@ import {
   type RequestAuditUpdate,
 } from "./audit.ts";
 import { flushAuditUpdates, queueAuditFinish } from "./audit-buffer.ts";
+import { NotificationHub } from "../runtime/notification-hub.ts";
+import { NOTIFY_CHANNELS } from "../db/notify.ts";
 import { HttpError, InlineWorkGate, type InlineWorkGateOptions } from "./inline-work.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 import { normalizeColumnRenames, validateConfiguredStream } from "../core/catalog.ts";
@@ -574,6 +577,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const inlineWork = new InlineWorkGate(options.inlineWork);
   const recordAction = (request: FastifyRequest, input: RequestAuditUpdate) =>
     recordRequestAction(options.db, request, authConfig.mode, input);
+  let notificationHub: NotificationHub | null = null;
+  const activeStreamClosers = new Set<() => void>();
 
   app.decorateRequest("auth", null);
   app.addHook("onRequest", async (request: FastifyRequest, reply: FastifyReply) => {
@@ -661,6 +666,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   app.addHook("onClose", async () => {
+    for (const close of [...activeStreamClosers]) close();
+    activeStreamClosers.clear();
+    if (notificationHub) {
+      await notificationHub.close();
+      notificationHub = null;
+    }
     await flushAuditUpdates(options.db);
   });
 
@@ -1687,11 +1698,15 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return lines.join("\n");
   });
 
-  // Server-sent events: poll the log table, finish when the job is terminal and drained.
+  // Server-sent events: notification-driven with a fallback safety wakeup and terminal grace drain.
   app.get("/api/jobs/:id/events", async (request, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
-    const job = await getJob(options.db, options.workspaceId, id);
-    if (!job) throw new ConnectorError("config", "job not found");
+    const query = z.object({ after: z.coerce.number().int().min(0).default(0) }).parse(request.query);
+    const initialJob = await getJob(options.db, options.workspaceId, id);
+    if (!initialJob) throw new ConnectorError("config", "job not found");
+    const initialAttempts = await listAttempts(options.db, id);
+    const hub = (notificationHub ??= new NotificationHub(options.db));
+    await hub.ready().catch(() => undefined);
     reply.hijack();
     reply.raw.writeHead(200, {
       "content-type": "text/event-stream",
@@ -1699,31 +1714,136 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       connection: "keep-alive",
       "x-accel-buffering": "no",
     });
-    let after = 0;
+    let after = query.after;
     let closed = false;
-    request.raw.on("close", () => {
+    const closedState = Promise.withResolvers<void>();
+    const closeStream = (): void => {
+      if (closed) return;
       closed = true;
-    });
-    const writeLogs = (logs: JobLogRow[]): void => {
-      for (const log of logs) {
-        after = Number(log.id);
-        reply.raw.write(`data: ${JSON.stringify({ type: "log", ...log })}\n\n`);
+      closedState.resolve();
+    };
+    activeStreamClosers.add(closeStream);
+    request.raw.on("close", closeStream);
+    reply.raw.on("close", closeStream);
+    const write = (chunk: string): void => {
+      if (closed || reply.raw.writableEnded || reply.raw.destroyed) return;
+      try {
+        reply.raw.write(chunk);
+      } catch {
+        closeStream();
       }
     };
-    while (!closed) {
-      const logs = await listLogs(options.db, id, { afterId: after, limit: 500 });
-      writeLogs(logs);
-      const current = await getJob(options.db, options.workspaceId, id);
-      if (current && ["succeeded", "failed", "cancelled"].includes(current.status) && logs.length === 0) {
-        reply.raw.write(`data: ${JSON.stringify({ type: "end", status: current.status })}\n\n`);
-        break;
+    const writeEvent = (payload: unknown): void => {
+      write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+    const drainLogs = async (): Promise<number> => {
+      let drained = 0;
+      while (!closed) {
+        const logs = await listLogs(options.db, id, { afterId: after, limit: 500 });
+        if (logs.length === 0) break;
+        for (const log of logs) {
+          after = Number(log.id);
+          writeEvent({ type: "log", ...log });
+        }
+        drained += logs.length;
+        if (logs.length < 500) break;
       }
-      reply.raw.write(`: ping\n\n`);
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 500);
-      await promise;
+      return drained;
+    };
+    const parsedFallback = Number(process.env.GASBYTE_SSE_FALLBACK_MS ?? 5000);
+    const fallbackMs = Number.isFinite(parsedFallback) && parsedFallback > 0 ? parsedFallback : 5000;
+    const parsedHeartbeat = Number(process.env.GASBYTE_SSE_HEARTBEAT_MS ?? 1000);
+    const heartbeatMs =
+      Number.isFinite(parsedHeartbeat) && parsedHeartbeat > 0 ? parsedHeartbeat : 1000;
+    const heartbeatTimer = setInterval(() => write(": ping\n\n"), heartbeatMs);
+    heartbeatTimer.unref?.();
+    const signatureOf = (job: JobWithConnection, attempts: JobAttempt[]) =>
+      JSON.stringify({
+        status: job.status,
+        error_class: job.error_class,
+        error_message: job.error_message,
+        progress_done: job.progress_done,
+        progress_total: job.progress_total,
+        attempt_number: job.attempt_number,
+        attempt_status: job.attempt_status,
+        attempts: attempts.map((attempt) => [
+          attempt.n,
+          attempt.status,
+          attempt.finished_at?.toISOString() ?? null,
+          attempt.records,
+          attempt.bytes,
+          attempt.error_class,
+          attempt.error_message,
+        ]),
+      });
+    try {
+      let currentJob = initialJob;
+      let currentAttempts = initialAttempts;
+      let lastStatus = initialJob.status;
+      writeEvent({ type: "job", job: currentJob, attempts: currentAttempts });
+      let signature = signatureOf(currentJob, currentAttempts);
+      while (!closed) {
+        const version = hub.snapshot(NOTIFY_CHANNELS.jobUpdates);
+        const drained = await drainLogs();
+        if (closed) break;
+        const [refreshedJob, refreshedAttempts] = await Promise.all([
+          getJob(options.db, options.workspaceId, id),
+          listAttempts(options.db, id),
+        ]);
+        if (closed) break;
+        if (refreshedJob) lastStatus = refreshedJob.status;
+        const nextSignature = refreshedJob ? signatureOf(refreshedJob, refreshedAttempts) : `missing:${lastStatus}`;
+        if (nextSignature !== signature) {
+          signature = nextSignature;
+          if (refreshedJob) writeEvent({ type: "job", job: refreshedJob, attempts: refreshedAttempts });
+        }
+        const terminal =
+          !refreshedJob || ["succeeded", "failed", "cancelled"].includes(refreshedJob.status);
+        if (terminal) {
+          if (drained > 0) continue;
+          const graceDeadline = Date.now() + 500;
+          let sawFinalLogs = false;
+          while (!closed) {
+            const pending = await drainLogs();
+            if (pending > 0) {
+              sawFinalLogs = true;
+              break;
+            }
+            const remaining = graceDeadline - Date.now();
+            if (remaining <= 0) break;
+            const graceVersion = hub.snapshot(NOTIFY_CHANNELS.jobUpdates);
+            await Promise.race([
+              hub.waitForChange(NOTIFY_CHANNELS.jobUpdates, graceVersion, remaining),
+              closedState.promise,
+            ]);
+            if (closed) break;
+          }
+          if (closed) break;
+          if (sawFinalLogs) continue;
+          writeEvent({ type: "end", status: refreshedJob?.status ?? lastStatus });
+          break;
+        }
+        await Promise.race([
+          hub.waitForChange(NOTIFY_CHANNELS.jobUpdates, version, fallbackMs),
+          closedState.promise,
+        ]);
+        if (closed) break;
+      }
+    } catch (error) {
+      request.log.error({ err: error }, "job event stream failed");
+    } finally {
+      clearInterval(heartbeatTimer);
+      activeStreamClosers.delete(closeStream);
+      request.raw.removeListener("close", closeStream);
+      reply.raw.removeListener("close", closeStream);
+      if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+        try {
+          reply.raw.end();
+        } catch {
+          // client already disconnected
+        }
+      }
     }
-    reply.raw.end();
     return reply;
   });
 

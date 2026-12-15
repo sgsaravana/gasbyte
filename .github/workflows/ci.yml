@@ -100,6 +100,21 @@ jobs:
             --set existingSecret=gasbyte-env \
             --set auth.mode=proxy \
             --set auth.trustedProxies=10.0.0.0/8 > /tmp/chart-existing-secret.yaml
+          helm template gasbyte deploy/helm/gasbyte \
+            --set databaseUrl=postgres://user:pass@localhost:5432/gasbyte \
+            --set secretKey=0123456789abcdef0123456789abcdef \
+            --set apiToken=test-token \
+            --set blobStore.backend=s3 \
+            --set blobStore.s3.bucket=gasbyte-state \
+            --set blobStore.s3.region=us-east-1 \
+            --set worker.replicas=2 > /tmp/chart-s3.yaml
+          helm template gasbyte deploy/helm/gasbyte \
+            --set databaseUrl=postgres://user:pass@localhost:5432/gasbyte \
+            --set secretKey=0123456789abcdef0123456789abcdef \
+            --set apiToken=test-token \
+            --set blobStore.backend=gcs \
+            --set blobStore.gcs.bucket=gasbyte-state \
+            --set worker.replicas=2 > /tmp/chart-gcs.yaml
           if grep -q '^kind: Secret' /tmp/chart-existing-secret.yaml; then
             echo "existingSecret rendered a chart Secret" >&2
             exit 1
@@ -113,7 +128,7 @@ jobs:
             exit 1
           fi
           bun scripts/verify-manifests.ts /tmp/chart-token.yaml /tmp/chart-proxy.yaml \
-            /tmp/chart-existing-secret.yaml \
+            /tmp/chart-existing-secret.yaml /tmp/chart-s3.yaml /tmp/chart-gcs.yaml \
             docker-compose.yml deploy/compose/docker-compose.yml \
             deploy/helm/gasbyte/examples/oauth2-proxy/networkpolicy.yaml \
             deploy/helm/gasbyte/examples/oauth2-proxy/ingress.yaml \
@@ -135,6 +150,31 @@ jobs:
           if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
             --set auth.mode=proxy --set 'auth.trustedProxies=*' >/dev/null 2>&1; then
             echo "auth.trustedProxies=* rendered without auth.allowUnsafe=true" >&2
+            exit 1
+          fi
+          if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set worker.replicas=2 >/dev/null 2>&1; then
+            echo "worker.replicas=2 rendered with a file/RWO volume" >&2
+            exit 1
+          fi
+          if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set blobStore.backend=s3 --set blobStore.s3.region=us-east-1 >/dev/null 2>&1; then
+            echo "blobStore.backend=s3 rendered without blobStore.s3.bucket" >&2
+            exit 1
+          fi
+          if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set blobStore.backend=s3 --set blobStore.s3.bucket=gasbyte-state >/dev/null 2>&1; then
+            echo "blobStore.backend=s3 rendered without blobStore.s3.region" >&2
+            exit 1
+          fi
+          if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set blobStore.backend=gcs >/dev/null 2>&1; then
+            echo "blobStore.backend=gcs rendered without blobStore.gcs.bucket" >&2
+            exit 1
+          fi
+          if helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \
+            --set blobStore.backend=azure >/dev/null 2>&1; then
+            echo "blobStore.backend=azure rendered an invalid backend" >&2
             exit 1
           fi
           helm template gasbyte deploy/helm/gasbyte "${helm_values[@]}" \

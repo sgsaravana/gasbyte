@@ -5,6 +5,7 @@ import type { Catalog, DeleteMode, JsonObject, JsonSchema, ReadMode, StreamState
 import type { EncryptedValue } from "../core/crypto.ts";
 import { ConnectorError } from "../core/errors.ts";
 import { stateBlobKey } from "../runtime/blob-store.ts";
+import { NOTIFY_CHANNELS, notify } from "./notify.ts";
 
 export interface WorkspaceRow {
   id: string;
@@ -693,6 +694,7 @@ export async function appendLog(
     level,
     message,
   ]);
+  await notify(db, NOTIFY_CHANNELS.jobUpdates, jobId);
 }
 
 export async function appendLogs(
@@ -709,6 +711,7 @@ export async function appendLogs(
      order by entry.ord`,
     [jobId, attempt, entries.map((entry) => entry.level), entries.map((entry) => entry.message)],
   );
+  await notify(db, NOTIFY_CHANNELS.jobUpdates, jobId);
 }
 
 export async function listLogs(

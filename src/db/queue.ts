@@ -126,7 +126,9 @@ export async function claimJob(db: Db): Promise<JobRow | null> {
        where id = (select id from candidate)
        returning *`,
     );
-    return result.rows[0] ?? null;
+    const claimed = result.rows[0] ?? null;
+    if (claimed) await notify(db, NOTIFY_CHANNELS.jobUpdates, claimed.id);
+    return claimed;
   } catch (error) {
     // Another worker won the connection's single active slot.
     if (errorCode(error) === "23505") return null;
@@ -161,6 +163,7 @@ export async function markRunningWithStart(
     [jobId, expectedAttempt ?? null, leaseId ?? null],
   );
   const row = result.rows[0];
+  if (row) await notify(db, NOTIFY_CHANNELS.jobUpdates, jobId);
   return { ok: row !== undefined, firstStart: row !== undefined && !row.was_start_notified };
 }
 
@@ -244,6 +247,7 @@ export async function requestCancel(db: Db, workspaceId: string, jobId: string):
         },
         { savepoint: true },
       );
+      await notify(client, NOTIFY_CHANNELS.jobUpdates, jobId);
       return true;
     }
     const active = await client.query(
@@ -253,6 +257,7 @@ export async function requestCancel(db: Db, workspaceId: string, jobId: string):
     );
     if ((active.rowCount ?? 0) === 0) return false;
     await notify(client, NOTIFY_CHANNELS.cancel, jobId);
+    await notify(client, NOTIFY_CHANNELS.jobUpdates, jobId);
     return true;
   });
 }
@@ -281,7 +286,9 @@ export async function finishJob(
       leaseId ?? null,
     ],
   );
-  return (result.rowCount ?? 0) > 0;
+  const updated = (result.rowCount ?? 0) > 0;
+  if (updated) await notify(db, NOTIFY_CHANNELS.jobUpdates, jobId);
+  return updated;
 }
 
 export async function scheduleRetry(
@@ -309,7 +316,10 @@ export async function scheduleRetry(
     ],
   );
   const updated = (result.rowCount ?? 0) > 0;
-  if (updated) await notify(db, NOTIFY_CHANNELS.jobs);
+  if (updated) {
+    await notify(db, NOTIFY_CHANNELS.jobs);
+    await notify(db, NOTIFY_CHANNELS.jobUpdates, jobId);
+  }
   return updated;
 }
 
@@ -554,17 +564,22 @@ export async function updateAttemptProgress(
   fence?: LeaseFence | string,
 ): Promise<void> {
   if (fence === undefined) {
-    await db.query(
-      `update attempts set records = $2, planned_records = $3
-       where id = $1 and status = 'running'`,
+    const result = await db.query<{ job_id: string }>(
+      `update attempts a set records = $2, planned_records = $3
+       from jobs j
+       where a.id = $1 and a.status = 'running' and j.id = a.job_id
+       returning j.id as job_id`,
       [attemptId, progress.records, progress.plannedRecords],
     );
+    if ((result.rowCount ?? 0) > 0) {
+      await notify(db, NOTIFY_CHANNELS.jobUpdates, result.rows[0]?.job_id ?? undefined);
+    }
     return;
   }
   const leaseId = typeof fence === "string" ? fence : fence.leaseId;
   const jobId = typeof fence === "string" ? null : fence.jobId;
   const attempt = typeof fence === "string" ? null : fence.attempt;
-  await db.query(
+  const result = await db.query<{ job_id: string }>(
     `update attempts a
      set records = $2, planned_records = $3
      where a.id = $1 and a.status = 'running'
@@ -576,9 +591,13 @@ export async function updateAttemptProgress(
            and j.lease_expires_at > now()
            and ($5::uuid is null or j.id = $5::uuid)
            and ($6::int is null or (j.attempts = $6::int and a.n = $6::int))
-       )`,
+       )
+     returning a.job_id`,
     [attemptId, progress.records, progress.plannedRecords, leaseId, jobId, attempt],
   );
+  if ((result.rowCount ?? 0) > 0) {
+    await notify(db, NOTIFY_CHANNELS.jobUpdates, result.rows[0]?.job_id ?? undefined);
+  }
 }
 
 export interface ReapedLeases {
@@ -646,6 +665,7 @@ export async function reapExpiredLeases(db: Queryable): Promise<ReapedLeases> {
   const failedJobs = result.rows.filter((job) => job.status === "failed");
   const requeuedJobs = result.rows.filter((job) => job.status === "pending");
   if (requeuedJobs.length > 0) await notify(db, NOTIFY_CHANNELS.jobs);
+  if (result.rows.length > 0) await notify(db, NOTIFY_CHANNELS.jobUpdates);
   return {
     failed: failedJobs.length,
     requeued: requeuedJobs.length,

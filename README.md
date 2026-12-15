@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.3.7`. The automated suite has 434 tests across 57 files; 401 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.3.7`. The automated suite has 445 tests across 59 files; 412 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
 
 ---
 
@@ -123,7 +123,12 @@ and event triggers.
   transforms, usage, and the admin audit log,
   with hash-based routes and working back/forward navigation. Connection switches guard against
   stale async responses and draft writes; sign-out clears the stored token; connector deletion
-  targets the clicked row; empty select values are supported safely.
+  targets the clicked row; empty select values are supported safely. The production bundle is
+  minified with vendor splitting and lazy-loaded connection, jobs/logs, triggers, connectors, and
+  audit modules. Startup loads the shell data once (no duplicate reload on tab switches);
+  dashboard polling pauses while the tab is hidden and refreshes on return. Job logs stream over
+  notification-driven SSE with reconnect/cursor resume and a 2,000-line viewer cap (full logs stay
+  available via `/api/jobs/:id/logs/download`).
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, and administrative backup/restore.
 - Migration-based metadata schema.
@@ -265,6 +270,8 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_BATCH_SIZE` | connector `batch_size` (1000; Singer 100) | Global override for source pages and destination writes; unset uses each connector's `batch_size` where supported (connector config max 10000) |
 | `GASBYTE_WORKER_POLL_MS` | `30000` | Worker idle fallback interval; job wakeups are immediate via `LISTEN`/`NOTIFY` |
 | `GASBYTE_EVENT_LEADER_RETRY_MS` | `2000` | Event dispatcher leader-election retry interval |
+| `GASBYTE_SSE_FALLBACK_MS` | `5000` | Safety fallback wait for notification-driven job-log SSE streams |
+| `GASBYTE_SSE_HEARTBEAT_MS` | `1000` | SSE keepalive comment interval (no DB polling) |
 | `GASBYTE_TOKEN_TOUCH_INTERVAL_MS` | `60000` | Minimum interval between `last_used_at` writes per token; `<= 0` writes every request |
 | `GASBYTE_API_INLINE_MAX_CONCURRENCY` | `8` | Maximum concurrent inline connector operations in one API process |
 | `GASBYTE_API_INLINE_TIMEOUT_MS` | `120000` | Wall-clock timeout for an inline API connector operation |
@@ -388,8 +395,14 @@ connection cannot impersonate a user even if the network policy is missing.
   another replica takes the next pass; missed runs are skipped rather than replayed in a burst.
 - The Helm chart defaults to one replica per workload. Raise `api.replicas`, `worker.replicas`,
   and `scheduler.replicas` to scale; all replicas share the metadata database and require no
-  sticky sessions. The Helm chart requires a `ReadWriteMany` worker volume for more than one
-  worker replica; process deployments can instead use the shared S3/GCS blob backend.
+  sticky sessions. With the default `blobStore.backend=file`, more than one worker replica requires
+  `worker.persistence.enabled=true` with accessMode `ReadWriteMany` (or an existing shared PVC).
+  Set `blobStore.backend=s3` with `blobStore.s3.bucket`/`region` or `blobStore.backend=gcs` with
+  `blobStore.gcs.bucket` to use shared object state instead; object backends do not render or mount
+  the worker PVC and allow multiple replicas. Optional credential Secrets mount as `envFrom` for
+  `blobStore.s3.existingSecret` (AWS credential keys) or as `/var/secrets/google/key.json` with
+  `GOOGLE_APPLICATION_CREDENTIALS` for `blobStore.gcs.existingSecret`. The chart validates required
+  bucket/region values and rejects invalid backends.
 - Chart-managed Secret changes roll API, worker, and scheduler pods through a pod-template
   `checksum/secret` annotation. With `existingSecret`, bump `secretChecksum` when the external
   Secret changes to trigger the same rollout.
@@ -446,6 +459,10 @@ full-refresh connection:
 - Scale aggregate throughput with stream concurrency or more worker replicas. Each concurrent
   stream holds its own batch in memory. There is no columnar or binary transport yet, so wide rows
   move more bytes per row and reduce rows/s.
+- The web build is minified and split into lazy feature chunks with stable React/UI vendor chunks.
+  Initial app load no longer duplicates the six-endpoint bootstrap on login/tab changes; hidden
+  dashboard tabs stop job/stats polling, and job-log drawers use notification-driven SSE instead
+  of per-second polling with a bounded 2,000-line client window.
 
 ### Audit retention and export
 
@@ -523,8 +540,8 @@ The repository's package scripts cover:
 - deployment manifest parsing;
 - documentation link validation.
 
-Current results: type check clean, **401 pass locally; 33 live-service tests run in CI**
-(434 tests across 57 files), **end-to-end smoke pass**, **process-level HA kill/failover pass**,
+Current results: type check clean, **412 pass locally; 33 live-service tests run in CI**
+(445 tests across 59 files), **end-to-end smoke pass**, **process-level HA kill/failover pass**,
 production UI build passes. The benchmark harness reports 26k–49k rows/s for 100k rows on the
 4 vCPU reference host, with roughly 112–150 MB peak process memory; see
 [Performance and capacity](#performance-and-capacity).
@@ -553,6 +570,8 @@ production UI build passes. The benchmark harness reports 26k–49k rows/s for 1
 - Inline API discover/check/certify/quality/transform/refresh operations are bounded by
   concurrency and timeout but still execute in the API process; long fleet-wide work is not queued
   as a worker job in this release.
+- The web job-log drawer caps rendered history at the latest 2,000 lines; complete logs remain
+  available through the download endpoint.
 - The remaining platform scope is described in [`PLAN.md`](documentation/PLAN.md).
 
 ---
