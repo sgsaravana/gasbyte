@@ -1014,6 +1014,27 @@ function ConfigField(props: {
     );
   }
 
+  if (schema.format === "multiline") {
+    return (
+      <label className="config-field">
+        <span className="field-label">
+          {labelText}
+          {requiredMark}
+        </span>
+        <Textarea
+          rows={4}
+          value={String(value ?? "")}
+          onChange={(event) => onChange(event.target.value)}
+          spellCheck={false}
+        />
+        <div className="mt-1 flex items-center gap-2">
+          <SecretSelect secrets={secrets} value={value} onChange={onChange} />
+        </div>
+        {hint}
+      </label>
+    );
+  }
+
   if (type === "array") {
     return (
       <label className="config-field">

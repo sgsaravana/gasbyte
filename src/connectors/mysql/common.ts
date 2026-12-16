@@ -2,6 +2,7 @@ import { createConnection, type Connection, type ConnectionOptions } from "mysql
 import { z } from "zod";
 import type { ConnectionBudget, JsonObject, JsonSchema } from "../../core/types.ts";
 import { ConnectorError } from "../../core/errors.ts";
+import { connectorTlsOptions } from "../tls.ts";
 
 export const mysqlConnectionSchema = z
   .object({
@@ -12,6 +13,7 @@ export const mysqlConnectionSchema = z
     user: z.string().min(1).optional(),
     password: z.string().optional(),
     ssl: z.boolean().optional(),
+    ssl_ca: z.string().min(1).optional(),
     max_connections: z.number().int().min(2).max(10_000).optional(),
   })
   .refine((value) => Boolean(value.url) || Boolean(value.host && value.database && value.user), {
@@ -81,7 +83,7 @@ export function mysqlConnectionOptions(config: MysqlConnectionConfig): Connectio
     user: mysqlUsername(url?.username ? decodeUrlComponent(url.username) : config.user),
     password: url ? decodeUrlComponent(url.password) : config.password,
     database: databaseName(config),
-    ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
+    ssl: connectorTlsOptions(config),
     connectTimeout: 10_000,
     dateStrings: true,
     supportBigNumbers: true,

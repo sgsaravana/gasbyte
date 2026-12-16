@@ -24,6 +24,7 @@ import { streamKey } from "../core/types.ts";
 import { CancelledError, ConnectorError, errorMessage } from "../core/errors.ts";
 import { toJsonObject } from "../core/json.ts";
 import { connectPg, parsePgConnection, pgConnectionSchema, qualified, quoteIdent } from "./postgres/common.ts";
+import { connectorTlsOptions } from "./tls.ts";
 import { evaluateCdcPreflight } from "./postgres/cdc-preflight.ts";
 import { sourcePostgres } from "./source-postgres.ts";
 
@@ -63,6 +64,13 @@ const spec: ConnectorSpec = {
       user: { type: "string" },
       password: { type: "string", format: "password" },
       ssl: { type: "boolean", default: false },
+      ssl_ca: {
+        type: "string",
+        format: "multiline",
+        title: "SSL CA certificate",
+        description:
+          "PEM-encoded CA certificate used to verify the database server certificate. Setting it enables SSL verification with that CA.",
+      },
       schemas: { type: "array", items: { type: "string" }, default: ["public"] },
       publication: { type: "string", default: "gasbyte_pub" },
       slot: { type: "string", default: "gasbyte_slot" },
@@ -85,7 +93,7 @@ function lsnToBigInt(lsn: string): bigint {
 }
 
 function replicationClientConfig(config: CdcConfig): Record<string, unknown> {
-  const ssl = config.ssl ? { rejectUnauthorized: true } : undefined;
+  const ssl = connectorTlsOptions(config);
   if (config.url) return { connectionString: config.url, ...(ssl ? { ssl } : {}) };
   return {
     host: config.host,
