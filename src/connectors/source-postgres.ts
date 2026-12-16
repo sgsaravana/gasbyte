@@ -96,6 +96,13 @@ const spec: ConnectorSpec = {
       user: { type: "string" },
       password: { type: "string", format: "password" },
       ssl: { type: "boolean", default: false },
+      ssl_ca: {
+        type: "string",
+        format: "multiline",
+        title: "SSL CA certificate",
+        description:
+          "PEM-encoded CA certificate used to verify the database server certificate. Setting it enables SSL verification with that CA.",
+      },
       schemas: { type: "array", items: { type: "string" }, default: ["public"] },
       batch_size: { type: "integer", default: 1000 },
       include_views: { type: "boolean", default: true },

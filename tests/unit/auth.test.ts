@@ -164,6 +164,24 @@ describe("request authentication", () => {
       ssl: true,
     });
     expect(options.ssl).toEqual({ rejectUnauthorized: true });
+
+    const ca = "-----BEGIN CERTIFICATE-----\nprivate-ca\n-----END CERTIFICATE-----";
+    const withCa = mysqlConnectionOptions({
+      host: "127.0.0.1",
+      database: "app",
+      user: "reader",
+      ssl: true,
+      ssl_ca: `\n${ca}\n`,
+    });
+    expect(withCa.ssl).toEqual({ rejectUnauthorized: true, ca });
+
+    const caOnly = mysqlConnectionOptions({
+      host: "127.0.0.1",
+      database: "app",
+      user: "reader",
+      ssl_ca: ca,
+    });
+    expect(caOnly.ssl).toEqual({ rejectUnauthorized: true, ca });
   });
 
   it("preserves token and disabled modes", async () => {

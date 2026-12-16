@@ -202,7 +202,8 @@ smoke pass and a browser check of the column-configuration modal.**
   API responses redact inline credentials. HTTP/declarative/Typeform connectors and webhook targets
   use a shared egress guard that blocks private, loopback, link-local, and metadata addresses unless
   the operator sets `GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK` (connectors) or an admin enables the
-  per-trigger exception; redirects are not followed. Postgres/MySQL SSL verifies certificates.
+  per-trigger exception; redirects are not followed. Postgres/MySQL SSL verifies certificates;
+  connections behind a private CA supply its PEM certificate in `ssl_ca`.
   Postgres/MySQL connectors enforce statement timeouts and abort in-flight work on cancellation.
   Postgres CDC acknowledges committed LSNs after state persistence and bounds its message queue.
   Release images tag `latest` only for stable semver versions; Helm pod templates roll on rendered

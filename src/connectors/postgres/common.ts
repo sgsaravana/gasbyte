@@ -2,6 +2,7 @@ import pg from "pg";
 import { z } from "zod";
 import type { JsonObject, JsonSchema } from "../../core/types.ts";
 import { ConnectorError } from "../../core/errors.ts";
+import { connectorTlsOptions } from "../tls.ts";
 
 const { Client } = pg;
 
@@ -14,6 +15,7 @@ export const pgConnectionSchema = z
     user: z.string().min(1).optional(),
     password: z.string().optional(),
     ssl: z.boolean().optional(),
+    ssl_ca: z.string().min(1).optional(),
   })
   .refine((value) => Boolean(value.url) || Boolean(value.host && value.database && value.user), {
     message: "provide either url or host, database and user",
@@ -50,7 +52,7 @@ export async function connectPg(
     database: config.url ? undefined : config.database,
     user: config.url ? undefined : config.user,
     password: config.url ? undefined : config.password,
-    ssl: config.ssl ? { rejectUnauthorized: true } : undefined,
+    ssl: connectorTlsOptions(config),
     application_name: "gasbyte-connector",
     connectionTimeoutMillis: 10_000,
     statement_timeout: statementTimeoutMs,

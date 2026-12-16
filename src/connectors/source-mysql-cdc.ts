@@ -76,6 +76,13 @@ const spec: ConnectorSpec = {
       user: { type: "string", description: "Bare username; grant it for '%' or the client address. Do not append @host." },
       password: { type: "string", format: "password" },
       ssl: { type: "boolean", default: false },
+      ssl_ca: {
+        type: "string",
+        format: "multiline",
+        title: "SSL CA certificate",
+        description:
+          "PEM-encoded CA certificate used to verify the database server certificate. Setting it enables SSL verification with that CA.",
+      },
       max_connections: {
         type: "integer",
         minimum: 2,
