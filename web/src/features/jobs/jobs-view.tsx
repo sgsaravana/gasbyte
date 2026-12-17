@@ -35,6 +35,16 @@ function jobBucketLabel(start: string, range: JobStatsRange): string {
   }
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
+
+function jobTriggerLabel(job: Job): string {
+  if (job.trigger === "retry") return "Retry";
+  if (job.trigger === "schedule") {
+    if (job.schedule_type === "cron") return "Cron";
+    if (job.schedule_type === "interval") return "Interval";
+    return "Scheduled";
+  }
+  return "Manual";
+}
 export default function JobsView(props: {
   activeJob: string | null;
   onSelectJob: (id: string) => void;
@@ -247,6 +257,7 @@ export default function JobsView(props: {
           <TableHeader>
             <TableRow>
               <TableHead>Connection</TableHead>
+              <TableHead>Trigger</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Attempts</TableHead>
               <TableHead>Duration</TableHead>
@@ -265,6 +276,7 @@ export default function JobsView(props: {
                   onClick={() => props.onSelectJob(job.id)}
                 >
                   <TableCell className="font-medium">{job.connection_name ?? job.id.slice(0, 8)}</TableCell>
+                  <TableCell className="text-muted-foreground">{jobTriggerLabel(job)}</TableCell>
                   <TableCell>
                     <StatusBadge status={job.status} />
                     {active ? (
@@ -274,6 +286,7 @@ export default function JobsView(props: {
                         total={job.progress_total}
                         status={job.status}
                         attempt={job.attempt_number}
+                        startedAt={job.attempt_started_at}
                       />
                     ) : null}
                     {job.status === "failed" && job.error_message ? (
@@ -291,7 +304,7 @@ export default function JobsView(props: {
             })}
             {jobs.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={6} className="py-10 text-center text-muted-foreground">
+                <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
                   {busy ? "Loading jobs…" : "No jobs yet."}
                 </TableCell>
               </TableRow>

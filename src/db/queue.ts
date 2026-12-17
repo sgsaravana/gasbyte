@@ -15,6 +15,10 @@ export interface JobWithConnection extends JobRow {
   progress_total: number | null;
   attempt_number: number | null;
   attempt_status: AttemptRow["status"] | null;
+  /** Connection schedule type when the row was read: "manual" | "interval" | "cron". */
+  schedule_type: "manual" | "interval" | "cron" | null;
+  /** When the latest attempt started; null when no attempt has run yet. */
+  attempt_started_at: Date | null;
 }
 
 export interface EnqueueOptions {
@@ -326,14 +330,16 @@ export async function scheduleRetry(
 export async function getJob(db: Db, workspaceId: string, jobId: string): Promise<JobWithConnection | null> {
   const row = await db.query<JobWithConnection>(
     `select j.*, c.name as connection_name,
+       c.schedule->>'type' as schedule_type,
        a.records::double precision as progress_done,
        a.planned_records::double precision as progress_total,
        a.n as attempt_number,
-       a.status as attempt_status
+       a.status as attempt_status,
+       a.started_at as attempt_started_at
      from jobs j
      join connections c on c.id = j.connection_id
      left join lateral (
-       select n, status, records, planned_records
+       select n, status, records, planned_records, started_at
        from attempts
        where job_id = j.id
        order by n desc
@@ -386,14 +392,16 @@ export async function listJobs(
   const [rows, total] = await Promise.all([
     db.query<JobWithConnection>(
       `select j.*, c.name as connection_name,
+         c.schedule->>'type' as schedule_type,
          a.records::double precision as progress_done,
          a.planned_records::double precision as progress_total,
          a.n as attempt_number,
-         a.status as attempt_status
+         a.status as attempt_status,
+         a.started_at as attempt_started_at
        from jobs j
        join connections c on c.id = j.connection_id
        left join lateral (
-         select n, status, records, planned_records
+         select n, status, records, planned_records, started_at
          from attempts
          where job_id = j.id
          order by n desc
