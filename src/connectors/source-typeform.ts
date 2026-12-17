@@ -22,6 +22,12 @@ import { assertSafeOutboundUrl, connectorAllowsPrivateNetwork, sameOrigin } from
 const FORMS_PAGE_SIZE = 200;
 const DEFAULT_BASE_URL = "https://api.typeform.com";
 const MAX_RESPONSE_PAGE_SIZE = 1000;
+const TYPEFORM_API_HOSTS: Record<string, true> = {
+  "api.typeform.com": true,
+  "api.eu.typeform.com": true,
+  "api.typeform.eu": true,
+};
+const FORM_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 const typeformConfigSchema = z.object({
   token: z.string().min(1),
@@ -71,7 +77,8 @@ const spec: ConnectorSpec = {
         type: "array",
         items: { type: "string" },
         default: [],
-        description: "Form IDs to discover. Leave empty to discover every form in the account.",
+        description:
+          "Form IDs or form URLs to discover (for example https://form.typeform.com/to/u6nXL7). Leave empty to discover every form in the account.",
       },
       page_size: {
         type: "integer",
@@ -95,8 +102,79 @@ const spec: ConnectorSpec = {
   capabilities: { readModes: ["full_refresh", "incremental"], transport: ["stdio"] },
 };
 
+/**
+ * Typeform identifies a form by its ID (the `/to/<id>` segment of the form URL), not by
+ * the URL itself. Accept either a bare ID, a form URL, or an API path and return the ID.
+ */
+function normalizeFormId(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      return extractFormId(new URL(trimmed).pathname);
+    } catch {
+      return "";
+    }
+  }
+  if (trimmed.includes("/")) return extractFormId(trimmed.startsWith("/") ? trimmed : `/${trimmed}`);
+  return trimmed;
+}
+
+function extractFormId(pathname: string): string {
+  const segments = pathname.split("/").filter(Boolean);
+  if (segments.length === 0) return "";
+  for (const marker of ["to", "forms"]) {
+    const index = segments.lastIndexOf(marker);
+    if (index >= 0 && index + 1 < segments.length) {
+      try {
+        return decodeURIComponent(segments[index + 1]!);
+      } catch {
+        return "";
+      }
+    }
+  }
+  const last = segments[segments.length - 1]!;
+  try {
+    return decodeURIComponent(last);
+  } catch {
+    return "";
+  }
+}
+
+function normalizeFormIds(values: string[]): string[] {
+  const ids: string[] = [];
+  for (const value of values) {
+    const id = normalizeFormId(value);
+    if (!id || !FORM_ID_PATTERN.test(id)) {
+      throw new ConnectorError(
+        "config",
+        `invalid Typeform form identifier "${value}". Pass a form ID or form URL such as https://form.typeform.com/to/u6nXL7.`,
+      );
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+function normalizeBaseUrl(value: string): string {
+  const url = new URL(value);
+  let path = url.pathname.replace(/\/+$/, "");
+  // A base URL pasted from the API reference often ends in /forms; appending /forms to
+  // that would request /forms/forms and 404.
+  if (path.toLowerCase().endsWith("/forms")) path = path.slice(0, -"/forms".length);
+  url.pathname = path || "/";
+  url.search = "";
+  url.hash = "";
+  return url.toString().replace(/\/+$/, "");
+}
+
 function parseConfig(config: JsonObject): TypeformConfig {
-  return typeformConfigSchema.parse(config);
+  const parsed = typeformConfigSchema.parse(config);
+  return {
+    ...parsed,
+    base_url: normalizeBaseUrl(parsed.base_url),
+    form_ids: normalizeFormIds(parsed.form_ids),
+  };
 }
 
 interface TypeformField {
@@ -282,7 +360,12 @@ function responsesUrl(config: TypeformConfig, form: TypeformForm): URL {
   if (!form.responsesUrl) return fallback;
   try {
     const candidate = new URL(form.responsesUrl, config.base_url);
-    return sameOrigin(candidate, new URL(config.base_url)) ? candidate : fallback;
+    const allowed =
+      sameOrigin(candidate, new URL(config.base_url)) ||
+      (candidate.protocol === "https:" && TYPEFORM_API_HOSTS[candidate.hostname.toLowerCase()] === true);
+    // EU Responses Data Center accounts return an _links.responses URL on a different
+    // Typeform host; follow it so reads hit the account's data-center region.
+    return allowed ? candidate : fallback;
   } catch {
     return fallback;
   }
@@ -384,6 +467,26 @@ function createThrottle(intervalMs: number): Throttle {
   };
 }
 
+class TypeformNotFoundError extends ConnectorError {
+  constructor(resourcePath: string, detail: string) {
+    super(
+      "config",
+      detail
+        ? `Typeform resource not found (HTTP 404): ${resourcePath} (${detail})`
+        : `Typeform resource not found (HTTP 404): ${resourcePath}`,
+    );
+  }
+}
+
+class TypeformFormNotFoundError extends ConnectorError {
+  constructor(formId: string) {
+    super(
+      "config",
+      `Typeform form "${formId}" was not found (HTTP 404). Confirm the form ID or URL (for example https://form.typeform.com/to/u6nXL7) and that the token can access it.`,
+    );
+  }
+}
+
 async function responseText(response: Response): Promise<string> {
   const text = await response.text();
   if (!text) return response.statusText;
@@ -448,7 +551,7 @@ async function requestJson(
       );
     }
     if (response.status === 404) {
-      throw new ConnectorError("config", `Typeform resource not found (HTTP 404): ${url.pathname}`);
+      throw new TypeformNotFoundError(url.pathname, await responseText(response));
     }
     if (response.status === 429 || response.status >= 500) {
       lastError = new Error(`HTTP ${response.status} for ${url.pathname}`);
@@ -506,7 +609,14 @@ async function getForm(
   throttle: Throttle,
 ): Promise<TypeformForm> {
   const url = apiUrl(config, `/forms/${encodeURIComponent(id)}`);
-  const form = parseForm(await requestJson(url, config, ctx, throttle), id);
+  let payload: JsonValue;
+  try {
+    payload = await requestJson(url, config, ctx, throttle);
+  } catch (error) {
+    if (error instanceof TypeformNotFoundError) throw new TypeformFormNotFoundError(id);
+    throw error;
+  }
+  const form = parseForm(payload, id);
   if (!form) throw new ConnectorError("config", `Typeform returned an invalid form for "${id}"`);
   return form;
 }
@@ -516,9 +626,16 @@ async function check(config: JsonObject): Promise<CheckResult> {
     const parsed = parseConfig(config);
     const controller = new AbortController();
     const throttle = createThrottle(parsed.request_interval_ms);
+    const ctx: ConnectorContext = { signal: controller.signal, logger: () => {}, batchSize: 1 };
+    if (parsed.form_ids.length > 0) {
+      // Validate a configured form ID/URL as well as the token so misconfiguration
+      // surfaces during source setup instead of during stream discovery.
+      await getForm(parsed, parsed.form_ids[0]!, ctx, throttle);
+      return { status: "SUCCEEDED", message: "connection succeeded" };
+    }
     const url = apiUrl(parsed, "/forms");
     url.searchParams.set("page_size", "1");
-    await requestJson(url, parsed, { signal: controller.signal, logger: () => {}, batchSize: 1 }, throttle);
+    await requestJson(url, parsed, ctx, throttle);
     return { status: "SUCCEEDED", message: "connection succeeded" };
   } catch (error) {
     return { status: "FAILED", message: errorMessage(error) };
@@ -534,12 +651,27 @@ async function discover(config: JsonObject): Promise<Catalog> {
     batchSize: parsed.page_size,
   };
   const throttle = createThrottle(parsed.request_interval_ms);
+  const explicitIds = parsed.form_ids.length > 0;
   const ids = await listFormIds(parsed, ctx, throttle);
   const streams: StreamSchema[] = [];
+  let firstSkipped: TypeformFormNotFoundError | null = null;
   for (const id of ids) {
-    const form = await getForm(parsed, id, ctx, throttle);
-    streams.push(streamSchema(form, parsed.namespace));
+    try {
+      const form = await getForm(parsed, id, ctx, throttle);
+      streams.push(streamSchema(form, parsed.namespace));
+    } catch (error) {
+      // The account listed the form but this token cannot retrieve it (for example a
+      // form in a workspace the token cannot access): skip it instead of failing the
+      // whole catalog. Explicitly configured form IDs still fail loudly.
+      if (!explicitIds && error instanceof TypeformFormNotFoundError) {
+        firstSkipped ??= error;
+        ctx.logger("WARN", `skipping unreadable Typeform form ${id}: ${error.message}`);
+        continue;
+      }
+      throw error;
+    }
   }
+  if (streams.length === 0 && firstSkipped) throw firstSkipped;
   return { streams };
 }
 

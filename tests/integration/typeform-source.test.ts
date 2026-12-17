@@ -136,10 +136,13 @@ describe("Typeform source", () => {
           const page = Number(url.searchParams.get("page") ?? "1");
           const size = Number(url.searchParams.get("page_size") ?? "200");
           const start = (page - 1) * size;
+          // Include a form the account lists but the token cannot retrieve: discovery
+          // should skip it instead of failing the whole catalog.
+          const listed = [...forms, { id: "ghost-form", title: "Unreadable form" }];
           return Response.json({
-            total_items: forms.length,
+            total_items: listed.length,
             page_count: 1,
-            items: forms.slice(start, start + size).map((form) => ({
+            items: listed.slice(start, start + size).map((form) => ({
               id: form.id,
               title: form.title,
             })),
@@ -215,6 +218,38 @@ describe("Typeform source", () => {
     const catalog = await sourceTypeform.discover(config({ form_ids: ["form-b"] }));
     expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-b"]);
     expect(requests.some((request) => request.startsWith("GET /forms?") || request === "GET /forms")).toBe(false);
+  });
+
+  it("accepts form URLs and trims form identifiers", async () => {
+    const catalog = await sourceTypeform.discover(
+      config({
+        form_ids: [
+          "https://form.typeform.com/to/form-a",
+          "https://mysite.typeform.com/to/form-b/",
+          " form-a ",
+        ],
+      }),
+    );
+    expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-a", "form-b"]);
+    expect(requests.every((request) => /^GET \/forms\/form-[ab](\?|$)/.test(request))).toBe(true);
+  });
+
+  it("normalizes a base URL that points at the forms endpoint", async () => {
+    const catalog = await sourceTypeform.discover(config({ base_url: `${baseUrl}/forms` }));
+    expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-a", "form-b"]);
+  });
+
+  it("rejects an invalid form identifier", async () => {
+    await expect(
+      sourceTypeform.discover(config({ form_ids: ["https://example.com/"] })),
+    ).rejects.toThrow(/invalid Typeform form identifier/);
+  });
+
+  it("fails the check when a configured form is missing", async () => {
+    const failed = await sourceTypeform.check(config({ form_ids: ["missing-form"] }));
+    expect(failed.status).toBe("FAILED");
+    expect(failed.message).toContain("missing-form");
+    expect(failed.message).toContain("404");
   });
 
   it("pages a full refresh and flattens answers", async () => {
