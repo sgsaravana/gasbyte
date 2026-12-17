@@ -216,6 +216,7 @@ export default function JobLogs({ jobId }: { jobId: string }) {
               total={job.progress_total}
               status={job.status}
               attempt={job.attempt_number}
+              startedAt={job.attempt_started_at}
             />
           ) : null}
         </div>

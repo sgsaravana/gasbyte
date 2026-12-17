@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { formatDuration } from "../job-duration.ts";
 import { cn } from "../lib/utils.ts";
 
 export interface JobProgressProps {
@@ -5,8 +7,31 @@ export interface JobProgressProps {
   total: number | null | undefined;
   status: string;
   attempt?: number | null;
+  startedAt?: string | null;
   compact?: boolean;
   className?: string;
+}
+
+/**
+ * Extrapolate remaining time from records written so far and the attempt start.
+ * Returns null until there is enough signal to avoid a wildly large first estimate.
+ */
+function estimateRemainingMs(
+  startedAt: string | null | undefined,
+  done: number,
+  expected: number | null,
+  now: number,
+): number | null {
+  if (!startedAt) return null;
+  const started = new Date(startedAt).getTime();
+  if (!Number.isFinite(started) || started <= 0) return null;
+  const elapsed = now - started;
+  if (elapsed < 2000) return null;
+  if (done <= 0) return null;
+  if (expected === null || expected <= done) return null;
+  const rate = done / elapsed;
+  if (!Number.isFinite(rate) || rate <= 0) return null;
+  return Math.round((expected - done) / rate);
 }
 
 /**
@@ -18,9 +43,19 @@ export function JobProgress({
   total,
   status,
   attempt,
+  startedAt,
   compact = false,
   className,
 }: JobProgressProps) {
+  const active = status === "running" || status === "claimed";
+  const [now, setNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!active || !startedAt) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active, startedAt]);
+
   if (done === null || done === undefined) return null;
   const completed = Number(done);
   if (!Number.isFinite(completed)) return null;
@@ -33,6 +68,9 @@ export function JobProgress({
     ratio === null ? null : succeeded ? 100 : Math.max(0, Math.min(100, Math.floor(ratio * 100)));
   const maxValue = known ? Math.max(0, Math.floor(expected)) : 0;
   const currentValue = known ? Math.min(Math.max(0, Math.floor(completed)), maxValue) : undefined;
+
+  const etaMs = active ? estimateRemainingMs(startedAt, completed, known ? expected : null, now) : null;
+  const etaText = etaMs !== null ? `ETA ≈ ${formatDuration(etaMs)}` : null;
 
   const barClass = succeeded
     ? "bg-[var(--job-succeeded)]"
@@ -77,6 +115,9 @@ export function JobProgress({
           style={known || succeeded ? { width: `${succeeded ? 100 : percent ?? 0}%` } : undefined}
         />
       </div>
+      {etaText ? (
+        <div className="text-[11px] tabular-nums text-muted-foreground">{etaText}</div>
+      ) : null}
     </div>
   );
 }

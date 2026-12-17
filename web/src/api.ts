@@ -254,10 +254,13 @@ export interface Job {
   connection_name?: string;
   status: "pending" | "claimed" | "running" | "succeeded" | "failed" | "cancelled";
   attempts: number;
+  trigger: "manual" | "schedule" | "retry";
+  schedule_type?: "manual" | "interval" | "cron" | null;
   progress_done?: number | null;
   progress_total?: number | null;
   attempt_number?: number | null;
   attempt_status?: "running" | "succeeded" | "failed" | "cancelled" | null;
+  attempt_started_at?: string | null;
   error_class?: string | null;
   error_message?: string | null;
   created_at: string;
