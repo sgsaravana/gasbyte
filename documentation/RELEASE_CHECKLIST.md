@@ -1,28 +1,30 @@
-# Gasbyte 1.4.1 release checklist
+# Gasbyte 1.4.2 release checklist
 
 - **Status:** Release workflow completed verification and image publication; documentation updated
-- **Release:** `1.4.1`
-- **Tag:** `v1.4.1`
-- **Base:** `main` at `da37d65` (tag `v1.4.1`)
-- **Last reviewed:** 2026-12-16
-- **Previous release:** `v1.4.0`
-- **Release notes:** [`releases/1.4.1.md`](releases/1.4.1.md)
-- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.4.1>
+- **Release:** `1.4.2`
+- **Tag:** `v1.4.2`
+- **Base:** `main` at `c2d00de` (tag `v1.4.2`)
+- **Last reviewed:** 2026-12-17
+- **Previous release:** `v1.4.1`
+- **Release notes:** [`releases/1.4.2.md`](releases/1.4.2.md)
+- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.4.2>
 
 ## 1. Release scope
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
 
 ## What's Changed
+### Features
+* feat: show job trigger and estimated time remaining by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/136
 ### Fixes
-* fix: allow custom CA certificates for verified database TLS by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/135
+* fix: harden Typeform form discovery and setup by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/137
 
 
-**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.4.0...v1.4.1
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.4.1...v1.4.2
 
 ## 2. Pre-tag gates
 
-The reusable CI workflow passed on `v1.4.1` before this release image was published.
+The reusable CI workflow passed on `v1.4.2` before this release image was published.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -45,12 +47,12 @@ Browser UI, cluster, SSO, and published-image smoke checks are not automated by 
 
 ## 4. Rollback notes
 
-Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.0`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
+Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.1`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
 
 ## 5. Release steps
 
 - [x] Merge the release scope to `main`
-- [x] Tag `v1.4.1` and pass CI verification
+- [x] Tag `v1.4.2` and pass CI verification
 - [x] Build and publish the container image
 - [x] Publish the GitHub release
 - [x] Generate release notes and refresh this checklist
@@ -60,4 +62,4 @@ Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.0`) can run on ad
 
 ## 6. Release notes outline
 
-See [`releases/1.4.1.md`](releases/1.4.1.md).
+See [`releases/1.4.2.md`](releases/1.4.2.md).
