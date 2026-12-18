@@ -23,6 +23,8 @@ import {
   isCursorCandidate,
   parsePgConnection,
   pgConnectionSchema,
+  PgQuerySession,
+  type PgQueryable,
   qualified,
   quoteIdent,
   rowToJson,
@@ -208,20 +210,20 @@ async function* read(
   ctx: ConnectorContext,
 ): AsyncIterable<ReadBatch> {
   const parsed = parseConfig(config);
-  const client = await connectPg(parsed);
+  const session = new PgQuerySession(parsed, { signal: ctx.signal });
   try {
     for (const stream of streams) {
       if (ctx.signal.aborted) throw new CancelledError();
       const state = states.get(streamKey(stream.namespace, stream.name));
-      yield* readStream(client, parsed, stream, state, ctx);
+      yield* readStream(session, parsed, stream, state, ctx);
     }
   } finally {
-    await client.end();
+    await session.close();
   }
 }
 
 async function* readStream(
-  client: pg.Client,
+  client: PgQueryable,
   config: SourceConfig,
   stream: ConfiguredStream,
   state: StreamState | undefined,
@@ -250,7 +252,7 @@ async function* readStream(
  * index can seek, instead of re-sorting the remaining table for every page.
  */
 async function hasUniqueIndex(
-  client: pg.Client,
+  client: PgQueryable,
   stream: ConfiguredStream,
   columns: string[],
 ): Promise<boolean> {
@@ -294,7 +296,7 @@ async function hasUniqueIndex(
 }
 
 async function* readFullRefresh(
-  client: pg.Client,
+  client: PgQueryable,
   table: string,
   selectList: string,
   batchSize: number,
@@ -434,7 +436,7 @@ async function* readFullRefresh(
 }
 
 async function* readIncremental(
-  client: pg.Client,
+  client: PgQueryable,
   table: string,
   selectList: string,
   batchSize: number,

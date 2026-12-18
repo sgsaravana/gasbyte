@@ -14,6 +14,9 @@ const TRANSIENT_CODES: Record<string, true> = {
   "53300": true, // too many connections
   "40001": true, // serialization failure
   "40P01": true, // deadlock detected
+  "08000": true, // connection exception
+  "08003": true, // connection does not exist
+  "08006": true, // connection failure
 };
 
 const CONFIG_CODES: Record<string, true> = {
@@ -72,9 +75,20 @@ export function classifyError(err: unknown): { errorClass: ErrorClass; retryable
   if (code === "23505" || code === "23503" || code === "22P02" || code === "22001") {
     return { errorClass: "destination", retryable: false, message: errorMessage(err) };
   }
-  // Node network errors are sometimes code-less.
+  // Node network errors and pg client connection errors are sometimes code-less.
   const msg = errorMessage(err).toLowerCase();
-  if (msg.includes("timeout") || msg.includes("socket hang up") || msg.includes("connection terminated")) {
+  if (
+    msg.includes("timeout") ||
+    msg.includes("socket hang up") ||
+    msg.includes("connection terminated") ||
+    msg.includes("connection error") ||
+    msg.includes("connection closed") ||
+    msg.includes("connection lost") ||
+    msg.includes("connection reset") ||
+    msg.includes("not queryable") ||
+    msg.includes("terminating connection") ||
+    msg.includes("server closed the connection")
+  ) {
     return { errorClass: "transient", retryable: true, message: errorMessage(err) };
   }
   return { errorClass: "platform", retryable: false, message: errorMessage(err) };

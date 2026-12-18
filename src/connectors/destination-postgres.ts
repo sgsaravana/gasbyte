@@ -14,7 +14,15 @@ import type {
 import { CancelledError, ConnectorError } from "../core/errors.ts";
 import { pickFields } from "../core/json.ts";
 import { jsonSchemaToSqlType, safeTableName } from "../core/catalog.ts";
-import { bindPgAbort, connectPg, parsePgConnection, pgConnectionSchema, qualified, quoteIdent } from "./postgres/common.ts";
+import {
+  bindPgAbort,
+  connectPg,
+  isPgClientBroken,
+  parsePgConnection,
+  pgConnectionSchema,
+  qualified,
+  quoteIdent,
+} from "./postgres/common.ts";
 
 const destinationConfigSchema = pgConnectionSchema.and(
   z.object({
@@ -650,7 +658,12 @@ async function clientFor(config: DestinationConfig, stream: ConfiguredStream, ct
   const existing = byStream.get(key);
   if (existing) {
     throwIfAborted(ctx.signal);
-    return existing.client;
+    if (!isPgClientBroken(existing.client)) return existing.client;
+    // The connection dropped between batches; the previous transaction committed,
+    // so replace the dead client before opening the next one.
+    byStream.delete(key);
+    existing.detach();
+    await existing.client.end().catch(() => undefined);
   }
   const client = await connectPg(config);
   if (ctx.signal.aborted) {

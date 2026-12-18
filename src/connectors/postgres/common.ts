@@ -1,10 +1,67 @@
 import pg from "pg";
 import { z } from "zod";
 import type { JsonObject, JsonSchema } from "../../core/types.ts";
-import { ConnectorError } from "../../core/errors.ts";
+import { CancelledError, ConnectorError } from "../../core/errors.ts";
 import { connectorTlsOptions } from "../tls.ts";
 
 const { Client } = pg;
+
+const pgClientFailures = new WeakMap<pg.Client, Error>();
+
+function trackPgClientErrors(client: pg.Client): void {
+  client.on("error", (error: unknown) => {
+    if (!pgClientFailures.has(client)) {
+      pgClientFailures.set(client, error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+/** True once pg has observed a connection-level error and stopped accepting queries. */
+export function isPgClientBroken(client: pg.Client): boolean {
+  if (pgClientFailures.has(client)) return true;
+  // pg has no public queryable accessor; connection errors set its private flag.
+  const internals = client as unknown as { _queryable?: boolean };
+  return internals._queryable === false;
+}
+
+/** Connection loss errors are safe to retry for read-only queries on a fresh connection. */
+export function isPgConnectionLost(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = "code" in error ? error.code : undefined;
+  if (
+    typeof code === "string" &&
+    [
+      "ECONNRESET",
+      "ECONNREFUSED",
+      "ETIMEDOUT",
+      "EPIPE",
+      "EAI_AGAIN",
+      "ENOTFOUND",
+      "EHOSTUNREACH",
+      "57P01",
+      "57P02",
+      "57P03",
+      "53300",
+      "08000",
+      "08003",
+      "08006",
+    ].includes(code)
+  ) {
+    return true;
+  }
+  const message = error.message.toLowerCase();
+  return (
+    message.includes("connection terminated") ||
+    message.includes("connection error") ||
+    message.includes("connection closed") ||
+    message.includes("connection lost") ||
+    message.includes("connection reset") ||
+    message.includes("not queryable") ||
+    message.includes("socket hang up") ||
+    message.includes("terminating connection") ||
+    message.includes("server closed the connection")
+  );
+}
 
 export const pgConnectionSchema = z
   .object({
@@ -66,11 +123,17 @@ export async function connectPg(
       },
     },
   });
+  // Without a listener, an error event on an idle pg client crashes the process
+  // instead of failing the query or letting the connector reconnect.
+  trackPgClientErrors(client);
   try {
     await client.connect();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new ConnectorError("config", `could not connect to Postgres: ${message}`, { cause: error });
+    const transient = isPgConnectionLost(error) || message.toLowerCase().includes("timeout");
+    throw new ConnectorError(transient ? "transient" : "config", `could not connect to Postgres: ${message}`, {
+      cause: error,
+    });
   }
   return client;
 }
@@ -106,6 +169,87 @@ export function bindPgAbort(client: pg.Client, signal?: AbortSignal): () => void
   }
   signal.addEventListener("abort", abort, { once: true });
   return () => signal.removeEventListener("abort", abort);
+}
+
+export interface PgQueryable {
+  query<T extends pg.QueryResultRow = pg.QueryResultRow>(
+    text: string,
+    values?: unknown[],
+  ): Promise<pg.QueryResult<T>>;
+}
+
+/**
+ * Long-lived read-only client that reconnects when the database or a proxy
+ * drops the connection between batches. Queries are retried once on a fresh
+ * connection after a connection loss; callers must only run reads through it.
+ */
+export class PgQuerySession implements PgQueryable {
+  private client: pg.Client | null = null;
+  private detach: (() => void) | null = null;
+  private broken = false;
+  private closed = false;
+  private readonly signal: AbortSignal | undefined;
+
+  constructor(
+    private readonly config: PgConnectionConfig,
+    options: { signal?: AbortSignal } = {},
+  ) {
+    this.signal = options.signal;
+  }
+
+  private async open(): Promise<pg.Client> {
+    if (this.closed) throw new ConnectorError("platform", "Postgres session is closed");
+    if (this.signal?.aborted) throw new CancelledError();
+    const current = this.client;
+    if (current && !this.broken && !isPgClientBroken(current)) return current;
+    if (current) await this.drop(current);
+    const client = await connectPg(this.config);
+    if (this.closed || this.signal?.aborted) {
+      await client.end().catch(() => undefined);
+      if (this.signal?.aborted) throw new CancelledError();
+      throw new ConnectorError("platform", "Postgres session is closed");
+    }
+    this.client = client;
+    this.broken = false;
+    this.detach = bindPgAbort(client, this.signal);
+    return client;
+  }
+
+  private async drop(client: pg.Client): Promise<void> {
+    this.detach?.();
+    this.detach = null;
+    if (this.client === client) this.client = null;
+    this.broken = false;
+    await client.end().catch(() => undefined);
+  }
+
+  async query<T extends pg.QueryResultRow = pg.QueryResultRow>(
+    text: string,
+    values: unknown[] = [],
+  ): Promise<pg.QueryResult<T>> {
+    for (let attempt = 0; ; attempt += 1) {
+      const client = await this.open();
+      try {
+        return await client.query<T>(text, values as never[]);
+      } catch (error) {
+        if (this.signal?.aborted) throw new CancelledError();
+        if (attempt === 0 && isPgConnectionLost(error)) {
+          this.broken = true;
+          await this.drop(client);
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    const client = this.client;
+    if (client) await this.drop(client);
+    this.detach?.();
+    this.detach = null;
+  }
 }
 
 export function quoteIdent(name: string): string {

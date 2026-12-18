@@ -428,6 +428,99 @@ describe("sync engine against real Postgres", () => {
     expect(data.full_refresh?.key).toBeUndefined();
   }, 120_000);
 
+  it("reconnects the source when Postgres drops the connection between batches", async () => {
+    const target = await connection("source-reconnect", "full_refresh", "append");
+    const total = Number(
+      (await env.db.query<{ n: string }>("select count(*)::text as n from src.items")).rows[0]?.n,
+    );
+    let terminated = 0;
+    let killedOnce = false;
+    const result = await runSync(
+      {
+        db: env.db,
+        secretBox: env.secretBox,
+        batchSize: 10,
+        prefetchBatches: 0,
+        hooks: {
+          afterBatch: async (info) => {
+            if (killedOnce || info.records === 0) return;
+            killedOnce = true;
+            const killed = await env.db.query<{ n: string }>(
+              `with killed as (
+                 select pg_terminate_backend(pid) as killed
+                 from pg_stat_activity
+                 where application_name = 'gasbyte-connector'
+                   and pid <> pg_backend_pid()
+                   and query ilike '%from "src"."items"%'
+               )
+               select count(*)::text as n from killed where killed`,
+            );
+            terminated = Number(killed.rows[0]?.n ?? 0);
+          },
+        },
+      },
+      fakeJob(target.bundle.connection.id, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(terminated).toBeGreaterThan(0);
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(total);
+    expect(await destCount(env, "items", target.schema)).toBe(total);
+  }, 120_000);
+
+  it("reconnects the destination when Postgres drops the connection between batches", async () => {
+    const target = await connection("destination-reconnect", "full_refresh", "append");
+    const total = Number(
+      (await env.db.query<{ n: string }>("select count(*)::text as n from src.items")).rows[0]?.n,
+    );
+    let terminated = 0;
+    let killedOnce = false;
+    const result = await runSync(
+      {
+        db: env.db,
+        secretBox: env.secretBox,
+        batchSize: 10,
+        prefetchBatches: 0,
+        hooks: {
+          afterBatch: async (info) => {
+            if (killedOnce || info.records === 0) return;
+            killedOnce = true;
+            const killed = await env.db.query<{ n: string }>(
+              `with killed as (
+                 select pg_terminate_backend(pid) as killed
+                 from pg_stat_activity
+                 where application_name = 'gasbyte-connector'
+                   and pid <> pg_backend_pid()
+                   and query ilike 'commit%'
+               )
+               select count(*)::text as n from killed where killed`,
+            );
+            terminated = Number(killed.rows[0]?.n ?? 0);
+            // Wait until the terminated backend is gone and the client has read
+            // the socket close before the next destination batch starts.
+            for (;;) {
+              const remaining = await env.db.query<{ n: string }>(
+                `select count(*)::text as n from pg_stat_activity
+                 where application_name = 'gasbyte-connector'
+                   and query ilike 'commit%'`,
+              );
+              if (Number(remaining.rows[0]?.n ?? 0) === 0) break;
+            }
+            const { promise, resolve: resume } = Promise.withResolvers<void>();
+            setImmediate(resume);
+            await promise;
+          },
+        },
+      },
+      fakeJob(target.bundle.connection.id, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(terminated).toBeGreaterThan(0);
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(total);
+    expect(await destCount(env, "items", target.schema)).toBe(total);
+  }, 120_000);
+
   it("reports progress against the remaining full-refresh records", async () => {
     const total = Number(
       (await env.db.query<{ n: string }>("select count(*)::text as n from src.items")).rows[0]?.n,
