@@ -187,6 +187,7 @@ describe("job cancellation", () => {
           workspaceId: env.workspace.id,
           connectionId,
           jobId: null,
+          destinationConnector: "destination-postgres",
           destinationConfig: { url: env.url, schema: "cancel_dest" },
           signal: controller.signal,
         },

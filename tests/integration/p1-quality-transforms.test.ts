@@ -232,6 +232,7 @@ describe("P1 quality and transforms", () => {
         workspaceId: env.workspace.id,
         connectionId: qualityBundle.connection.id,
         jobId: null,
+        destinationConnector: "destination-postgres",
         destinationConfig: { url: env.url, schema: "quality_dest" },
         signal: controller.signal,
       },
@@ -269,6 +270,7 @@ describe("P1 quality and transforms", () => {
           workspaceId: env.workspace.id,
           connectionId: qualityBundle.connection.id,
           jobId: null,
+          destinationConnector: "destination-postgres",
           destinationConfig: { url: env.url, schema: "quality_dest" },
           streams: [
             {
@@ -341,7 +343,7 @@ describe("P1 quality and transforms", () => {
     expect(await tableExists(env, "collision_dest", "items")).toBe(false);
   }, 120_000);
 
-  it("warns and skips transforms and quality for non-Postgres destinations", async () => {
+  it("warns and skips transforms and quality for unsupported destinations", async () => {
     const server = Bun.serve({
       port: 0,
       async fetch(request) {

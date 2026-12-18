@@ -4,12 +4,15 @@ import { createTransformRun, listEnabledTransformModels } from "../db/transform-
 import type { JsonObject } from "../core/types.ts";
 import { CancelledError, ConnectorError, isCancelled, publicError } from "../core/errors.ts";
 import { bindPgAbort, connectPg } from "../connectors/postgres/common.ts";
+import { openBigQueryPostLoadClient } from "../connectors/bigquery/post-load.ts";
 import { emitEventSafe } from "../db/event-repo.ts";
+import { supportsPostLoad } from "./post-load.ts";
 
 export interface TransformRunInput {
   workspaceId: string;
   connectionId: string;
   jobId: string | null;
+  destinationConnector: string;
   destinationConfig: JsonObject;
   signal?: AbortSignal;
   log?: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string) => void;
@@ -134,10 +137,140 @@ function orderModels(models: TransformModelRow[]): TransformModelRow[] {
   return ordered;
 }
 
+interface TransformExecutor {
+  run(sql: string): Promise<void>;
+  release(): Promise<void>;
+}
+
+async function acquireControlPlaneTransformLock(
+  db: Db,
+  connectionId: string,
+): Promise<{ release(): Promise<void> } | null> {
+  const client = await db.pool.connect();
+  const key = `gasbyte:transforms:${connectionId}`;
+  try {
+    const lock = await client.query<{ locked: boolean }>("select pg_try_advisory_lock(hashtext($1)) as locked", [key]);
+    if (!lock.rows[0]?.locked) {
+      client.release();
+      return null;
+    }
+  } catch (error) {
+    client.release();
+    throw error;
+  }
+  return {
+    async release() {
+      let destroy = false;
+      try {
+        await client.query("select pg_advisory_unlock(hashtext($1))", [key]);
+      } catch {
+        destroy = true;
+      }
+      client.release(destroy ? true : undefined);
+    },
+  };
+}
+
+async function openPostgresTransformExecutor(
+  input: TransformRunInput,
+  statementTimeoutMs: number,
+): Promise<TransformExecutor> {
+  const client = await connectPg(input.destinationConfig, { statementTimeoutMs });
+  const unbind = bindPgAbort(client, input.signal);
+  const lockKey = `gasbyte:transforms:${input.connectionId}`;
+  let locked = false;
+  try {
+    if (input.signal?.aborted) throw new CancelledError();
+    await client.query("select set_config('statement_timeout', $1, false)", [String(statementTimeoutMs)]);
+    if (input.signal?.aborted) throw new CancelledError();
+    const lock = await client.query<{ locked: boolean }>(
+      "select pg_try_advisory_lock(hashtext($1)) as locked",
+      [lockKey],
+    );
+    if (!lock.rows[0]?.locked) {
+      throw new ConnectorError("transient", "another transform run is already active for this connection");
+    }
+    locked = true;
+  } catch (error) {
+    unbind();
+    if (locked) {
+      await client.query("select pg_advisory_unlock(hashtext($1))", [lockKey]).catch(() => undefined);
+    }
+    await client.end().catch(() => undefined);
+    throw error;
+  }
+  return {
+    async run(sql) {
+      await client.query(sql);
+    },
+    async release() {
+      unbind();
+      if (locked) {
+        await client.query("select pg_advisory_unlock(hashtext($1))", [lockKey]).catch(() => undefined);
+      }
+      await client.end().catch(() => undefined);
+    },
+  };
+}
+
+async function openBigQueryTransformExecutor(
+  db: Db,
+  input: TransformRunInput,
+  statementTimeoutMs: number,
+): Promise<TransformExecutor> {
+  if (input.signal?.aborted) throw new CancelledError();
+  const lock = await acquireControlPlaneTransformLock(db, input.connectionId);
+  if (!lock) {
+    throw new ConnectorError("transient", "another transform run is already active for this connection");
+  }
+  try {
+    if (input.signal?.aborted) throw new CancelledError();
+    const client = openBigQueryPostLoadClient(input.destinationConfig);
+    return {
+      async run(sql) {
+        await client.query(sql, { signal: input.signal, timeoutMs: statementTimeoutMs });
+      },
+      async release() {
+        try {
+          await client.close();
+        } finally {
+          await lock.release();
+        }
+      },
+    };
+  } catch (error) {
+    await lock.release();
+    throw error;
+  }
+}
+
+async function openTransformExecutor(
+  deps: { db: Db },
+  input: TransformRunInput,
+  statementTimeoutMs: number,
+): Promise<TransformExecutor> {
+  if (input.destinationConnector === "destination-postgres") {
+    return openPostgresTransformExecutor(input, statementTimeoutMs);
+  }
+  if (input.destinationConnector === "destination-bigquery") {
+    return openBigQueryTransformExecutor(deps.db, input, statementTimeoutMs);
+  }
+  throw new ConnectorError(
+    "config",
+    `transforms are not supported for destination "${input.destinationConnector}"`,
+  );
+}
+
 export async function runTransforms(deps: { db: Db }, input: TransformRunInput): Promise<TransformRunSummary> {
   const models = await listEnabledTransformModels(deps.db, input.connectionId);
   if (models.length === 0) return { models: 0, succeeded: 0, failed: 0, skipped: 0, run: null };
   if (input.signal?.aborted) throw new CancelledError();
+  if (!supportsPostLoad(input.destinationConnector)) {
+    throw new ConnectorError(
+      "config",
+      `transforms are not supported for destination "${input.destinationConnector}"`,
+    );
+  }
 
   let ordered: TransformModelRow[];
   try {
@@ -184,21 +317,8 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
   const configuredTimeout = Number(process.env.GASBYTE_TRANSFORM_STATEMENT_TIMEOUT_MS ?? 300_000);
   const statementTimeoutMs =
     Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 300_000;
-  const client = await connectPg(input.destinationConfig, { statementTimeoutMs });
-  const unbind = bindPgAbort(client, input.signal);
-  let locked = false;
+  const executor = await openTransformExecutor(deps, input, statementTimeoutMs);
   try {
-    if (input.signal?.aborted) throw new CancelledError();
-    await client.query("select set_config('statement_timeout', $1, false)", [String(statementTimeoutMs)]);
-    if (input.signal?.aborted) throw new CancelledError();
-    const lock = await client.query<{ locked: boolean }>(
-      "select pg_try_advisory_lock(hashtext($1)) as locked",
-      [`gasbyte:transforms:${input.connectionId}`],
-    );
-    if (!lock.rows[0]?.locked) {
-      throw new ConnectorError("transient", "another transform run is already active for this connection");
-    }
-    locked = true;
     for (const model of ordered) {
       if (input.signal?.aborted) throw new CancelledError();
       const dependencyFailure = model.depends_on.find((dependency) => {
@@ -220,7 +340,7 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
       const modelStart = Date.now();
       try {
         assertSingleSqlStatement(model.sql);
-        await client.query(model.sql);
+        await executor.run(model.sql);
         if (input.signal?.aborted) throw new CancelledError();
         const durationMs = Date.now() - modelStart;
         succeeded += 1;
@@ -241,13 +361,7 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
     if (input.signal?.aborted) throw new CancelledError();
     throw error;
   } finally {
-    unbind();
-    if (locked) {
-      await client.query("select pg_advisory_unlock(hashtext($1))", [`gasbyte:transforms:${input.connectionId}`]).catch(
-        () => undefined,
-      );
-    }
-    await client.end().catch(() => undefined);
+    await executor.release().catch(() => undefined);
   }
 
   const status: TransformRunRow["status"] =

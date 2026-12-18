@@ -2,9 +2,27 @@ import type { Db } from "../db/client.ts";
 import type { QualityCheckRow, QualityResultRow } from "../db/quality-repo.ts";
 import { insertQualityResult, lastPassedAt, listEnabledQualityChecks } from "../db/quality-repo.ts";
 import type { JsonObject } from "../core/types.ts";
-import { CancelledError, isCancelled, publicError } from "../core/errors.ts";
-import { bindPgAbort, connectPg, qualified, quoteIdent } from "../connectors/postgres/common.ts";
+import { CancelledError, ConnectorError, isCancelled, publicError } from "../core/errors.ts";
+import {
+  bindPgAbort,
+  connectPg,
+  connectorStatementTimeoutMs,
+  qualified,
+  quoteIdent,
+} from "../connectors/postgres/common.ts";
 import { destinationTableName } from "../connectors/destination-postgres.ts";
+import { bigQueryValue } from "../connectors/bigquery/common.ts";
+import {
+  bigQueryDuplicateCountSql,
+  bigQueryDuplicateSampleSql,
+  bigQueryFreshnessSql,
+  bigQueryNullFractionSql,
+  bigQueryNullSampleSql,
+  bigQueryPostLoadTable,
+  bigQueryRowCountSql,
+  openBigQueryPostLoadClient,
+  type BigQueryPostLoadClient,
+} from "../connectors/bigquery/post-load.ts";
 import { emitEventSafe } from "../db/event-repo.ts";
 
 export interface QualityRunSummary {
@@ -19,6 +37,7 @@ export interface QualityRunInput {
   workspaceId: string;
   connectionId: string;
   jobId: string | null;
+  destinationConnector: string;
   destinationConfig: JsonObject;
   streams: Array<{ namespace: string; stream: string; columnRenames?: Record<string, string> }>;
   signal?: AbortSignal;
@@ -91,12 +110,28 @@ function passes(check: QualityCheckRow, observed: number | null): boolean {
   }
 }
 
-async function evaluate(
+interface QualityEvaluation {
+  status: "passed" | "failed";
+  observed: number | null;
+  message: string;
+  sample: unknown;
+}
+
+interface QualityBackend {
+  evaluate(
+    check: QualityCheckRow,
+    stream: { namespace: string; stream: string },
+    renames: Record<string, string>,
+  ): Promise<QualityEvaluation>;
+  close(): Promise<void>;
+}
+
+async function evaluatePostgres(
   client: Awaited<ReturnType<typeof connectPg>>,
   check: QualityCheckRow,
   table: string,
   renames: Record<string, string>,
-): Promise<{ status: "passed" | "failed"; observed: number | null; message: string; sample: unknown }> {
+): Promise<QualityEvaluation> {
   const active = activeClause();
   if (check.kind === "row_count") {
     const result = await client.query<{ value: number }>(`select count(*)::float8 as value from ${table} where ${active}`);
@@ -186,6 +221,131 @@ async function evaluate(
   };
 }
 
+function bigQueryNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const normalized = bigQueryValue(value);
+  if (normalized === null) return null;
+  const observed = Number(normalized);
+  return Number.isFinite(observed) ? observed : null;
+}
+
+function bigQuerySample(rows: Array<Record<string, unknown>>): unknown[] {
+  return rows.map((row) => {
+    const value = bigQueryValue(row.row);
+    if (typeof value === "string") {
+      try {
+        return JSON.parse(value) as unknown;
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  });
+}
+
+async function evaluateBigQuery(
+  client: BigQueryPostLoadClient,
+  config: JsonObject,
+  check: QualityCheckRow,
+  stream: { namespace: string; stream: string },
+  renames: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<QualityEvaluation> {
+  const table = bigQueryPostLoadTable(config, stream);
+  const options = { signal, timeoutMs: connectorStatementTimeoutMs() };
+
+  if (check.kind === "row_count") {
+    const rows = await client.query(bigQueryRowCountSql(table), options);
+    const observed = bigQueryNumber(rows[0]?.value) ?? 0;
+    const passed = passes(check, observed);
+    return {
+      status: passed ? "passed" : "failed",
+      observed,
+      message: passed ? `row_count ${observed}` : checkMessage(check, observed),
+      sample: null,
+    };
+  }
+
+  if (check.kind === "freshness") {
+    if (!check.column_name) throw new Error("freshness check requires a column");
+    const column = renames[check.column_name] ?? check.column_name;
+    const rows = await client.query(bigQueryFreshnessSql(table, column), options);
+    const observed = bigQueryNumber(rows[0]?.value);
+    const passed = passes(check, observed);
+    return {
+      status: passed ? "passed" : "failed",
+      observed,
+      message: passed ? `freshness ${observed?.toFixed(1)}s` : checkMessage(check, observed),
+      sample: null,
+    };
+  }
+
+  if (check.kind === "null_fraction") {
+    if (!check.column_name) throw new Error("null_fraction check requires a column");
+    const column = renames[check.column_name] ?? check.column_name;
+    const rows = await client.query(bigQueryNullFractionSql(table, column), options);
+    const observed = bigQueryNumber(rows[0]?.value);
+    const passed = passes(check, observed);
+    const sample = passed
+      ? null
+      : bigQuerySample(await client.query(bigQueryNullSampleSql(table, column), options));
+    return {
+      status: passed ? "passed" : "failed",
+      observed,
+      message: passed ? `null_fraction ${(observed! * 100).toFixed(2)}%` : checkMessage(check, observed),
+      sample,
+    };
+  }
+
+  const columns = columnsConfig(check, renames);
+  if (columns.length === 0) throw new Error("duplicate_count check requires at least one column");
+  const allowed = numberConfig(check.config, "max_duplicates") ?? 0;
+  const rows = await client.query(bigQueryDuplicateCountSql(table, columns, allowed), options);
+  const observed = bigQueryNumber(rows[0]?.value) ?? 0;
+  const passed = passes(check, observed);
+  const sample = passed
+    ? null
+    : bigQuerySample(await client.query(bigQueryDuplicateSampleSql(table, columns, allowed), options));
+  return {
+    status: passed ? "passed" : "failed",
+    observed,
+    message: passed ? `duplicate_count ${observed}` : checkMessage(check, observed),
+    sample,
+  };
+}
+
+async function openQualityBackend(input: QualityRunInput): Promise<QualityBackend> {
+  if (input.destinationConnector === "destination-postgres") {
+    const client = await connectPg(input.destinationConfig);
+    const unbind = bindPgAbort(client, input.signal);
+    return {
+      async evaluate(check, stream, renames) {
+        const table = destinationTableName(input.destinationConfig, stream);
+        return evaluatePostgres(client, check, qualified(table.schema, table.table), renames);
+      },
+      async close() {
+        unbind();
+        await client.end().catch(() => undefined);
+      },
+    };
+  }
+  if (input.destinationConnector === "destination-bigquery") {
+    const client = openBigQueryPostLoadClient(input.destinationConfig);
+    return {
+      async evaluate(check, stream, renames) {
+        return evaluateBigQuery(client, input.destinationConfig, check, stream, renames, input.signal);
+      },
+      async close() {
+        await client.close();
+      },
+    };
+  }
+  throw new ConnectorError(
+    "config",
+    `quality checks are not supported for destination "${input.destinationConnector}"`,
+  );
+}
+
 export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput): Promise<QualityRunSummary> {
   const renamesByStream = new Map<string, Record<string, string>>();
   for (const stream of input.streams) {
@@ -198,8 +358,7 @@ export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput
   if (checks.length === 0) return summary;
   if (input.signal?.aborted) throw new CancelledError();
 
-  const client = await connectPg(input.destinationConfig);
-  const unbind = bindPgAbort(client, input.signal);
+  const backend = await openQualityBackend(input);
   try {
     for (const check of checks) {
       if (input.signal?.aborted) throw new CancelledError();
@@ -212,11 +371,11 @@ export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput
       try {
         previousGood = await lastPassedAt(deps.db, check.id);
         if (input.signal?.aborted) throw new CancelledError();
-        const table = destinationTableName(input.destinationConfig, {
-          namespace: check.namespace,
-          stream: check.stream,
-        });
-        const result = await evaluate(client, check, qualified(table.schema, table.table), renames);
+        const result = await backend.evaluate(
+          check,
+          { namespace: check.namespace, stream: check.stream },
+          renames,
+        );
         if (input.signal?.aborted) throw new CancelledError();
         status = result.status;
         observed = result.observed;
@@ -279,8 +438,7 @@ export async function runQualityChecks(deps: QualityDeps, input: QualityRunInput
     }
     if (input.signal?.aborted) throw new CancelledError();
   } finally {
-    unbind();
-    await client.end().catch(() => undefined);
+    await backend.close().catch(() => undefined);
   }
   return summary;
 }

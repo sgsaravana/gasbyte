@@ -63,8 +63,10 @@ The core invariants across all phases:
 - CDC log-retention, slot/binlog, and privilege preflight with remediation text.
 - Source-to-destination type-mapping matrix for the supported pairs.
 - PII field hashing.
-- Data quality checks with thresholds, samples, alerts, and last-good timestamps.
-- Dependency-ordered SQL transform models with failure isolation.
+- Data quality checks with thresholds, samples, alerts, and last-good timestamps on Postgres and
+  BigQuery destinations.
+- Dependency-ordered SQL transform models with failure isolation on Postgres and BigQuery
+  destinations.
 - Derived lineage graph and optional lineage-event emission.
 - Per-connection usage and optional flat-rate cost reporting.
 - REST API, web UI, CLI, audit, encrypted secrets, backup/restore, metrics, and deployment packages.

@@ -49,8 +49,8 @@ smoke pass and a browser check of the column-configuration modal.**
 | Certification | Specification, connectivity, discovery, read, pagination termination, state-resume checks | `src/cdk/` |
 | State storage | Inline JSON under threshold; immutable content-addressed blob offload above it; file, S3, or GCS backend; snapshot backups include offloaded state | `src/db/repo.ts`, `src/runtime/blob-store.ts`, `src/runtime/backup.ts` |
 | Metrics | Prometheus-style exposition derived from jobs, attempts, and connections | `src/runtime/metrics.ts`, `src/api/server.ts` |
-| Data quality | Row count, freshness, null fraction, and duplicate count; selected-stream and column-rename mapping, thresholds, samples, last-good time, alerts, cancel/timeout support | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
-| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres-only gating, partial-run skip, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
+| Data quality | Row count, freshness, null fraction, and duplicate count against Postgres or BigQuery destinations; selected-stream and column-rename mapping, thresholds, samples, last-good time, alerts, cancel/timeout support | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
+| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres and BigQuery destination support, partial-run skip, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
 | Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
 | Event triggers | Durable outbox and single elected dispatcher with notification wakeups; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
 | API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, batched audit completions, throttled token touch, bounded inline connector work, lazy-loaded feature UI modules, SSE job logs, visibility-aware polling, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
@@ -171,15 +171,16 @@ smoke pass and a browser check of the column-configuration modal.**
   limit).
 - **Refresh.** A per-stream refresh truncates destination stream tables, deletes state, and enqueues a
   job; the next CDC run re-snapshots.
-- **Post-load order.** A successful sync against a Postgres destination runs enabled transform
-  models in dependency order, then enabled quality checks for the streams selected in that job. A
-  transform or quality failure is recorded and alerted but does not roll back loaded data or change
-  the job from successful. Other destination connectors log an explicit warning and skip post-load
-  SQL; transforms are also skipped for partial-stream runs. Both query with statement timeouts and
-  are interrupted on cancellation.
-- **Transforms.** Models are connection-scoped SQL executed one statement per model under a
-  per-connection advisory lock. Missing dependencies and cycles produce a failed run; a failed model
-  skips its dependents while independent models continue. Runs are manual or post-sync; no separate
+- **Post-load order.** A successful sync against a Postgres or BigQuery destination runs enabled
+  transform models in dependency order, then enabled quality checks for the streams selected in that
+  job. A transform or quality failure is recorded and alerted but does not roll back loaded data or
+  change the job from successful. Other destination connectors log an explicit warning and skip
+  post-load SQL; transforms are also skipped for partial-stream runs. Both query with statement/job
+  timeouts and are interrupted on cancellation, canceling active BigQuery jobs.
+- **Transforms.** Models are connection-scoped SQL in the destination dialect executed one statement
+  per model under a per-connection advisory lock. BigQuery queries use the destination dataset as
+  their default dataset. Missing dependencies and cycles produce a failed run; a failed model skips
+  its dependents while independent models continue. Runs are manual or post-sync; no separate
   transform scheduler exists yet.
 - **Quality.** Checks query the destination typed table, excluding soft-deleted rows by default.
   Checks are filtered to the job's selected streams, and configured column names follow the

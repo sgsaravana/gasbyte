@@ -1,7 +1,7 @@
 # Gasbyte v1 scope decisions
 
 **Status:** accepted 2026-12-03; amended 2026-12-07 for S3/GCS destinations; amended 2026-12-08 for
-the HA verification scope
+the HA verification scope; amended 2026-12-18 for BigQuery post-load support
 **Owner:** Maintainer  
 **Checklist:** [`STABLE_RELEASE_CHECKLIST.md`](archive/STABLE_RELEASE_CHECKLIST.md)
 
@@ -9,7 +9,7 @@ the HA verification scope
 
 | Area | Decision |
 |---|---|
-| Support matrix | Sources: Postgres, MySQL, BigQuery, HTTP, Typeform, Singer, and custom declarative connectors. Destinations: Postgres, MySQL, BigQuery, S3, and GCS. CDC: Postgres only. Quality checks and SQL transforms: Postgres destination only. |
+| Support matrix | Sources: Postgres, MySQL, BigQuery, HTTP, Typeform, Singer, and custom declarative connectors. Destinations: Postgres, MySQL, BigQuery, S3, and GCS. CDC: Postgres only. Quality checks and SQL transforms: Postgres and BigQuery destinations. |
 | Workspace model | Single workspace per deployment. Multi-tenant isolation is post-1.0; run separate deployments for separate workspaces. |
 | High availability | v1 ships the HA mechanisms (API readiness/drain, worker lease fencing, scheduler advisory-lock failover), verified at process level with real Postgres processes and by single-replica rolling restarts on a cluster. Multi-replica failover on a cluster is not yet verified: it is an accepted deferral, to be confirmed by the maintainer on the first production deployment. Until then the verified chart configuration is one replica per component; higher counts are supported by design but unverified on a cluster. |
 | Throughput | Re-baseline the v1 target to the measured ~26k rows/s for 100k rows in the reference environment. Publish batch-size and memory guidance; remove the stale 100k claim. |
