@@ -152,7 +152,9 @@ describe("Typeform source", () => {
         const formMatch = /^\/forms\/([^/]+)$/.exec(url.pathname);
         if (formMatch) {
           const form = forms.find((candidate) => candidate.id === formMatch[1]);
-          if (!form) return new Response("not found", { status: 404 });
+          if (!form) {
+            return Response.json({ code: "NOT_EXISTING_ID", description: "None" }, { status: 404 });
+          }
           return Response.json(form);
         }
 
@@ -234,6 +236,19 @@ describe("Typeform source", () => {
     expect(requests.every((request) => /^GET \/forms\/form-[ab](\?|$)/.test(request))).toBe(true);
   });
 
+  it("extracts form ids from admin panel URLs", async () => {
+    const catalog = await sourceTypeform.discover(
+      config({
+        form_ids: [
+          "https://admin.typeform.com/form/form-a/results#responses",
+          "https://admin.typeform.com/form/form-b/create",
+        ],
+      }),
+    );
+    expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-a", "form-b"]);
+    expect(requests.every((request) => /^GET \/forms\/form-[ab](\?|$)/.test(request))).toBe(true);
+  });
+
   it("normalizes a base URL that points at the forms endpoint", async () => {
     const catalog = await sourceTypeform.discover(config({ base_url: `${baseUrl}/forms` }));
     expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-a", "form-b"]);
@@ -245,11 +260,28 @@ describe("Typeform source", () => {
     ).rejects.toThrow(/invalid Typeform form identifier/);
   });
 
+  it("rejects a Typeform form URL used as the API base URL", async () => {
+    const failed = await sourceTypeform.check(
+      config({ base_url: "https://admin.typeform.com/form/form-a/results" }),
+    );
+    expect(failed.status).toBe("FAILED");
+    expect(failed.message).toMatch(/API base URL/);
+  });
+
   it("fails the check when a configured form is missing", async () => {
     const failed = await sourceTypeform.check(config({ form_ids: ["missing-form"] }));
     expect(failed.status).toBe("FAILED");
     expect(failed.message).toContain("missing-form");
     expect(failed.message).toContain("404");
+    expect(failed.message).toContain("NOT_EXISTING_ID");
+    expect(failed.message).toContain(`${baseUrl}/forms/missing-form`);
+  });
+
+  it("validates every configured form during check", async () => {
+    const failed = await sourceTypeform.check(config({ form_ids: ["form-a", "missing-form"] }));
+    expect(failed.status).toBe("FAILED");
+    expect(failed.message).toContain("missing-form");
+    expect(requests).toEqual(["GET /forms/form-a", "GET /forms/missing-form"]);
   });
 
   it("pages a full refresh and flattens answers", async () => {
