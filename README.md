@@ -92,9 +92,10 @@ and event triggers.
 - Checks run after a successful sync and on demand, only for the streams selected in that job, and
   follow destination column renames.
 - SQL transform models scoped to a connection, with declared dependencies and topological execution.
-  Transforms run only for Postgres destinations and are skipped on partial-stream syncs.
+  Transforms run for Postgres and BigQuery destinations and are skipped on partial-stream syncs.
 - Quality checks and transforms query with statement timeouts and are interrupted on cancel; other
-  destination types log an explicit skip instead of failing silently.
+  destination types log an explicit skip instead of failing silently. Transform SQL uses the
+  destination dialect; BigQuery jobs run in the configured project and dataset by default.
 - Independent models continue after failure; dependents are skipped.
 - Transform and quality failures are recorded separately and do not roll back committed data.
 
@@ -296,8 +297,8 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_REAPER_INTERVAL_MS` | `30000` | Expired-lease reaper maintenance interval |
 | `GASBYTE_SCHEMA_CHECK_SECONDS` | `86400` | Pre-sync schema discovery interval |
 | `GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK` | `false` | Allow HTTP/declarative/Typeform connectors to reach loopback, private, link-local, and metadata addresses |
-| `GASBYTE_CONNECTOR_STATEMENT_TIMEOUT_MS` | `300000` | Per-query timeout for Postgres/MySQL connectors, destinations, and quality checks |
-| `GASBYTE_TRANSFORM_STATEMENT_TIMEOUT_MS` | `300000` | Per-session statement timeout for SQL transform models |
+| `GASBYTE_CONNECTOR_STATEMENT_TIMEOUT_MS` | `300000` | Per-query timeout for Postgres/MySQL connectors, destinations, BigQuery jobs, and quality checks |
+| `GASBYTE_TRANSFORM_STATEMENT_TIMEOUT_MS` | `300000` | Per-query timeout for SQL transform models |
 | `GASBYTE_SCHEDULER_INTERVAL_MS` | `15000` | Scheduler pass interval |
 | `GASBYTE_SCHEDULE_GRACE_SECONDS` | `300` | Missed-run skip threshold |
 | `GASBYTE_COST_PER_GB` | `0` | Optional flat rate for usage estimates |
@@ -555,9 +556,9 @@ production UI build passes. The benchmark harness reports 26k–49k rows/s for 1
   `bun run verify:ha-process`.
 - Change data capture supports Postgres logical replication and MySQL/MariaDB row-based binlog
   replication; additional engines and replay from an arbitrary position remain future work.
-- SQL transforms and quality checks currently target the Postgres destination and run after a sync or
-  on demand; other destinations log an explicit skip. Transforms are skipped for partial-stream
-  runs; quality checks apply only to the streams selected in that job.
+- SQL transforms and quality checks target the Postgres and BigQuery destinations and run after a
+  sync or on demand; other destinations log an explicit skip. Transforms are skipped for
+  partial-stream runs; quality checks apply only to the streams selected in that job.
 - Event-trigger email/SMTP and message-broker sinks are not implemented. Delivery is at least once
   with no strict ordering guarantee; consumers should deduplicate by event ID. Inbound webhooks start
   a sync but do not accept record payloads.

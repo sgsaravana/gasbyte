@@ -106,7 +106,8 @@ semantics, and first-class operator controls.
 
 ### 6.5 Data quality
 
-- Define row-count, freshness, null-fraction, and duplicate-count checks on destination streams.
+- Define row-count, freshness, null-fraction, and duplicate-count checks on Postgres and BigQuery
+  destination streams.
 - Configure thresholds and fail closed on SQL or missing-column errors.
 - Store observed values, messages, sample rows, and the previous passing timestamp.
 - Run enabled checks after a successful sync and on demand.
@@ -116,7 +117,8 @@ semantics, and first-class operator controls.
 
 - Define named SQL models scoped to a connection.
 - Declare dependencies between models.
-- Execute in topological order against the destination.
+- Execute in topological order against Postgres or BigQuery destinations in the destination SQL
+  dialect.
 - Continue independent models after a failure; skip dependents of failed models.
 - Expose manual runs and run after successful syncs.
 - Record per-model status, duration, and failure text.

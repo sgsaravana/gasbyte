@@ -36,6 +36,7 @@ import { assertCdcStreamCount, resolveStreamConcurrency } from "./connection-bud
 import type { BlobStore } from "./blob-store.ts";
 import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
 import { runTransforms, type TransformRunSummary } from "./transforms.ts";
+import { supportsPostLoad, unsupportedPostLoadMessage } from "./post-load.ts";
 
 export interface SyncProgress {
   /** Records committed to the destination by this attempt. */
@@ -430,13 +431,10 @@ export async function runSync(
     if (failedError) throw failedError;
     if (signal.aborted) throw new CancelledError();
 
-    const postgresDestination = bundle.destination.connector === "destination-postgres";
+    const postLoadSupported = supportsPostLoad(bundle.destination.connector);
     let transformations: TransformRunSummary | undefined;
-    if (!postgresDestination) {
-      send(
-        "WARN",
-        `transforms skipped: destination "${bundle.destination.connector}" is not supported (requires destination-postgres)`,
-      );
+    if (!postLoadSupported) {
+      send("WARN", unsupportedPostLoadMessage("transforms", bundle.destination.connector));
     } else if (partialStreamRun) {
       send("WARN", "transforms skipped: partial stream selection");
     } else {
@@ -447,6 +445,7 @@ export async function runSync(
             workspaceId: job.workspace_id,
             connectionId: bundle.connection.id,
             jobId: job.id,
+            destinationConnector: bundle.destination.connector,
             destinationConfig: resolved.destinationConfig,
             signal,
             log: send,
@@ -468,11 +467,8 @@ export async function runSync(
     if (signal.aborted) throw new CancelledError();
 
     let quality: QualityRunSummary | undefined;
-    if (!postgresDestination) {
-      send(
-        "WARN",
-        `quality checks skipped: destination "${bundle.destination.connector}" is not supported (requires destination-postgres)`,
-      );
+    if (!postLoadSupported) {
+      send("WARN", unsupportedPostLoadMessage("quality checks", bundle.destination.connector));
     } else {
       try {
         quality = await runQualityChecks(
@@ -481,6 +477,7 @@ export async function runSync(
             workspaceId: job.workspace_id,
             connectionId: bundle.connection.id,
             jobId: job.id,
+            destinationConnector: bundle.destination.connector,
             destinationConfig: resolved.destinationConfig,
             streams: selected.map((row) => ({
               namespace: row.namespace,
