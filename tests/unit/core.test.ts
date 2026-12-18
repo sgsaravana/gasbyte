@@ -12,7 +12,7 @@ import {
   validateConfiguredStream,
 } from "../../src/core/catalog.ts";
 import { toJsonValue, stableHash } from "../../src/core/json.ts";
-import { ConnectorError } from "../../src/core/errors.ts";
+import { classifyError, ConnectorError } from "../../src/core/errors.ts";
 import { decodeMessage, encodeMessage, decodeMessages } from "../../src/protocol/messages.ts";
 import type { Catalog, ConfiguredStream, StreamSchema } from "../../src/core/types.ts";
 
@@ -63,6 +63,28 @@ describe("secret box", () => {
 
   it("collects candidate secret values", () => {
     expect(collectSecretValues({ url: "secret://db", nested: { x: "plain" } })).toEqual(["plain"]);
+  });
+});
+
+describe("error classification", () => {
+  it("treats Postgres client connection loss as transient and retryable", () => {
+    for (const message of [
+      "Client has encountered a connection error and is not queryable",
+      "Client was closed and is not queryable",
+      "Connection terminated unexpectedly",
+      "terminating connection due to administrator command",
+    ]) {
+      expect(classifyError(new Error(message))).toEqual({
+        errorClass: "transient",
+        retryable: true,
+        message,
+      });
+    }
+  });
+
+  it("keeps authentication failures non-retryable", () => {
+    const error = Object.assign(new Error("password authentication failed"), { code: "28P01" });
+    expect(classifyError(error)).toMatchObject({ errorClass: "config", retryable: false });
   });
 });
 

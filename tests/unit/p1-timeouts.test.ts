@@ -3,6 +3,7 @@ import {
   bindPgAbort,
   connectorStatementTimeoutMs as pgStatementTimeoutMs,
   DEFAULT_CONNECTOR_STATEMENT_TIMEOUT_MS,
+  isPgConnectionLost,
 } from "../../src/connectors/postgres/common.ts";
 import {
   connectorStatementTimeoutMs as mysqlStatementTimeoutMs,
@@ -21,6 +22,21 @@ describe("connector statement timeouts", () => {
       expect(parse("Infinity")).toBe(300_000);
       expect(parse("999999999999")).toBe(2_147_483_647);
     }
+  });
+});
+
+describe("isPgConnectionLost", () => {
+  it("recognizes pg client and socket connection failures", () => {
+    expect(isPgConnectionLost(new Error("Client has encountered a connection error and is not queryable"))).toBe(true);
+    expect(isPgConnectionLost(new Error("Connection terminated unexpectedly"))).toBe(true);
+    expect(isPgConnectionLost(Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }))).toBe(true);
+    expect(isPgConnectionLost(Object.assign(new Error("terminating connection"), { code: "57P01" }))).toBe(true);
+  });
+
+  it("does not treat query timeouts as lost connections", () => {
+    expect(isPgConnectionLost(new Error("Query read timeout"))).toBe(false);
+    expect(isPgConnectionLost(new Error("canceling statement due to statement timeout"))).toBe(false);
+    expect(isPgConnectionLost(new Error("syntax error at or near"))).toBe(false);
   });
 });
 
