@@ -121,24 +121,24 @@ function normalizeFormId(value: string): string {
 }
 
 function extractFormId(pathname: string): string {
-  const segments = pathname.split("/").filter(Boolean);
-  if (segments.length === 0) return "";
-  for (const marker of ["to", "forms"]) {
-    const index = segments.lastIndexOf(marker);
-    if (index >= 0 && index + 1 < segments.length) {
+  const segments = pathname
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => {
       try {
-        return decodeURIComponent(segments[index + 1]!);
+        return decodeURIComponent(segment);
       } catch {
-        return "";
+        return segment;
       }
-    }
+    });
+  if (segments.length === 0) return "";
+  // Public form URLs use /to/<id>, API paths use /forms/<id>, and the admin panel
+  // uses /form/<id>/... (for example /form/<id>/results#responses).
+  for (const marker of ["to", "forms", "form"]) {
+    const index = segments.findIndex((segment) => segment.toLowerCase() === marker);
+    if (index >= 0 && index + 1 < segments.length) return segments[index + 1]!;
   }
-  const last = segments[segments.length - 1]!;
-  try {
-    return decodeURIComponent(last);
-  } catch {
-    return "";
-  }
+  return segments[segments.length - 1]!;
 }
 
 function normalizeFormIds(values: string[]): string[] {
@@ -158,6 +158,21 @@ function normalizeFormIds(values: string[]): string[] {
 
 function normalizeBaseUrl(value: string): string {
   const url = new URL(value);
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new ConnectorError("config", `base_url must use http or https: "${value}"`);
+  }
+  const hostname = url.hostname.toLowerCase();
+  if (TYPEFORM_API_HOSTS[hostname] === true) {
+    // The API base URL is the origin; paths such as /forms, /forms/<id>, or
+    // /forms/<id>/responses pasted from the docs or a request are not part of it.
+    return `https://${url.host}`;
+  }
+  if (hostname === "typeform.com" || hostname.endsWith(".typeform.com")) {
+    throw new ConnectorError(
+      "config",
+      `base_url "${value}" is a Typeform form or admin URL, not the API base URL. Use ${DEFAULT_BASE_URL} (or the EU API host) and put the form ID or URL in form_ids.`,
+    );
+  }
   let path = url.pathname.replace(/\/+$/, "");
   // A base URL pasted from the API reference often ends in /forms; appending /forms to
   // that would request /forms/forms and 404.
@@ -468,21 +483,27 @@ function createThrottle(intervalMs: number): Throttle {
 }
 
 class TypeformNotFoundError extends ConnectorError {
-  constructor(resourcePath: string, detail: string) {
+  readonly detail: string;
+
+  constructor(url: URL, detail: string) {
+    const location = `${url.origin}${url.pathname}`;
     super(
       "config",
       detail
-        ? `Typeform resource not found (HTTP 404): ${resourcePath} (${detail})`
-        : `Typeform resource not found (HTTP 404): ${resourcePath}`,
+        ? `Typeform resource not found (HTTP 404): ${location} (${detail})`
+        : `Typeform resource not found (HTTP 404): ${location}`,
     );
+    this.detail = detail;
   }
 }
 
 class TypeformFormNotFoundError extends ConnectorError {
-  constructor(formId: string) {
+  constructor(formId: string, url: URL, detail: string) {
+    const location = `${url.origin}${url.pathname}`;
+    const diagnostic = detail ? ` Request: ${location} (${detail}).` : ` Request: ${location}.`;
     super(
       "config",
-      `Typeform form "${formId}" was not found (HTTP 404). Confirm the form ID or URL (for example https://form.typeform.com/to/u6nXL7) and that the token can access it.`,
+      `Typeform form "${formId}" was not found (HTTP 404). Confirm the form ID or URL (for example https://form.typeform.com/to/u6nXL7) and that the token can access it. The token's Typeform user must also have access to the form's workspace.${diagnostic}`,
     );
   }
 }
@@ -551,7 +572,7 @@ async function requestJson(
       );
     }
     if (response.status === 404) {
-      throw new TypeformNotFoundError(url.pathname, await responseText(response));
+      throw new TypeformNotFoundError(url, await responseText(response));
     }
     if (response.status === 429 || response.status >= 500) {
       lastError = new Error(`HTTP ${response.status} for ${url.pathname}`);
@@ -613,7 +634,7 @@ async function getForm(
   try {
     payload = await requestJson(url, config, ctx, throttle);
   } catch (error) {
-    if (error instanceof TypeformNotFoundError) throw new TypeformFormNotFoundError(id);
+    if (error instanceof TypeformNotFoundError) throw new TypeformFormNotFoundError(id, url, error.detail);
     throw error;
   }
   const form = parseForm(payload, id);
@@ -628,9 +649,11 @@ async function check(config: JsonObject): Promise<CheckResult> {
     const throttle = createThrottle(parsed.request_interval_ms);
     const ctx: ConnectorContext = { signal: controller.signal, logger: () => {}, batchSize: 1 };
     if (parsed.form_ids.length > 0) {
-      // Validate a configured form ID/URL as well as the token so misconfiguration
+      // Validate every configured form ID/URL as well as the token so misconfiguration
       // surfaces during source setup instead of during stream discovery.
-      await getForm(parsed, parsed.form_ids[0]!, ctx, throttle);
+      for (const id of parsed.form_ids) {
+        await getForm(parsed, id, ctx, throttle);
+      }
       return { status: "SUCCEEDED", message: "connection succeeded" };
     }
     const url = apiUrl(parsed, "/forms");
