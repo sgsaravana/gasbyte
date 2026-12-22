@@ -75,6 +75,39 @@ describe("queue lease fencing and maintenance primitives", () => {
     expect(events.rows).toHaveLength(1);
   });
 
+  it("uses GASBYTE_JOB_LEASE_SECONDS for claims and heartbeats", async () => {
+    const previous = process.env.GASBYTE_JOB_LEASE_SECONDS;
+    process.env.GASBYTE_JOB_LEASE_SECONDS = "300";
+    try {
+      const { job } = await enqueueJob(env.db, env.workspace.id, connectionId);
+      const claimed = await claimJob(env.db);
+      expect(claimed?.id).toBe(job.id);
+      const claimedLease = await env.db.query<{ seconds: number }>(
+        `select extract(epoch from (lease_expires_at - now()))::double precision as seconds
+         from jobs where id = $1`,
+        [job.id],
+      );
+      expect(Number(claimedLease.rows[0]?.seconds)).toBeGreaterThan(200);
+      expect(Number(claimedLease.rows[0]?.seconds)).toBeLessThanOrEqual(300);
+
+      await env.db.query(
+        "update jobs set lease_expires_at = now() + interval '10 seconds' where id = $1",
+        [job.id],
+      );
+      expect(await heartbeat(env.db, job.id, claimed!.attempts, claimed!.lease_id!)).toBe(true);
+      const renewedLease = await env.db.query<{ seconds: number }>(
+        `select extract(epoch from (lease_expires_at - now()))::double precision as seconds
+         from jobs where id = $1`,
+        [job.id],
+      );
+      expect(Number(renewedLease.rows[0]?.seconds)).toBeGreaterThan(200);
+      expect(Number(renewedLease.rows[0]?.seconds)).toBeLessThanOrEqual(300);
+    } finally {
+      if (previous === undefined) delete process.env.GASBYTE_JOB_LEASE_SECONDS;
+      else process.env.GASBYTE_JOB_LEASE_SECONDS = previous;
+    }
+  });
+
   it("rejects writes from a stale lease and accepts the current owner", async () => {
     const { job } = await enqueueJob(env.db, env.workspace.id, connectionId);
     const claimed = await claimJob(env.db);

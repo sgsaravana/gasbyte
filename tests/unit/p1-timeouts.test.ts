@@ -8,6 +8,7 @@ import {
 import {
   connectorStatementTimeoutMs as mysqlStatementTimeoutMs,
 } from "../../src/connectors/mysql/common.ts";
+import { jobLeaseSeconds, LEASE_SECONDS } from "../../src/db/queue.ts";
 
 describe("connector statement timeouts", () => {
   it("defaults to five minutes and parses finite positive values", () => {
@@ -22,6 +23,21 @@ describe("connector statement timeouts", () => {
       expect(parse("Infinity")).toBe(300_000);
       expect(parse("999999999999")).toBe(2_147_483_647);
     }
+  });
+});
+
+describe("job lease duration", () => {
+  it("defaults to 90 seconds and honors a valid environment override", () => {
+    expect(LEASE_SECONDS).toBe(90);
+    expect(jobLeaseSeconds(undefined)).toBe(90);
+    expect(jobLeaseSeconds("")).toBe(90);
+    expect(jobLeaseSeconds("300")).toBe(300);
+    expect(jobLeaseSeconds("300.9")).toBe(300);
+    expect(jobLeaseSeconds("0")).toBe(90);
+    expect(jobLeaseSeconds("-5")).toBe(90);
+    expect(jobLeaseSeconds("not-a-number")).toBe(90);
+    expect(jobLeaseSeconds("Infinity")).toBe(90);
+    expect(jobLeaseSeconds("999999999999")).toBe(86_400);
   });
 });
 

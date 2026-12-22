@@ -78,7 +78,9 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
 - **Queue fairness and leases.** Manual and retry jobs outrank scheduled jobs. Claim order is
   priority, visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly; the
   depth query is bounded by the configured limit and enqueue decisions serialize per connection via
-  a two-key advisory lock. Each claim issues a fresh `lease_id`; heartbeat, progress, state,
+  a two-key advisory lock. The job lease defaults to 90 seconds and is configurable with
+  `GASBYTE_JOB_LEASE_SECONDS` (max 86400); heartbeats renew at one third of the lease, capped at
+  15 seconds. Each claim issues a fresh `lease_id`; heartbeat, progress, state,
   completion, retry, and attempt writes require the current attempt and lease. Heartbeat errors
   abort the attempt without terminal ownership writes. Pending jobs cancel immediately;
   claimed/running jobs cancel cooperatively via `gasbyte_job_cancel` notification with a heartbeat

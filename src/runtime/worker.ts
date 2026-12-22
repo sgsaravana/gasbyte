@@ -14,6 +14,7 @@ import {
   finishJob,
   heartbeatStatus,
   isCancelRequested,
+  jobLeaseSeconds,
   markRunningWithStart,
   reapExpiredLeases,
   scheduleRetry,
@@ -162,6 +163,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
     timedOut = true;
     controller.abort();
   }, Math.min(timeoutSeconds * 1000, 2_147_483_647));
+  const heartbeatMs = Math.max(1_000, Math.min(15_000, Math.floor((jobLeaseSeconds() * 1_000) / 3)));
   const heartbeatTimer = setInterval(() => {
     void heartbeatStatus(deps.db, job.id, job.attempts, leaseId)
       .then((status) => {
@@ -184,7 +186,7 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
           }),
         );
       });
-  }, 15_000);
+  }, heartbeatMs);
   let unsubscribeCancel: (() => void) | null = null;
   if (deps.notifications) {
     unsubscribeCancel = deps.notifications.on(NOTIFY_CHANNELS.cancel, (payload) => {

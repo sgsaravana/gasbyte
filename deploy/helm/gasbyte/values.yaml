@@ -19,6 +19,8 @@ worker:
   streamConcurrency: 8
   # Idle fallback when LISTEN/NOTIFY is unavailable; job wakeups are immediate.
   pollMs: 30000
+  # Job lease duration in seconds; heartbeats renew at one third of this, capped at 15s.
+  leaseSeconds: 90
   logRetentionDays: 14
   # Workers finish their current job; expired leases are recovered by a peer.
   terminationGraceSeconds: 300
