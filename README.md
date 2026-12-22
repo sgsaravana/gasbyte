@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.4.2`. The automated suite has 445 tests across 59 files; 412 pass locally and 33 environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured. It includes a three-process end-to-end smoke path and a production UI build.
+**Status:** `1.4.3`. The automated suite, three-process end-to-end smoke path, and production UI build cover the release gates; environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured.
 
 ---
 
@@ -30,6 +30,9 @@ and event triggers.
   runs restart from the beginning. Schema evolution after a stream has started adds columns without
   re-truncating overwrite tables, and selected streams that resolve to the same destination
   table/prefix are rejected before any truncate or write.
+- Postgres connection recovery: dropped source or destination connections between batches are
+  classified as transient/retryable, read-only source sessions reconnect and retry queries on a
+  fresh connection, and idle client errors do not crash the worker.
 - Change data capture: Postgres logical replication and MySQL/MariaDB row-based binlog replication.
   Consistent snapshot handoff, bounded streaming runs, commit-ordered cursor advancement, delete
   policies, additive schema changes, and lag reporting. CDC requires a deduplicated write mode;

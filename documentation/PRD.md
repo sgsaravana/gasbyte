@@ -1,6 +1,6 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.4.2
+**Version:** 1.4.3
 **Status:** implemented through the current add-on slice
 **License:** Apache-2.0
 
@@ -189,7 +189,7 @@ semantics, and first-class operator controls.
 
 ## 9. Release policy
 
-Versions are semantic; `1.0.0` is the first stable release and `1.2.0` is the current
+Versions are semantic; `1.0.0` is the first stable release and `1.4.3` is the current
 backward-compatible feature release. A release requires:
 
 1. type checking;
@@ -201,9 +201,10 @@ backward-compatible feature release. A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.4.2` build passes the above gates with 445 automated tests across 59 files (412 pass
-locally; 33 environment-backed tests run in CI). It implements batch and CDC ingestion for the
-relational path, per-stream column selection and destination renaming, quality checks, SQL
-transforms, lineage, usage reporting, and event triggers with inbound webhooks. The remaining scope
+The `1.4.3` release adds BigQuery post-load transforms and quality checks, Postgres connection
+recovery after dropped connections between batches, and Typeform admin URL and form-not-found
+diagnostics. It implements batch and CDC ingestion for the relational path, per-stream column
+selection and destination renaming, quality checks, SQL transforms, lineage, usage reporting, and
+event triggers with inbound webhooks. Verification is pending on tag `v1.4.3`; the remaining scope
 is tracked in [`PLAN.md`](PLAN.md) and the active gates in
 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

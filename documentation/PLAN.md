@@ -1,8 +1,8 @@
 # Gasbyte — Project Plan and Roadmap
 
-**Current version:** 1.4.2
+**Current version:** 1.4.3
 
-**Current status:** 1.2.0 advanced stream-column configuration release; final tag and publish pending
+**Current status:** 1.4.3 release prepared; tag, CI verification, and image publication pending
 
 **Requirements:** [`PRD.md`](PRD.md)
 
@@ -33,9 +33,19 @@ The core invariants across all phases:
 | P5 | Change data capture and schema evolution | Partial | Postgres logical replication and MySQL/MariaDB binlog CDC delivered; snapshot handoff, deletes, additive schema evolution, PII hashing, lag metrics |
 | P6 | Platform add-ons | Partial | Quality checks, dependency-ordered SQL transforms, lineage, usage reporting, event triggers |
 
-## 3. Current release — 1.4.2
+## 3. Current release — 1.4.3
 
 ### Delivered
+
+- BigQuery post-load transforms and quality checks: SQL transform models and quality checks run
+  against Postgres or BigQuery destinations in the destination dialect, with BigQuery default
+  project/dataset resolution, job timeouts, and cancellation.
+- Postgres connection recovery: dropped source and destination connections between batches are
+  classified as transient and retryable; read-only source sessions reconnect and retry queries on a
+  fresh connection, and idle client errors no longer crash the worker.
+- Typeform setup diagnostics: admin panel form URLs resolve to form IDs, API base URLs are
+  normalized and validated, every configured form ID is checked, and form-not-found errors include
+  the request URL and token workspace access guidance.
 
 - Advanced per-stream column configuration: an advanced UI modal lists every source column with all
   columns selected by default, lets operators deselect columns to skip, and lets them rename any
@@ -75,13 +85,13 @@ The core invariants across all phases:
 
 | Gate | Result |
 |---|---|
-| Type check | clean |
-| Automated suite | 344 tests across 40 files; 314 pass locally, 30 need live database services and run in CI |
-| End-to-end smoke | pass |
-| Production UI build | pass |
-| Deployment manifest parse | pass |
-| Documentation links | pass |
-| Version references | pass (`node scripts/verify.mjs` at `1.2.0`) |
+| Type check | pending CI on tag `v1.4.3` |
+| Automated suite | pending CI on tag `v1.4.3` |
+| End-to-end smoke | pending CI on tag `v1.4.3` |
+| Production UI build | pending CI on tag `v1.4.3` |
+| Deployment manifest parse | pending CI on tag `v1.4.3` |
+| Documentation links | pending CI on tag `v1.4.3` |
+| Version references | pending CI on tag `v1.4.3` |
 
 The current validation environment has no container daemon, cluster, external identity provider, or
 streaming service. Browser checks use the local demo app. Cluster, SSO, and published-image surfaces
