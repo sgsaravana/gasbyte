@@ -1,33 +1,28 @@
-# Gasbyte 1.4.3 release checklist
+# Gasbyte 1.4.4 release checklist
 
 - **Status:** Release workflow completed verification and image publication; documentation updated
-- **Release:** `1.4.3`
-- **Tag:** `v1.4.3`
-- **Base:** `main` at `ef1fa5e` (tag `v1.4.3`)
+- **Release:** `1.4.4`
+- **Tag:** `v1.4.4`
+- **Base:** `main` at `c6c12d7` (tag `v1.4.4`)
 - **Last reviewed:** 2026-12-22
-- **Previous release:** `v1.4.2`
-- **Release notes:** [`releases/1.4.3.md`](releases/1.4.3.md)
-- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.4.3>
+- **Previous release:** `v1.4.3`
+- **Release notes:** [`releases/1.4.4.md`](releases/1.4.4.md)
+- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.4.4>
 
 ## 1. Release scope
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
 
 ## What's Changed
-### Fixes
-* fix(typeform): resolve admin URLs and diagnose form 404s by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/138
-* Support BigQuery post-load transforms and quality checks by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/139
-* fix(postgres): reconnect dropped connections and retry them by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/140
-### Maintenance
-* chore: prepare 1.4.3 release by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/141
-* fix(docs): restore PRD version marker for release script by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/142
+### Features
+* feat(worker): make job lease duration configurable by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/143
 
 
-**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.4.2...v1.4.3
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.4.3...v1.4.4
 
 ## 2. Pre-tag gates
 
-The reusable CI workflow passed on `v1.4.3` before this release image was published.
+The reusable CI workflow passed on `v1.4.4` before this release image was published.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -50,12 +45,12 @@ Browser UI, cluster, SSO, and published-image smoke checks are not automated by 
 
 ## 4. Rollback notes
 
-Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.2`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
+Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.3`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
 
 ## 5. Release steps
 
 - [x] Merge the release scope to `main`
-- [x] Tag `v1.4.3` and pass CI verification
+- [x] Tag `v1.4.4` and pass CI verification
 - [x] Build and publish the container image
 - [x] Publish the GitHub release
 - [x] Generate release notes and refresh this checklist
@@ -65,4 +60,4 @@ Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.2`) can run on ad
 
 ## 6. Release notes outline
 
-See [`releases/1.4.3.md`](releases/1.4.3.md).
+See [`releases/1.4.4.md`](releases/1.4.4.md).
