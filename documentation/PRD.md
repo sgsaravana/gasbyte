@@ -201,10 +201,10 @@ backward-compatible feature release. A release requires:
 
 ## 10. Current acceptance summary
 
-The `1.4.3` release adds BigQuery post-load transforms and quality checks, Postgres connection
-recovery after dropped connections between batches, and Typeform admin URL and form-not-found
-diagnostics. It implements batch and CDC ingestion for the relational path, per-stream column
-selection and destination renaming, quality checks, SQL transforms, lineage, usage reporting, and
-event triggers with inbound webhooks. Verification is pending on tag `v1.4.3`; the remaining scope
-is tracked in [`PLAN.md`](PLAN.md) and the active gates in
+The current `1.4.3` build adds BigQuery post-load transforms and quality checks, Postgres
+connection recovery after dropped connections between batches, and Typeform admin URL and
+form-not-found diagnostics. It implements batch and CDC ingestion for the relational path,
+per-stream column selection and destination renaming, quality checks, SQL transforms, lineage,
+usage reporting, and event triggers with inbound webhooks. Verification is pending on tag `v1.4.3`;
+the remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).
