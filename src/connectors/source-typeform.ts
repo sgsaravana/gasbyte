@@ -4,6 +4,7 @@ import type {
   CheckResult,
   ConfiguredStream,
   ConnectorContext,
+  ConnectorOption,
   ConnectorSpec,
   JsonObject,
   JsonSchema,
@@ -600,13 +601,18 @@ async function requestJson(
   });
 }
 
-async function listFormIds(
+interface TypeformFormSummary {
+  id: string;
+  title: string;
+}
+
+async function listFormSummaries(
   config: TypeformConfig,
   ctx: ConnectorContext,
   throttle: Throttle,
-): Promise<string[]> {
-  if (config.form_ids.length > 0) return [...new Set(config.form_ids)];
-  const ids: string[] = [];
+): Promise<TypeformFormSummary[]> {
+  const forms: TypeformFormSummary[] = [];
+  const seen = new Set<string>();
   for (let page = 1; page <= config.max_pages; page++) {
     const url = apiUrl(config, "/forms");
     url.searchParams.set("page_size", String(FORMS_PAGE_SIZE));
@@ -616,11 +622,41 @@ async function listFormIds(
     const items = responseItems(await requestJson(url, config, ctx, throttle));
     for (const item of items) {
       const id = readString(item, "id");
-      if (id) ids.push(id);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      forms.push({ id, title: readString(item, "title") ?? id });
     }
     if (items.length < FORMS_PAGE_SIZE) break;
   }
-  return [...new Set(ids)];
+  return forms;
+}
+
+async function listFormIds(
+  config: TypeformConfig,
+  ctx: ConnectorContext,
+  throttle: Throttle,
+): Promise<string[]> {
+  if (config.form_ids.length > 0) return [...new Set(config.form_ids)];
+  return (await listFormSummaries(config, ctx, throttle)).map((form) => form.id);
+}
+
+async function listOptions(config: JsonObject, field: string): Promise<ConnectorOption[]> {
+  if (field !== "form_ids") {
+    throw new ConnectorError("config", `source-typeform does not support options for field "${field}"`);
+  }
+  const parsed = parseConfig({ ...config, form_ids: [] });
+  const controller = new AbortController();
+  const ctx: ConnectorContext = {
+    signal: controller.signal,
+    logger: () => {},
+    batchSize: FORMS_PAGE_SIZE,
+  };
+  const throttle = createThrottle(parsed.request_interval_ms);
+  return (await listFormSummaries(parsed, ctx, throttle)).map((form) => ({
+    value: form.id,
+    label: form.title,
+    description: form.id,
+  }));
 }
 
 async function getForm(
@@ -806,5 +842,6 @@ export const sourceTypeform: SourceConnector = {
   spec,
   check,
   discover,
+  listOptions,
   read,
 };

@@ -485,6 +485,62 @@ describe("REST API", () => {
     expect((await json(destinationCheck)).ok).toBe(true);
   }, 120_000);
 
+  it("lists selectable connector options without saving", async () => {
+    const fake = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        if (request.headers.get("authorization") !== "Bearer opts-token") {
+          return Response.json({ code: "unauthorized" }, { status: 401 });
+        }
+        if (url.pathname === "/forms") {
+          return Response.json({
+            items: [
+              { id: "form-a", title: "Customer survey" },
+              { id: "form-b", title: "Partner form" },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const previous = process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
+    process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = "true";
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/connectors/source-typeform/options",
+        headers: auth,
+        payload: {
+          field: "form_ids",
+          config: {
+            token: "opts-token",
+            base_url: `http://127.0.0.1:${fake.port}`,
+            request_interval_ms: 0,
+          },
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(await json(response)).toEqual({
+        options: [
+          { value: "form-a", label: "Customer survey", description: "form-a" },
+          { value: "form-b", label: "Partner form", description: "form-b" },
+        ],
+      });
+      const unsupported = await app.inject({
+        method: "POST",
+        url: "/api/connectors/source-postgres/options",
+        headers: auth,
+        payload: { field: "url", config: { url: env.url } },
+      });
+      expect(unsupported.statusCode).toBe(400);
+    } finally {
+      fake.stop(true);
+      if (previous === undefined) delete process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK;
+      else process.env.GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK = previous;
+    }
+  }, 30_000);
+
   it("rejects endpoint configs with missing required fields", async () => {
     const response = await app.inject({
       method: "POST",

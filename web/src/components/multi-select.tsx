@@ -7,9 +7,15 @@ import { Checkbox } from "./ui/checkbox.tsx";
 import { Input } from "./ui/input.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 
+export interface MultiSelectOption {
+  value: string;
+  label?: string;
+  description?: string;
+}
+
 export function MultiSelect(props: {
   value: string[];
-  options: string[];
+  options: Array<string | MultiSelectOption>;
   onChange: (value: string[]) => void;
   placeholder?: string;
   className?: string;
@@ -18,21 +24,34 @@ export function MultiSelect(props: {
   const id = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const allOptions = useMemo(() => {
-    const missing = props.value.filter((entry) => !props.options.includes(entry));
-    return [...props.options, ...missing];
+  const allOptions = useMemo<Array<{ value: string; label: string; description?: string }>>(() => {
+    const normalized: Array<{ value: string; label: string; description?: string }> = props.options.map(
+      (entry) =>
+        typeof entry === "string"
+          ? { value: entry, label: entry }
+          : { ...entry, label: entry.label ?? entry.value },
+    );
+    const missing = props.value
+      .filter((entry) => !normalized.some((option) => option.value === entry))
+      .map((entry) => ({ value: entry, label: entry }));
+    return [...normalized, ...missing];
   }, [props.options, props.value]);
   const visible = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return needle
-      ? allOptions.filter((entry) => entry.toLowerCase().includes(needle))
+      ? allOptions.filter((option) =>
+          [option.label, option.value, option.description ?? ""]
+            .some((text) => text.toLowerCase().includes(needle)),
+        )
       : allOptions;
   }, [allOptions, query]);
+  const labelFor = (value: string): string =>
+    allOptions.find((option) => option.value === value)?.label ?? value;
   const label =
     props.value.length === 0
       ? props.placeholder ?? "All"
       : props.value.length === 1
-        ? props.value[0]!
+        ? labelFor(props.value[0]!)
         : `${props.value.length} selected`;
 
   const toggle = (entry: string) => {
@@ -84,22 +103,25 @@ export function MultiSelect(props: {
             {visible.length === 0 ? (
               <p className="px-2 py-1.5 text-sm text-muted-foreground">No matches</p>
             ) : (
-              visible.map((entry, index) => {
+              visible.map((option, index) => {
                 const entryId = `${id}-${index}`;
                 return (
                   <label
-                    key={entry}
+                    key={option.value}
                     htmlFor={entryId}
                     className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent"
                   >
                     <Checkbox
                       id={entryId}
-                      checked={props.value.includes(entry)}
-                      onCheckedChange={() => toggle(entry)}
+                      checked={props.value.includes(option.value)}
+                      onCheckedChange={() => toggle(option.value)}
                     />
-                    <span className="truncate" title={entry}>
-                      {entry}
+                    <span className="min-w-0 flex-1 truncate" title={option.value}>
+                      {option.label}
                     </span>
+                    {option.description ? (
+                      <span className="shrink-0 text-xs text-muted-foreground">{option.description}</span>
+                    ) : null}
                   </label>
                 );
               })
@@ -118,8 +140,13 @@ export function MultiSelect(props: {
       {props.value.length > 1 ? (
         <div className="mt-1.5 flex flex-wrap gap-1">
           {props.value.map((entry) => (
-            <Badge key={entry} variant="muted" className="max-w-full font-normal" title={entry}>
-              <span className="truncate">{entry}</span>
+            <Badge
+              key={entry}
+              variant="muted"
+              className="max-w-full font-normal"
+              title={`${labelFor(entry)} (${entry})`}
+            >
+              <span className="truncate">{labelFor(entry)}</span>
             </Badge>
           ))}
         </div>

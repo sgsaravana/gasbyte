@@ -75,6 +75,7 @@ const ROUTE_ACTIONS: Record<string, string> = {
   "POST /api/connections/:id/transforms/run": "transform.run",
   "POST /api/connectors": "connector.create",
   "POST /api/connectors/:name/check": "connector.check",
+  "POST /api/connectors/:name/options": "connector.options",
   "POST /api/connectors/:name/test": "connector.test",
   "POST /api/destinations": "destination.create",
   "POST /api/jobs/:id/cancel": "job.cancel",

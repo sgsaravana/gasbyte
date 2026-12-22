@@ -222,6 +222,19 @@ describe("Typeform source", () => {
     expect(requests.some((request) => request.startsWith("GET /forms?") || request === "GET /forms")).toBe(false);
   });
 
+  it("lists selectable forms with titles for source setup", async () => {
+    const options = await sourceTypeform.listOptions!(config({ form_ids: ["form-a"] }), "form_ids");
+    expect(options).toEqual([
+      { value: "form-a", label: "Customer survey", description: "form-a" },
+      { value: "form-b", label: "Partner form", description: "form-b" },
+      { value: "ghost-form", label: "Unreadable form", description: "ghost-form" },
+    ]);
+    expect(requests.every((request) => request.startsWith("GET /forms?"))).toBe(true);
+    await expect(sourceTypeform.listOptions!(config(), "token")).rejects.toThrow(
+      /does not support options/,
+    );
+  });
+
   it("accepts form URLs and trims form identifiers", async () => {
     const catalog = await sourceTypeform.discover(
       config({

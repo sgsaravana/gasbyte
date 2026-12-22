@@ -213,10 +213,16 @@ export interface SourceRow {
 
 export interface DestinationRow extends SourceRow {}
 
+export interface ConnectorOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
 export interface StreamSchema {
   name: string;
   namespace: string;
-  jsonSchema: { properties?: Record<string, { type?: string; format?: string }> };
+  jsonSchema: { title?: string; properties?: Record<string, { type?: string; format?: string }> };
   primaryKey: string[][];
   cursorFields: string[];
   supportedReadModes: string[];

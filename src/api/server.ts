@@ -868,6 +868,45 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { name, ...result };
   });
 
+  app.post("/api/connectors/:name/options", async (request) => {
+    const { name } = z.object({ name: z.string() }).parse(request.params);
+    if (name === "source-singer" && request.auth?.role !== "admin") {
+      throw new ConnectorError("config", "requires admin role");
+    }
+    const body = z
+      .object({
+        field: z.string().min(1),
+        config: z.record(z.string(), z.unknown()),
+      })
+      .parse(request.body ?? {});
+    if (request.auth?.role !== "admin" && containsSecretRef(body.config as JsonObject)) {
+      throw new ConnectorError("config", "using secret:// references requires admin role");
+    }
+    const connector = await resolveSourceConnector(options.db, name);
+    if (!connector.listOptions) {
+      throw new ConnectorError("config", `connector "${name}" does not support option discovery`);
+    }
+    assertRequiredConfig(connector.spec, body.config as JsonObject);
+    const resolved = await resolveEndpointConfig(options, body.config as JsonObject);
+    const secretValues = collectSecretValues(resolved);
+    try {
+      const listed = await inlineWork.run(`connector.options:${name}`, () =>
+        connector.listOptions!(resolved, body.field),
+      );
+      return {
+        options: listed.map((option) => ({
+          value: option.value,
+          label: redact(option.label, secretValues),
+          ...(option.description === undefined
+            ? {}
+            : { description: redact(option.description, secretValues) }),
+        })),
+      };
+    } catch (error) {
+      throw new ConnectorError("config", redact(publicError(error), secretValues), { cause: error });
+    }
+  });
+
   app.post("/api/connectors/:name/check", async (request, reply) => {
     const { name } = z.object({ name: z.string() }).parse(request.params);
     if (name === "source-singer" && request.auth?.role !== "admin") {
