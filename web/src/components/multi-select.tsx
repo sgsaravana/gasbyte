@@ -87,7 +87,7 @@ export function MultiSelect(props: {
             <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
           </button>
         </PopoverTrigger>
-        <PopoverContent className="w-72 p-1">
+        <PopoverContent className="w-[var(--radix-popover-trigger-width)] min-w-72 p-1">
           <div className="p-1">
             <Input
               value={query}
