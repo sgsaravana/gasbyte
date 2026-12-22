@@ -88,7 +88,16 @@ export function StreamPicker(props: {
                   <TableCell>
                     <Checkbox checked={choice.enabled} onCheckedChange={(checked) => update(key, { enabled: checked === true })} />
                   </TableCell>
-                  <TableCell>{key}</TableCell>
+                  <TableCell>
+                    {stream.jsonSchema.title && stream.jsonSchema.title !== stream.name ? (
+                      <div className="flex min-w-0 flex-col">
+                        <span className="font-medium">{stream.jsonSchema.title}</span>
+                        <span className="text-xs text-muted-foreground">{key}</span>
+                      </div>
+                    ) : (
+                      key
+                    )}
+                  </TableCell>
                   <TableCell>
                     <SelectField
                       value={choice.read}

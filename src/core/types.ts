@@ -132,10 +132,18 @@ export interface ConnectionBudget {
   transientConnections?: number;
 }
 
+export interface ConnectorOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
 export interface SourceConnector {
   spec: ConnectorSpec;
   check(config: JsonObject): Promise<CheckResult>;
   discover(config: JsonObject): Promise<Catalog>;
+  /** Fetch selectable values for a configuration field using the connector's API. */
+  listOptions?(config: JsonObject, field: string): Promise<ConnectorOption[]>;
   /** Account connection budget used to cap sync stream concurrency. */
   connectionBudget?(config: JsonObject): ConnectionBudget | undefined;
   /** Best-effort count of records the next read will emit; null when unknown. */

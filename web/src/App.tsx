@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type {
   AuthConfig,
   Catalog,
@@ -6,6 +7,7 @@ import type {
   ConnectionDetailRow,
   ConnectionSummary,
   ConfigSchema,
+  ConnectorOption,
   ConnectorSpec,
   DestinationRow,
   Identity,
@@ -29,6 +31,7 @@ import { Button } from "./components/ui/button.tsx";
 import { Input } from "./components/ui/input.tsx";
 import { Textarea } from "./components/ui/textarea.tsx";
 import { Checkbox } from "./components/ui/checkbox.tsx";
+import { MultiSelect } from "./components/multi-select.tsx";
 import { Badge as UiBadge } from "./components/ui/badge.tsx";
 import {
   Table,
@@ -1079,6 +1082,7 @@ function DynamicConfigForm(props: {
   values: Record<string, unknown>;
   secrets: SecretInfo[];
   onChange: (values: Record<string, unknown>) => void;
+  fieldOverrides?: Record<string, ReactNode>;
 }) {
   const { schema, values, secrets, onChange } = props;
   const properties = Object.entries(schema.properties ?? {});
@@ -1101,19 +1105,23 @@ function DynamicConfigForm(props: {
     <div className="config-fields">
       {properties.map(([name, property]) => (
         <div key={name}>
-          <ConfigField
-            name={name}
-            schema={property}
-            value={values[name]}
-            required={schema.required?.includes(name) ?? false}
-            secrets={secrets}
-            onChange={(value) => onChange({ ...values, [name]: value })}
-          />
-          {name === "url" && schema.properties?.host ? (
-            <Button type="button" variant="ghost" size="sm" className="mt-1" onClick={splitUrl}>
-              Split URL into fields
-            </Button>
-          ) : null}
+          {props.fieldOverrides?.[name] ?? (
+            <>
+              <ConfigField
+                name={name}
+                schema={property}
+                value={values[name]}
+                required={schema.required?.includes(name) ?? false}
+                secrets={secrets}
+                onChange={(value) => onChange({ ...values, [name]: value })}
+              />
+              {name === "url" && schema.properties?.host ? (
+                <Button type="button" variant="ghost" size="sm" className="mt-1" onClick={splitUrl}>
+                  Split URL into fields
+                </Button>
+              ) : null}
+            </>
+          )}
         </div>
       ))}
       {urlError ? <p className="error small">{urlError}</p> : null}
@@ -1490,10 +1498,23 @@ function Endpoints(props: {
   const [testResult, setTestResult] = useState<CertifyResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [typeformForms, setTypeformForms] = useState<ConnectorOption[] | null>(null);
+  const [typeformFormsLoading, setTypeformFormsLoading] = useState(false);
+  const [typeformFormsError, setTypeformFormsError] = useState<string | null>(null);
   const formOpen = formRequested || (props.rows.length === 0 && !emptyDismissed);
   const selected = props.connectors.find((item) => item.name === connector);
   const schema = selected?.connectionSpecification ?? { type: "object", properties: {} };
   const singular = props.kind === "sources" ? "source" : "destination";
+  const typeformFormIdsValue =
+    typeof values.form_ids === "string"
+      ? values.form_ids
+      : Array.isArray(values.form_ids)
+        ? values.form_ids.map(String).join(", ")
+        : "";
+  const selectedTypeformFormIds = typeformFormIdsValue
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
 
   useEffect(() => {
     const first = props.connectors[0];
@@ -1522,6 +1543,11 @@ function Endpoints(props: {
   useEffect(() => {
     setTestResult(null);
   }, [name, connector, values]);
+
+  useEffect(() => {
+    setTypeformForms(null);
+    setTypeformFormsError(null);
+  }, [connector, editing?.id, formOpen]);
 
   const openCreate = () => {
     const first = props.connectors[0];
@@ -1564,6 +1590,24 @@ function Endpoints(props: {
     setEmptyDismissed(true);
   };
 
+  const fetchTypeformForms = async () => {
+    if (!connector) return;
+    setTypeformFormsLoading(true);
+    setTypeformFormsError(null);
+    try {
+      const parsed = configFromForm(schema, { ...values, form_ids: "" });
+      const response = await api<{ options: ConnectorOption[] }>(
+        `/connectors/${encodeURIComponent(connector)}/options`,
+        { method: "POST", body: JSON.stringify({ field: "form_ids", config: parsed }) },
+      );
+      setTypeformForms(response.options);
+    } catch (caught) {
+      setTypeformFormsError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setTypeformFormsLoading(false);
+    }
+  };
+
   const check = async () => {
     setTesting(true);
     try {
@@ -1575,6 +1619,9 @@ function Endpoints(props: {
         body: JSON.stringify({ config: parsed }),
       });
       setTestResult(result);
+      if (result.ok && props.kind === "sources" && connector === "source-typeform" && typeformForms === null) {
+        void fetchTypeformForms();
+      }
     } catch (caught) {
       setTestResult({
         name: connector,
@@ -1767,6 +1814,48 @@ function Endpoints(props: {
             values={values}
             secrets={props.secrets}
             onChange={setValues}
+            fieldOverrides={
+              props.kind === "sources" && connector === "source-typeform"
+                ? {
+                    form_ids: (
+                      <div className="config-field">
+                        <span className="field-label">Form IDs</span>
+                        <div className="row">
+                          <div className="min-w-0 flex-1">
+                            <MultiSelect
+                              value={selectedTypeformFormIds}
+                              options={typeformForms ?? []}
+                              onChange={(next) => setValues({ ...values, form_ids: next.join(", ") })}
+                              placeholder={typeformForms ? "Select forms" : "Fetch forms to choose"}
+                              disabled={busy || testing || typeformFormsLoading || typeformForms === null}
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={busy || testing || typeformFormsLoading}
+                            onClick={() => void fetchTypeformForms()}
+                          >
+                            {typeformFormsLoading ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Search className="h-4 w-4" />
+                            )}
+                            {typeformFormsLoading ? "Fetching forms…" : typeformForms ? "Refresh forms" : "Fetch forms"}
+                          </Button>
+                        </div>
+                        <span className="field-hint">
+                          Test the connection to load forms, or fetch them directly. Selected forms populate Form IDs and become streams when you discover streams.
+                        </span>
+                        {typeformFormsError ? <p className="error small">{typeformFormsError}</p> : null}
+                        {typeformForms && typeformForms.length === 0 ? (
+                          <p className="muted small">No forms found for this token.</p>
+                        ) : null}
+                      </div>
+                    ),
+                  }
+                : undefined
+            }
           />
           <p className="muted small">
             Reference a saved secret by selecting it under a field; it is submitted as{" "}

@@ -43,7 +43,7 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
 | Schema policy | Locked pre-sync/manual discovery evaluation, mandatory approval while pending, additive propagation, breaking-change pause | `src/runtime/schema.ts` |
 | Relational connectors | Postgres, MySQL, and BigQuery sources with discovery, paged full refresh, and keyset incremental reads; Postgres/MySQL JSON recordset and BigQuery JSON UNNEST set-based writes, with legacy parameterized/streaming fallbacks; typed/raw/history destinations with additive DDL and row error capture; BigQuery key-based upserts | `src/connectors/` |
 | Object-storage destinations | S3 and GCS JSONL writers with append/overwrite modes, run-scoped object keys, optional gzip, prefix cleanup, and bucket checks | `src/connectors/object-storage.ts`, `destination-s3.ts`, `destination-gcs.ts` |
-| SaaS form source | Typeform form discovery, personal access token authentication, flattened answer columns, and `submitted_at` cursor reads | `src/connectors/source-typeform.ts` |
+| SaaS form source | Typeform form discovery, source-setup form multi-select from connector field options, personal access token authentication, flattened answer columns, and `submitted_at` cursor reads | `src/connectors/source-typeform.ts` |
 | Change data capture | Native logical replication, keyset snapshot spooling outside long transactions, per-stream MySQL checkpoints, bounded streaming, cursor advancement after commit, delete policies, relation-driven schema changes | `src/connectors/` |
 | PII and refresh | Field hashing before writes; destination clear, state reset, and re-snapshot per stream | `src/runtime/engine.ts`, `src/connectors/` |
 | Declarative connectors | Authentication, page/offset/cursor/link pagination, templating, retries, rate limits, resumable full refresh | `src/cdk/` |
@@ -75,6 +75,10 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   storage is local to a worker, so the Helm chart mounts a persistent volume at `/app/data` and
   refuses more than one worker replica unless that volume is `ReadWriteMany`. Backups embed
   offloaded state and import stages immutable blob keys without overwriting differing content.
+- **Connector field options.** Sources can implement `listOptions(config, field)` to populate
+  selectable configuration values from their API; the API exposes `POST /api/connectors/:name/options`
+  without saving the endpoint. Typeform uses this to load form titles and IDs into the source Form IDs
+  multi-select, and stream pickers show connector-provided schema titles alongside stream names.
 - **Queue fairness and leases.** Manual and retry jobs outrank scheduled jobs. Claim order is
   priority, visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly; the
   depth query is bounded by the configured limit and enqueue decisions serialize per connection via

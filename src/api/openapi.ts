@@ -57,6 +57,27 @@ export const openApiDocument = {
     "/connectors": {
       get: { summary: "List connector definitions", responses: { "200": { description: "connector specs" } } },
     },
+    "/connectors/{name}/options": {
+      post: {
+        summary: "List selectable values for a connector configuration field",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  field: { type: "string" },
+                  config: { type: "object" },
+                },
+                required: ["field", "config"],
+              },
+            },
+          },
+        },
+        responses: { "200": { description: "selectable options" }, "400": { description: "invalid" } },
+      },
+    },
     "/connectors/{name}/check": {
       post: {
         summary: "Check connector connectivity without saving",
