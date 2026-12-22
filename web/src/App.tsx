@@ -1501,6 +1501,9 @@ function Endpoints(props: {
   const [typeformForms, setTypeformForms] = useState<ConnectorOption[] | null>(null);
   const [typeformFormsLoading, setTypeformFormsLoading] = useState(false);
   const [typeformFormsError, setTypeformFormsError] = useState<string | null>(null);
+  const [typeformWorkspaces, setTypeformWorkspaces] = useState<ConnectorOption[] | null>(null);
+  const [typeformWorkspacesLoading, setTypeformWorkspacesLoading] = useState(false);
+  const [typeformWorkspacesError, setTypeformWorkspacesError] = useState<string | null>(null);
   const formOpen = formRequested || (props.rows.length === 0 && !emptyDismissed);
   const selected = props.connectors.find((item) => item.name === connector);
   const schema = selected?.connectionSpecification ?? { type: "object", properties: {} };
@@ -1512,6 +1515,16 @@ function Endpoints(props: {
         ? values.form_ids.map(String).join(", ")
         : "";
   const selectedTypeformFormIds = typeformFormIdsValue
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const typeformWorkspaceIdsValue =
+    typeof values.workspace_ids === "string"
+      ? values.workspace_ids
+      : Array.isArray(values.workspace_ids)
+        ? values.workspace_ids.map(String).join(", ")
+        : "";
+  const selectedTypeformWorkspaceIds = typeformWorkspaceIdsValue
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
@@ -1547,6 +1560,8 @@ function Endpoints(props: {
   useEffect(() => {
     setTypeformForms(null);
     setTypeformFormsError(null);
+    setTypeformWorkspaces(null);
+    setTypeformWorkspacesError(null);
   }, [connector, editing?.id, formOpen]);
 
   const openCreate = () => {
@@ -1590,6 +1605,28 @@ function Endpoints(props: {
     setEmptyDismissed(true);
   };
 
+  const fetchTypeformWorkspaces = async () => {
+    if (!connector) return;
+    setTypeformWorkspacesLoading(true);
+    setTypeformWorkspacesError(null);
+    try {
+      const parsed = configFromForm(schema, {
+        ...values,
+        form_ids: "",
+        workspace_ids: "",
+      });
+      const response = await api<{ options: ConnectorOption[] }>(
+        `/connectors/${encodeURIComponent(connector)}/options`,
+        { method: "POST", body: JSON.stringify({ field: "workspace_ids", config: parsed }) },
+      );
+      setTypeformWorkspaces(response.options);
+    } catch (caught) {
+      setTypeformWorkspacesError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setTypeformWorkspacesLoading(false);
+    }
+  };
+
   const fetchTypeformForms = async () => {
     if (!connector) return;
     setTypeformFormsLoading(true);
@@ -1619,8 +1656,9 @@ function Endpoints(props: {
         body: JSON.stringify({ config: parsed }),
       });
       setTestResult(result);
-      if (result.ok && props.kind === "sources" && connector === "source-typeform" && typeformForms === null) {
-        void fetchTypeformForms();
+      if (result.ok && props.kind === "sources" && connector === "source-typeform") {
+        if (typeformForms === null) void fetchTypeformForms();
+        if (typeformWorkspaces === null) void fetchTypeformWorkspaces();
       }
     } catch (caught) {
       setTestResult({
@@ -1817,6 +1855,50 @@ function Endpoints(props: {
             fieldOverrides={
               props.kind === "sources" && connector === "source-typeform"
                 ? {
+                    workspace_ids: (
+                      <div className="config-field">
+                        <span className="field-label">Workspaces (Tables)</span>
+                        <div className="row">
+                          <div className="min-w-0 flex-1">
+                            <MultiSelect
+                              value={selectedTypeformWorkspaceIds}
+                              options={typeformWorkspaces ?? []}
+                              onChange={(next) => setValues({ ...values, workspace_ids: next.join(", ") })}
+                              placeholder={
+                                typeformWorkspaces ? "Select workspaces (tables)" : "Fetch workspaces to choose"
+                              }
+                              disabled={busy || testing || typeformWorkspacesLoading || typeformWorkspaces === null}
+                            />
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={busy || testing || typeformWorkspacesLoading}
+                            onClick={() => void fetchTypeformWorkspaces()}
+                          >
+                            {typeformWorkspacesLoading ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Search className="h-4 w-4" />
+                            )}
+                            {typeformWorkspacesLoading
+                              ? "Fetching workspaces…"
+                              : typeformWorkspaces
+                                ? "Refresh workspaces"
+                                : "Fetch workspaces"}
+                          </Button>
+                        </div>
+                        <span className="field-hint">
+                          Select Typeform workspaces (the tables/groupings that hold your forms) to sync every form in them. The token needs the <code>workspaces:read</code> scope.
+                        </span>
+                        {typeformWorkspacesError ? (
+                          <p className="error small">{typeformWorkspacesError}</p>
+                        ) : null}
+                        {typeformWorkspaces && typeformWorkspaces.length === 0 ? (
+                          <p className="muted small">No workspaces found for this token.</p>
+                        ) : null}
+                      </div>
+                    ),
                     form_ids: (
                       <div className="config-field">
                         <span className="field-label">Form IDs</span>
@@ -1845,7 +1927,7 @@ function Endpoints(props: {
                           </Button>
                         </div>
                         <span className="field-hint">
-                          Test the connection to load forms, or fetch them directly. Selected forms populate Form IDs and become streams when you discover streams.
+                          Test the connection to load forms, or fetch them directly. Form IDs are combined with selected workspace forms during stream discovery; leave both empty to discover every form in the account.
                         </span>
                         {typeformFormsError ? <p className="error small">{typeformFormsError}</p> : null}
                         {typeformForms && typeformForms.length === 0 ? (

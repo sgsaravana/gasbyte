@@ -34,6 +34,7 @@ const typeformConfigSchema = z.object({
   token: z.string().min(1),
   base_url: z.string().url().default(DEFAULT_BASE_URL),
   namespace: z.string().min(1).default("typeform"),
+  workspace_ids: z.array(z.string().min(1)).default([]),
   form_ids: z.array(z.string().min(1)).default([]),
   page_size: z.number().int().min(1).max(MAX_RESPONSE_PAGE_SIZE).default(200),
   // Typeform allows about two requests per second per account.
@@ -59,7 +60,7 @@ const spec: ConnectorSpec = {
         format: "password",
         title: "Personal access token",
         description:
-          "Typeform personal access token with forms:read and responses:read scopes. Generate one in Typeform at Account > Personal tokens.",
+          "Typeform personal access token with forms:read and responses:read scopes, plus workspaces:read to list workspaces/tables. Generate one in Typeform at Account > Personal tokens.",
       },
       base_url: {
         type: "string",
@@ -74,12 +75,19 @@ const spec: ConnectorSpec = {
         default: "typeform",
         description: "Destination namespace for discovered form streams.",
       },
+      workspace_ids: {
+        type: "array",
+        items: { type: "string" },
+        default: [],
+        description:
+          "Typeform workspace IDs (the tables/form groups in Typeform) whose forms should be discovered. Selected workspaces sync every form they contain. Leave empty to discover every form in the account or use Form IDs.",
+      },
       form_ids: {
         type: "array",
         items: { type: "string" },
         default: [],
         description:
-          "Form IDs or form URLs to discover (for example https://form.typeform.com/to/u6nXL7). Leave empty to discover every form in the account.",
+          "Form IDs or form URLs to discover (for example https://form.typeform.com/to/u6nXL7). When workspaces are also selected, these forms are added to the workspace forms. Leave both empty to discover every form in the account.",
       },
       page_size: {
         type: "integer",
@@ -142,6 +150,21 @@ function extractFormId(pathname: string): string {
   return segments[segments.length - 1]!;
 }
 
+function normalizeWorkspaceIds(values: string[]): string[] {
+  const ids: string[] = [];
+  for (const value of values) {
+    const id = value.trim();
+    if (!id || !FORM_ID_PATTERN.test(id)) {
+      throw new ConnectorError(
+        "config",
+        `invalid Typeform workspace identifier "${value}". Select workspaces from the source form or pass bare workspace IDs.`,
+      );
+    }
+    if (!ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
 function normalizeFormIds(values: string[]): string[] {
   const ids: string[] = [];
   for (const value of values) {
@@ -189,6 +212,7 @@ function parseConfig(config: JsonObject): TypeformConfig {
   return {
     ...parsed,
     base_url: normalizeBaseUrl(parsed.base_url),
+    workspace_ids: normalizeWorkspaceIds(parsed.workspace_ids),
     form_ids: normalizeFormIds(parsed.form_ids),
   };
 }
@@ -509,6 +533,17 @@ class TypeformFormNotFoundError extends ConnectorError {
   }
 }
 
+class TypeformWorkspaceNotFoundError extends ConnectorError {
+  constructor(workspaceId: string, url: URL, detail: string) {
+    const location = `${url.origin}${url.pathname}`;
+    const diagnostic = detail ? ` Request: ${location} (${detail}).` : ` Request: ${location}.`;
+    super(
+      "config",
+      `Typeform workspace "${workspaceId}" was not found (HTTP 404). Confirm the workspace ID and that the token can access it.${diagnostic}`,
+    );
+  }
+}
+
 async function responseText(response: Response): Promise<string> {
   const text = await response.text();
   if (!text) return response.statusText;
@@ -606,10 +641,22 @@ interface TypeformFormSummary {
   title: string;
 }
 
+interface TypeformWorkspaceSummary {
+  id: string;
+  name: string;
+  formCount?: number;
+}
+
+function formCountOf(item: JsonObject): number | undefined {
+  const forms = isObject(item.forms) ? item.forms : undefined;
+  return forms && typeof forms.count === "number" ? forms.count : undefined;
+}
+
 async function listFormSummaries(
   config: TypeformConfig,
   ctx: ConnectorContext,
   throttle: Throttle,
+  workspaceId?: string,
 ): Promise<TypeformFormSummary[]> {
   const forms: TypeformFormSummary[] = [];
   const seen = new Set<string>();
@@ -619,6 +666,7 @@ async function listFormSummaries(
     url.searchParams.set("page", String(page));
     url.searchParams.set("sort_by", "created_at");
     url.searchParams.set("order_by", "asc");
+    if (workspaceId) url.searchParams.set("workspace_id", workspaceId);
     const items = responseItems(await requestJson(url, config, ctx, throttle));
     for (const item of items) {
       const id = readString(item, "id");
@@ -631,20 +679,95 @@ async function listFormSummaries(
   return forms;
 }
 
+async function listWorkspaceSummaries(
+  config: TypeformConfig,
+  ctx: ConnectorContext,
+  throttle: Throttle,
+): Promise<TypeformWorkspaceSummary[]> {
+  const workspaces: TypeformWorkspaceSummary[] = [];
+  const seen = new Set<string>();
+  for (let page = 1; page <= config.max_pages; page++) {
+    const url = apiUrl(config, "/workspaces");
+    url.searchParams.set("page_size", String(FORMS_PAGE_SIZE));
+    url.searchParams.set("page", String(page));
+    const items = responseItems(await requestJson(url, config, ctx, throttle));
+    for (const item of items) {
+      const id = readString(item, "id");
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const workspace: TypeformWorkspaceSummary = {
+        id,
+        name: readString(item, "name") ?? id,
+      };
+      const formCount = formCountOf(item);
+      if (formCount !== undefined) workspace.formCount = formCount;
+      workspaces.push(workspace);
+    }
+    if (items.length < FORMS_PAGE_SIZE) break;
+  }
+  return workspaces;
+}
+
+async function listFormsInWorkspaces(
+  config: TypeformConfig,
+  ctx: ConnectorContext,
+  throttle: Throttle,
+): Promise<TypeformFormSummary[]> {
+  const forms: TypeformFormSummary[] = [];
+  const seen = new Set<string>();
+  for (const workspaceId of config.workspace_ids) {
+    for (const form of await listFormSummaries(config, ctx, throttle, workspaceId)) {
+      if (seen.has(form.id)) continue;
+      seen.add(form.id);
+      forms.push(form);
+    }
+  }
+  return forms;
+}
+
 async function listFormIds(
   config: TypeformConfig,
   ctx: ConnectorContext,
   throttle: Throttle,
 ): Promise<string[]> {
-  if (config.form_ids.length > 0) return [...new Set(config.form_ids)];
-  return (await listFormSummaries(config, ctx, throttle)).map((form) => form.id);
+  if (config.workspace_ids.length === 0 && config.form_ids.length > 0) {
+    return [...new Set(config.form_ids)];
+  }
+  if (config.workspace_ids.length === 0) {
+    return (await listFormSummaries(config, ctx, throttle)).map((form) => form.id);
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const id of config.form_ids) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  for (const form of await listFormsInWorkspaces(config, ctx, throttle)) {
+    if (seen.has(form.id)) continue;
+    seen.add(form.id);
+    ids.push(form.id);
+  }
+  return ids;
+}
+
+function workspaceOption(workspace: TypeformWorkspaceSummary): ConnectorOption {
+  const formLabel =
+    workspace.formCount === undefined
+      ? workspace.id
+      : `${workspace.formCount} form${workspace.formCount === 1 ? "" : "s"}`;
+  return { value: workspace.id, label: workspace.name, description: formLabel };
 }
 
 async function listOptions(config: JsonObject, field: string): Promise<ConnectorOption[]> {
-  if (field !== "form_ids") {
+  if (field !== "workspace_ids" && field !== "form_ids") {
     throw new ConnectorError("config", `source-typeform does not support options for field "${field}"`);
   }
-  const parsed = parseConfig({ ...config, form_ids: [] });
+  const parsed = parseConfig({
+    ...config,
+    form_ids: [],
+    workspace_ids: field === "workspace_ids" ? [] : (config.workspace_ids ?? []),
+  });
   const controller = new AbortController();
   const ctx: ConnectorContext = {
     signal: controller.signal,
@@ -652,11 +775,14 @@ async function listOptions(config: JsonObject, field: string): Promise<Connector
     batchSize: FORMS_PAGE_SIZE,
   };
   const throttle = createThrottle(parsed.request_interval_ms);
-  return (await listFormSummaries(parsed, ctx, throttle)).map((form) => ({
-    value: form.id,
-    label: form.title,
-    description: form.id,
-  }));
+  if (field === "workspace_ids") {
+    return (await listWorkspaceSummaries(parsed, ctx, throttle)).map(workspaceOption);
+  }
+  const forms =
+    parsed.workspace_ids.length > 0
+      ? await listFormsInWorkspaces(parsed, ctx, throttle)
+      : await listFormSummaries(parsed, ctx, throttle);
+  return forms.map((form) => ({ value: form.id, label: form.title, description: form.id }));
 }
 
 async function getForm(
@@ -678,6 +804,34 @@ async function getForm(
   return form;
 }
 
+async function getWorkspace(
+  config: TypeformConfig,
+  id: string,
+  ctx: ConnectorContext,
+  throttle: Throttle,
+): Promise<TypeformWorkspaceSummary> {
+  const url = apiUrl(config, `/workspaces/${encodeURIComponent(id)}`);
+  let payload: JsonValue;
+  try {
+    payload = await requestJson(url, config, ctx, throttle);
+  } catch (error) {
+    if (error instanceof TypeformNotFoundError) {
+      throw new TypeformWorkspaceNotFoundError(id, url, error.detail);
+    }
+    throw error;
+  }
+  if (!isObject(payload)) {
+    throw new ConnectorError("config", `Typeform returned an invalid workspace for "${id}"`);
+  }
+  const workspace: TypeformWorkspaceSummary = {
+    id: readString(payload, "id") ?? id,
+    name: readString(payload, "name") ?? id,
+  };
+  const formCount = formCountOf(payload);
+  if (formCount !== undefined) workspace.formCount = formCount;
+  return workspace;
+}
+
 async function check(config: JsonObject): Promise<CheckResult> {
   try {
     const parsed = parseConfig(config);
@@ -690,6 +844,13 @@ async function check(config: JsonObject): Promise<CheckResult> {
       for (const id of parsed.form_ids) {
         await getForm(parsed, id, ctx, throttle);
       }
+    }
+    if (parsed.workspace_ids.length > 0) {
+      for (const id of parsed.workspace_ids) {
+        await getWorkspace(parsed, id, ctx, throttle);
+      }
+    }
+    if (parsed.form_ids.length > 0 || parsed.workspace_ids.length > 0) {
       return { status: "SUCCEEDED", message: "connection succeeded" };
     }
     const url = apiUrl(parsed, "/forms");
@@ -710,7 +871,7 @@ async function discover(config: JsonObject): Promise<Catalog> {
     batchSize: parsed.page_size,
   };
   const throttle = createThrottle(parsed.request_interval_ms);
-  const explicitIds = parsed.form_ids.length > 0;
+  const explicitIds = new Set(parsed.form_ids);
   const ids = await listFormIds(parsed, ctx, throttle);
   const streams: StreamSchema[] = [];
   let firstSkipped: TypeformFormNotFoundError | null = null;
@@ -722,7 +883,7 @@ async function discover(config: JsonObject): Promise<Catalog> {
       // The account listed the form but this token cannot retrieve it (for example a
       // form in a workspace the token cannot access): skip it instead of failing the
       // whole catalog. Explicitly configured form IDs still fail loudly.
-      if (!explicitIds && error instanceof TypeformFormNotFoundError) {
+      if (!explicitIds.has(id) && error instanceof TypeformFormNotFoundError) {
         firstSkipped ??= error;
         ctx.logger("WARN", `skipping unreadable Typeform form ${id}: ${error.message}`);
         continue;
@@ -825,7 +986,7 @@ async function* read(
   const selectedIds = new Set(parsed.form_ids);
   for (const stream of streams) {
     if (ctx.signal.aborted) throw new CancelledError();
-    if (selectedIds.size > 0 && !selectedIds.has(stream.name)) {
+    if (parsed.workspace_ids.length === 0 && selectedIds.size > 0 && !selectedIds.has(stream.name)) {
       throw new ConnectorError("config", `stream ${stream.name} is not listed in form_ids`);
     }
     let form = forms.get(stream.name);

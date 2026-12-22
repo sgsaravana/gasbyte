@@ -18,9 +18,9 @@ and event triggers.
   refresh, and incremental reads with cursor plus primary-key state.
 - HTTP source: declarative authentication, pagination, field extraction, cursor injection, and schema
   inference.
-- Typeform source: personal access token authentication, a form multi-select loaded from the
-  Typeform API during source setup, form discovery with one stream per form, flattened answers as
-  columns, and incremental reads by submission time.
+- Typeform source: personal access token authentication, workspace/table and form multi-selects
+  loaded from the Typeform API during source setup, form discovery with one stream per form,
+  flattened answers as columns, and incremental reads by submission time.
 - Relational and warehouse destinations: Postgres, MySQL, and BigQuery typed tables, raw records,
   history, additive schema evolution, append/overwrite modes, and key-based upserts for deduplicated
   modes.
