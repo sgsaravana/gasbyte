@@ -5,7 +5,7 @@ combines a durable scheduler and queue, a versioned connector protocol, crash-sa
 schema policy, change data capture, data quality checks, SQL transforms, lineage, usage reporting,
 and event triggers.
 
-**Status:** `1.4.4`. The automated suite, three-process end-to-end smoke path, and production UI build cover the release gates; environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured.
+**Status:** `1.4.5`. The automated suite, three-process end-to-end smoke path, and production UI build cover the release gates; environment-backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI when those services are configured.
 
 ---
 
