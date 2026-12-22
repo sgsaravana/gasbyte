@@ -2,27 +2,30 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.4.2`. The current release adds advanced per-stream column configuration: the web UI
-lists every source column with all columns selected by default, lets operators deselect columns and
-rename selected columns for the destination, both while choosing streams and after configuration,
-and the engine applies the mapping to destination DDL, records, and primary keys. It builds on event
-triggers (durable outbox, connection bindings, filters, signed/retried HTTP and chat/incident
-delivery, object-storage archives, delivery replay, and authenticated inbound webhooks) alongside
-API readiness/drain, worker lease-attempt fencing,
-scheduler advisory-lock failover, data quality checks, dependency-ordered SQL transforms, a derived
-lineage graph with optional standard lineage events, per-connection usage reporting, and S3/GCS
-JSONL object-storage destinations. P1 reliability hardening adds lease-token fencing, policy-safe
-schema discovery, reset-safe schema evolution, atomic inbound webhooks, snapshot-safe CDC,
-collision checks, statement timeouts, and history-preserving backups. P2 runtime efficiency adds
-LISTEN/NOTIFY worker and dispatcher wakeups, a single elected event dispatcher, per-connection
-queue locking with bounded depth checks, batched audit/log/progress writes, bounded inline API
-operations, configurable retention for jobs/results/audit/events, and cheaper engine batch
-accounting. Remaining P2 efficiency work adds lazy-loaded web feature modules with a minified
-vendor-split bundle, visibility-aware dashboard polling, notification-driven SSE job logs with a
-bounded client window, and Helm blob-store values/env wiring for S3/GCS multi-replica workers.
-**445 automated tests across 59 files (412 pass locally; 33 environment-backed tests are skipped
-without live MySQL, MariaDB, or BigQuery services and run in CI) plus a three-process end-to-end
-smoke pass and a browser check of the column-configuration modal.**
+**Status:** `1.4.3`. The current release adds BigQuery post-load transforms and quality checks,
+Postgres dropped-connection recovery, and Typeform admin URL and form-not-found diagnostics. It
+builds on advanced per-stream column configuration: the web UI lists every source column with all
+columns selected by default, lets operators deselect columns and rename selected columns for the
+destination, both while choosing streams and after configuration, and the engine applies the mapping
+to destination DDL, records, and primary keys. It builds on event triggers (durable outbox,
+connection bindings, filters, signed/retried HTTP and chat/incident delivery, object-storage
+archives, delivery replay, and authenticated inbound webhooks) alongside API readiness/drain, worker
+lease-attempt fencing, scheduler advisory-lock failover, data quality checks, dependency-ordered SQL
+transforms, a derived lineage graph with optional standard lineage events, per-connection usage
+reporting, and S3/GCS JSONL object-storage destinations. P1 reliability hardening adds lease-token
+fencing, policy-safe schema discovery, reset-safe schema evolution, atomic inbound webhooks,
+snapshot-safe CDC, collision checks, statement timeouts, and history-preserving backups. Postgres
+connection recovery classifies connection-loss errors and connection-exception SQLSTATEs as
+transient/retryable, reconnects read-only source sessions and destination clients after a drop, and
+keeps idle client errors from crashing the worker. P2 runtime efficiency adds LISTEN/NOTIFY worker
+and dispatcher wakeups, a single elected event dispatcher, per-connection queue locking with bounded
+depth checks, batched audit/log/progress writes, bounded inline API operations, configurable
+retention for jobs/results/audit/events, and cheaper engine batch accounting. Remaining P2
+efficiency work adds lazy-loaded web feature modules with a minified vendor-split bundle,
+visibility-aware dashboard polling, notification-driven SSE job logs with a bounded client window,
+and Helm blob-store values/env wiring for S3/GCS multi-replica workers. **The automated suite,
+three-process end-to-end smoke path, and production UI build cover the release gates; environment-
+backed tests are skipped without live MySQL, MariaDB, or BigQuery services and run in CI.**
 
 ---
 
