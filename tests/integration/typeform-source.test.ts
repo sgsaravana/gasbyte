@@ -28,6 +28,16 @@ const forms: FakeForm[] = [
   },
 ];
 
+const workspaces = [
+  { id: "ws-marketing", name: "Marketing", formIds: ["form-a", "ghost-form"] },
+  { id: "ws-partners", name: "Partners", formIds: ["form-b"] },
+];
+const formWorkspace: Record<string, string> = {
+  "form-a": "ws-marketing",
+  "ghost-form": "ws-marketing",
+  "form-b": "ws-partners",
+};
+
 const responses: Record<string, JsonObject[]> = {
   "form-a": [
     {
@@ -91,9 +101,13 @@ function config(extra: Record<string, unknown> = {}): JsonObject {
   };
 }
 
-function makeStream(catalogStreams: StreamSchema[], read: "full_refresh" | "incremental"): ConfiguredStream {
-  const discovered = catalogStreams.find((stream) => stream.name === "form-a");
-  if (!discovered) throw new Error("form-a was not discovered");
+function makeStream(
+  catalogStreams: StreamSchema[],
+  read: "full_refresh" | "incremental",
+  name = "form-a",
+): ConfiguredStream {
+  const discovered = catalogStreams.find((stream) => stream.name === name);
+  if (!discovered) throw new Error(`${name} was not discovered`);
   return buildConfiguredStream({
     discovered,
     syncMode: { read, write: "append" },
@@ -101,11 +115,15 @@ function makeStream(catalogStreams: StreamSchema[], read: "full_refresh" | "incr
   });
 }
 
-async function readBatches(stream: ConfiguredStream, state?: StreamState) {
+async function readBatches(
+  stream: ConfiguredStream,
+  state?: StreamState,
+  extra: Record<string, unknown> = {},
+) {
   const states = new Map<string, StreamState>();
   if (state) states.set(streamKey(stream.namespace, stream.name), state);
   const batches: Array<{ records: JsonObject[]; state: JsonObject | null }> = [];
-  for await (const batch of sourceTypeform.read(config(), [stream], states, {
+  for await (const batch of sourceTypeform.read(config(extra), [stream], states, {
     signal: new AbortController().signal,
     logger: () => {},
     batchSize: 2,
@@ -136,9 +154,12 @@ describe("Typeform source", () => {
           const page = Number(url.searchParams.get("page") ?? "1");
           const size = Number(url.searchParams.get("page_size") ?? "200");
           const start = (page - 1) * size;
+          const workspaceId = url.searchParams.get("workspace_id");
           // Include a form the account lists but the token cannot retrieve: discovery
           // should skip it instead of failing the whole catalog.
-          const listed = [...forms, { id: "ghost-form", title: "Unreadable form" }];
+          const listed = [...forms, { id: "ghost-form", title: "Unreadable form" }].filter(
+            (form) => !workspaceId || formWorkspace[form.id] === workspaceId,
+          );
           return Response.json({
             total_items: listed.length,
             page_count: 1,
@@ -146,6 +167,34 @@ describe("Typeform source", () => {
               id: form.id,
               title: form.title,
             })),
+          });
+        }
+
+        if (url.pathname === "/workspaces") {
+          const page = Number(url.searchParams.get("page") ?? "1");
+          const size = Number(url.searchParams.get("page_size") ?? "200");
+          const start = (page - 1) * size;
+          return Response.json({
+            total_items: workspaces.length,
+            page_count: 1,
+            items: workspaces.slice(start, start + size).map((workspace) => ({
+              id: workspace.id,
+              name: workspace.name,
+              forms: { count: workspace.formIds.length },
+            })),
+          });
+        }
+
+        const workspaceMatch = /^\/workspaces\/([^/]+)$/.exec(url.pathname);
+        if (workspaceMatch) {
+          const workspace = workspaces.find((candidate) => candidate.id === workspaceMatch[1]);
+          if (!workspace) {
+            return Response.json({ code: "NOT_FOUND", description: "Workspace not found" }, { status: 404 });
+          }
+          return Response.json({
+            id: workspace.id,
+            name: workspace.name,
+            forms: { count: workspace.formIds.length },
           });
         }
 
@@ -235,6 +284,63 @@ describe("Typeform source", () => {
     );
   });
 
+  it("lists selectable workspaces with form counts for source setup", async () => {
+    const options = await sourceTypeform.listOptions!(config(), "workspace_ids");
+    expect(options).toEqual([
+      { value: "ws-marketing", label: "Marketing", description: "2 forms" },
+      { value: "ws-partners", label: "Partners", description: "1 form" },
+    ]);
+    expect(requests.every((request) => request.startsWith("GET /workspaces?"))).toBe(true);
+  });
+
+  it("filters form options to the selected workspaces", async () => {
+    const options = await sourceTypeform.listOptions!(
+      config({ workspace_ids: ["ws-partners"] }),
+      "form_ids",
+    );
+    expect(options).toEqual([
+      { value: "form-b", label: "Partner form", description: "form-b" },
+    ]);
+    expect(requests.some((request) => request.includes("workspace_id=ws-partners"))).toBe(true);
+  });
+
+  it("discovers every form in the selected workspaces", async () => {
+    const catalog = await sourceTypeform.discover(config({ workspace_ids: ["ws-marketing"] }));
+    expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-a"]);
+    expect(
+      requests.some(
+        (request) => request.startsWith("GET /forms?") && request.includes("workspace_id=ws-marketing"),
+      ),
+    ).toBe(true);
+  });
+
+  it("combines explicit forms with forms from selected workspaces", async () => {
+    const catalog = await sourceTypeform.discover(
+      config({ workspace_ids: ["ws-partners"], form_ids: ["form-a"] }),
+    );
+    expect(catalog.streams.map((stream) => stream.name)).toEqual(["form-a", "form-b"]);
+    expect(requests).toContain("GET /forms/form-a");
+    expect(
+      requests.some(
+        (request) => request.startsWith("GET /forms?") && request.includes("workspace_id=ws-partners"),
+      ),
+    ).toBe(true);
+  });
+
+  it("validates configured workspaces during check", async () => {
+    const ok = await sourceTypeform.check(config({ workspace_ids: ["ws-partners"] }));
+    expect(ok.status).toBe("SUCCEEDED");
+    expect(requests).toEqual(["GET /workspaces/ws-partners"]);
+
+    requests = [];
+    const failed = await sourceTypeform.check(config({ workspace_ids: ["missing-ws"] }));
+    expect(failed.status).toBe("FAILED");
+    expect(failed.message).toContain("missing-ws");
+    expect(failed.message).toContain("404");
+    expect(failed.message).toContain(`${baseUrl}/workspaces/missing-ws`);
+    expect(requests).toEqual(["GET /workspaces/missing-ws"]);
+  });
+
   it("accepts form URLs and trims form identifiers", async () => {
     const catalog = await sourceTypeform.discover(
       config({
@@ -273,6 +379,12 @@ describe("Typeform source", () => {
     ).rejects.toThrow(/invalid Typeform form identifier/);
   });
 
+  it("rejects an invalid workspace identifier", async () => {
+    await expect(
+      sourceTypeform.discover(config({ workspace_ids: ["bad workspace!"] })),
+    ).rejects.toThrow(/invalid Typeform workspace identifier/);
+  });
+
   it("rejects a Typeform form URL used as the API base URL", async () => {
     const failed = await sourceTypeform.check(
       config({ base_url: "https://admin.typeform.com/form/form-a/results" }),
@@ -295,6 +407,14 @@ describe("Typeform source", () => {
     expect(failed.status).toBe("FAILED");
     expect(failed.message).toContain("missing-form");
     expect(requests).toEqual(["GET /forms/form-a", "GET /forms/missing-form"]);
+  });
+
+  it("reads a form from a selected workspace when explicit forms are also configured", async () => {
+    const extra = { workspace_ids: ["ws-partners"], form_ids: ["form-a"] };
+    const catalog = await sourceTypeform.discover(config(extra));
+    const stream = makeStream(catalog.streams, "full_refresh", "form-b");
+    const batches = await readBatches(stream, undefined, extra);
+    expect(batches[0]!.records.map((record) => record.response_id)).toEqual(["r4"]);
   });
 
   it("pages a full refresh and flattens answers", async () => {
