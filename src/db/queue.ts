@@ -4,8 +4,18 @@ import type { AttemptRow, JobRow, JobStream, LeaseFence } from "./repo.ts";
 import { emitEventSafe, type Queryable } from "./event-repo.ts";
 import { NOTIFY_CHANNELS, notify } from "./notify.ts";
 
+/** Default worker job lease duration in seconds. */
 export const LEASE_SECONDS = 90;
+const MAX_LEASE_SECONDS = 86_400;
 export const MAX_ATTEMPTS = 10;
+
+/** Parse `GASBYTE_JOB_LEASE_SECONDS`, falling back to the default on invalid values. */
+export function jobLeaseSeconds(raw: string | undefined = process.env.GASBYTE_JOB_LEASE_SECONDS): number {
+  if (raw === undefined || raw.trim() === "") return LEASE_SECONDS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return LEASE_SECONDS;
+  return Math.min(Math.max(Math.floor(value), 1), MAX_LEASE_SECONDS);
+}
 
 export interface JobWithConnection extends JobRow {
   connection_name: string;
@@ -113,6 +123,7 @@ export async function enqueueJob(
 
 export async function claimJob(db: Db): Promise<JobRow | null> {
   try {
+    const leaseSeconds = jobLeaseSeconds();
     const result = await db.query<JobRow>(
       `with candidate as (
          select id from jobs
@@ -125,10 +136,11 @@ export async function claimJob(db: Db): Promise<JobRow | null> {
        set status = 'claimed',
            attempts = attempts + 1,
            lease_id = gen_random_uuid(),
-           lease_expires_at = now() + interval '${LEASE_SECONDS} seconds',
+           lease_expires_at = now() + make_interval(secs => $1::double precision),
            started_at = coalesce(started_at, now())
        where id = (select id from candidate)
        returning *`,
+      [leaseSeconds],
     );
     const claimed = result.rows[0] ?? null;
     if (claimed) await notify(db, NOTIFY_CHANNELS.jobUpdates, claimed.id);
@@ -191,14 +203,15 @@ export async function heartbeatStatus(
   expectedAttempt?: number,
   leaseId?: string,
 ): Promise<HeartbeatStatus> {
+  const leaseSeconds = jobLeaseSeconds();
   const result = await db.query<{ cancel_requested: boolean }>(
-    `update jobs set lease_expires_at = now() + interval '${LEASE_SECONDS} seconds'
+    `update jobs set lease_expires_at = now() + make_interval(secs => $4::double precision)
      where id = $1
        and status in ('claimed', 'running')
        and ($2::int is null or attempts = $2)
        and ($3::uuid is null or lease_id = $3::uuid)
      returning cancel_requested`,
-    [jobId, expectedAttempt ?? null, leaseId ?? null],
+    [jobId, expectedAttempt ?? null, leaseId ?? null, leaseSeconds],
   );
   const row = result.rows[0];
   return { held: row !== undefined, cancelRequested: row?.cancel_requested ?? false };

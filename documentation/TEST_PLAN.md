@@ -317,8 +317,8 @@ Maps to: *Verify rolling restart and pod termination behavior with the Helm char
    kubectl -n "$NS" delete pod <worker-pod> --grace-period=0 --force
    ```
 
-4. Watch recovery. The lease is 90 seconds with a 15-second heartbeat, and the reaper runs every 30
-   seconds:
+4. Watch recovery. The default lease is 90 seconds (`GASBYTE_JOB_LEASE_SECONDS`) with a heartbeat at
+   one third of the lease (capped at 15 seconds), and the reaper runs every 30 seconds:
 
    ```bash
    kubectl -n "$NS" logs -l app.kubernetes.io/component=worker --prefix -f | grep -E "lease|requeued|succeeded"

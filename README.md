@@ -281,6 +281,7 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_API_INLINE_TIMEOUT_MS` | `120000` | Wall-clock timeout for an inline API connector operation |
 | `GASBYTE_WORKER_CONCURRENCY` | `1` | Concurrent jobs per worker process |
 | `GASBYTE_STREAM_CONCURRENCY` | `4` | Streams per job, capped at 32; each adds a source/destination connection and batch memory |
+| `GASBYTE_JOB_LEASE_SECONDS` | `90` | Worker job lease in seconds (max `86400`); heartbeats renew at one third of this value, capped at 15s |
 | `GASBYTE_PREFETCH_BATCHES` | `1` | Source batches read ahead while the current batch writes; `0` disables, capped at 8 |
 | `GASBYTE_BLOB_BACKEND` | `file` | Large-state backend: `file`, `s3`, or `gcs` |
 | `GASBYTE_BLOB_DIR` | `data/blobs` | Large-state blob root when backend is `file` |
@@ -384,7 +385,7 @@ connection cannot impersonate a user even if the network policy is missing.
 - API replicas are stateless. Readiness is `GET /api/ready`; it returns `503` while draining and
   checks the metadata database. Liveness stays on `GET /api/health`. On SIGTERM the API flips
   readiness, waits `GASBYTE_DRAIN_MS`, then closes the listener so in-flight requests finish.
-- Workers claim jobs with a 90-second lease, a fresh lease UUID, and heartbeat every 15 seconds.
+- Workers claim jobs with a 90-second lease by default (`GASBYTE_JOB_LEASE_SECONDS`), a fresh lease UUID, and heartbeat every 15 seconds (shorter leases heartbeat at one third of the lease).
   Heartbeats, state checkpoints, progress, completions, and retries are fenced by both attempt
   number and lease UUID, so a worker that loses its lease (including heartbeat failure) cannot
   overwrite state or the job after a peer reclaims it. Job, retry, event, and cancellation wakeups
