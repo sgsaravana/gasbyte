@@ -116,11 +116,19 @@ export function MultiSelect(props: {
                       checked={props.value.includes(option.value)}
                       onCheckedChange={() => toggle(option.value)}
                     />
-                    <span className="min-w-0 flex-1 truncate" title={option.value}>
+                    <span
+                      className="min-w-0 flex-1 truncate"
+                      title={option.description ? `${option.label} (${option.description})` : option.value}
+                    >
                       {option.label}
                     </span>
                     {option.description ? (
-                      <span className="shrink-0 text-xs text-muted-foreground">{option.description}</span>
+                      <span
+                        className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground"
+                        title={option.description}
+                      >
+                        {option.description}
+                      </span>
                     ) : null}
                   </label>
                 );

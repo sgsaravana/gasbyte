@@ -1,10 +1,11 @@
-import { Fragment, useState } from "react";
-import { ChevronDown, Columns3 } from "lucide-react";
+import { Fragment, useMemo, useState } from "react";
+import { ChevronDown, Columns3, Search } from "lucide-react";
 import type { StreamSchema } from "../../api.ts";
 import { PrimaryKeyPicker } from "../../components/primary-key-picker.tsx";
 import { SelectField } from "../../components/select-field.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Checkbox } from "../../components/ui/checkbox.tsx";
+import { Input } from "../../components/ui/input.tsx";
 import {
   Table,
   TableBody,
@@ -32,6 +33,17 @@ export function StreamPicker(props: {
   columnFooterNote?: string;
 }) {
   const [columnDialogKey, setColumnDialogKey] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const visibleStreams = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return props.streams;
+    return props.streams.filter((stream) => {
+      const key = keyOf(stream);
+      return [stream.name, stream.namespace, key, stream.jsonSchema.title].some((text) =>
+        text?.toLowerCase().includes(needle),
+      );
+    });
+  }, [props.streams, query]);
   const update = (key: string, patch: Partial<StreamChoice>) => {
     props.setChoices((previous) => {
       const current = previous[key]!;
@@ -44,11 +56,12 @@ export function StreamPicker(props: {
     });
   };
   const allSelected =
-    props.streams.length > 0 && props.streams.every((stream) => props.choices[keyOf(stream)]?.enabled);
+    visibleStreams.length > 0 &&
+    visibleStreams.every((stream) => props.choices[keyOf(stream)]?.enabled);
   const toggleAll = (checked: boolean) => {
     props.setChoices((previous) => {
       const next = { ...previous };
-      for (const stream of props.streams) {
+      for (const stream of visibleStreams) {
         const key = keyOf(stream);
         next[key] = { ...next[key]!, enabled: checked };
       }
@@ -61,6 +74,16 @@ export function StreamPicker(props: {
   const columnChoice = columnDialogKey ? props.choices[columnDialogKey] : undefined;
   return (
     <div className="stream-picker">
+      <div className="relative max-w-sm">
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search streams"
+          aria-label="Search streams"
+          className="pl-9"
+        />
+      </div>
       <div className="streams">
         <Table wrapperClassName="overflow-visible">
           <TableHeader>
@@ -77,7 +100,14 @@ export function StreamPicker(props: {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {props.streams.map((stream) => {
+            {visibleStreams.length === 0 ? (
+              <TableRow>
+                <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
+                  No streams match "{query.trim()}".
+                </TableCell>
+              </TableRow>
+            ) : null}
+            {visibleStreams.map((stream) => {
               const key = keyOf(stream);
               const choice = props.choices[key]!;
               const columns = streamColumnState(stream, choice);

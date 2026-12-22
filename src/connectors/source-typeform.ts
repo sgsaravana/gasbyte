@@ -80,14 +80,14 @@ const spec: ConnectorSpec = {
         items: { type: "string" },
         default: [],
         description:
-          "Typeform workspace IDs (the tables/form groups in Typeform) whose forms should be discovered. Selected workspaces sync every form they contain. Leave empty to discover every form in the account or use Form IDs.",
+          "Typeform workspace IDs (the tables/form groups in Typeform) whose forms should be discovered. Selected workspaces auto-select and sync every form they contain. Leave empty to discover every form in the account or use Form IDs.",
       },
       form_ids: {
         type: "array",
         items: { type: "string" },
         default: [],
         description:
-          "Form IDs or form URLs to discover (for example https://form.typeform.com/to/u6nXL7). When workspaces are also selected, these forms are added to the workspace forms. Leave both empty to discover every form in the account.",
+          "Form IDs or form URLs to discover (for example https://form.typeform.com/to/u6nXL7). The source picker shows each form's workspace table. When workspaces are also selected, these forms are added to the workspace forms. Leave both empty to discover every form in the account.",
       },
       page_size: {
         type: "integer",
@@ -639,6 +639,8 @@ async function requestJson(
 interface TypeformFormSummary {
   id: string;
   title: string;
+  workspaceId?: string;
+  workspaceName?: string;
 }
 
 interface TypeformWorkspaceSummary {
@@ -759,6 +761,47 @@ function workspaceOption(workspace: TypeformWorkspaceSummary): ConnectorOption {
   return { value: workspace.id, label: workspace.name, description: formLabel };
 }
 
+function formOption(form: TypeformFormSummary): ConnectorOption {
+  const description = form.workspaceName
+    ? `${form.workspaceName} · ${form.id}`
+    : form.id;
+  return { value: form.id, label: form.title, description };
+}
+
+async function listFormOptions(
+  config: TypeformConfig,
+  ctx: ConnectorContext,
+  throttle: Throttle,
+): Promise<ConnectorOption[]> {
+  let workspaces: TypeformWorkspaceSummary[] = [];
+  try {
+    workspaces = await listWorkspaceSummaries(config, ctx, throttle);
+  } catch (error) {
+    // Form selection should still work for tokens with only forms:read.
+    if (config.workspace_ids.length > 0) throw error;
+    const forms = await listFormSummaries(config, ctx, throttle);
+    return forms.map(formOption);
+  }
+  if (workspaces.length === 0) {
+    const forms = await listFormSummaries(config, ctx, throttle);
+    return forms.map(formOption);
+  }
+  const selectedWorkspaces =
+    config.workspace_ids.length > 0
+      ? workspaces.filter((workspace) => config.workspace_ids.includes(workspace.id))
+      : workspaces;
+  const forms: TypeformFormSummary[] = [];
+  const seen = new Set<string>();
+  for (const workspace of selectedWorkspaces) {
+    for (const form of await listFormSummaries(config, ctx, throttle, workspace.id)) {
+      if (seen.has(form.id)) continue;
+      seen.add(form.id);
+      forms.push({ ...form, workspaceId: workspace.id, workspaceName: workspace.name });
+    }
+  }
+  return forms.map(formOption);
+}
+
 async function listOptions(config: JsonObject, field: string): Promise<ConnectorOption[]> {
   if (field !== "workspace_ids" && field !== "form_ids") {
     throw new ConnectorError("config", `source-typeform does not support options for field "${field}"`);
@@ -778,11 +821,7 @@ async function listOptions(config: JsonObject, field: string): Promise<Connector
   if (field === "workspace_ids") {
     return (await listWorkspaceSummaries(parsed, ctx, throttle)).map(workspaceOption);
   }
-  const forms =
-    parsed.workspace_ids.length > 0
-      ? await listFormsInWorkspaces(parsed, ctx, throttle)
-      : await listFormSummaries(parsed, ctx, throttle);
-  return forms.map((form) => ({ value: form.id, label: form.title, description: form.id }));
+  return listFormOptions(parsed, ctx, throttle);
 }
 
 async function getForm(
