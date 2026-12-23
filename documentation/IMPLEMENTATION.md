@@ -2,7 +2,7 @@
 
 What exists, how it is verified, and where it diverges from the product plan.
 
-**Status:** `1.4.8`. The current release adds BigQuery post-load transforms and quality checks,
+**Status:** `1.4.9`. The current release adds BigQuery post-load transforms and quality checks,
 Postgres dropped-connection recovery, and Typeform admin URL and form-not-found diagnostics. It
 builds on advanced per-stream column configuration: the web UI lists every source column with all
 columns selected by default, lets operators deselect columns and rename selected columns for the
