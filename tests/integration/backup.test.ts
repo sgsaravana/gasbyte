@@ -125,6 +125,8 @@ describe("workspace backup and restore", () => {
     expect(rowIds(backup.tables.api_tokens)).toEqual([tokenId]);
     expect(rowIds(backup.tables.quality_checks)).toEqual([qualityCheck.id]);
     expect(rowIds(backup.tables.transform_models)).toEqual([transformModel.id]);
+    expect(backup.tables.payload_transforms).toHaveLength(0);
+    expect(backup.tables.stream_transformations).toHaveLength(0);
   });
 
   it("restores IDs, values, secrets, and checkpoints after destructive changes", async () => {
@@ -157,6 +159,8 @@ describe("workspace backup and restore", () => {
       api_tokens: 1,
       quality_checks: 1,
       transform_models: 1,
+      payload_transforms: 0,
+      stream_transformations: 0,
       inbound_triggers: 0,
     });
 

@@ -14,6 +14,7 @@ describe("hash routing", () => {
     expect(routeFromHash("#/connectors")).toMatchObject({ tab: "connectors" });
     expect(routeFromHash("#/secrets")).toMatchObject({ tab: "secrets" });
     expect(routeFromHash("#/triggers")).toMatchObject({ tab: "triggers" });
+    expect(routeFromHash("#/transformations")).toMatchObject({ tab: "transformations" });
     expect(routeFromHash("#/audit")).toMatchObject({ tab: "audit" });
   });
 
@@ -80,6 +81,7 @@ describe("hash routing", () => {
       { tab: "connections" as const, connection: null, newConnection: true },
       { tab: "secrets" as const, connection: null, newConnection: false },
       { tab: "triggers" as const, connection: null, newConnection: false },
+      { tab: "transformations" as const, connection: null, newConnection: false },
     ]) {
       expect(routeFromHash(hashFromRoute(route))).toEqual(route);
     }

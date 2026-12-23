@@ -31,6 +31,8 @@ export interface BackupBundle {
     api_tokens: unknown[];
     quality_checks: unknown[];
     transform_models: unknown[];
+    payload_transforms?: unknown[];
+    stream_transformations?: unknown[];
     inbound_triggers?: unknown[];
   };
 }
@@ -53,6 +55,20 @@ const TABLES: TableEntry[] = [
   { table: "states", key: "states", scoped: false, connectionScoped: true, conflict: ["connection_id", "namespace", "stream"] },
   { table: "secrets", key: "secrets", scoped: true, connectionScoped: false, conflict: ["workspace_id", "name"] },
   { table: "alert_channels", key: "alert_channels", scoped: true, connectionScoped: false, conflict: ["id"] },
+  {
+    table: "payload_transforms",
+    key: "payload_transforms",
+    scoped: true,
+    connectionScoped: false,
+    conflict: ["id"],
+  },
+  {
+    table: "stream_transformations",
+    key: "stream_transformations",
+    scoped: false,
+    connectionScoped: true,
+    conflict: ["connection_id", "namespace", "stream"],
+  },
   { table: "api_tokens", key: "api_tokens", scoped: true, connectionScoped: false, conflict: ["id"] },
   {
     table: "connection_triggers",
@@ -176,6 +192,11 @@ export async function exportWorkspace(
     const apiTokens = await q("select * from api_tokens where workspace_id = $1 order by name");
     const qualityChecks = await q("select * from quality_checks where workspace_id = $1 order by stream, name");
     const transformModels = await q("select * from transform_models where workspace_id = $1 order by name");
+    const payloadTransforms = await q("select * from payload_transforms where workspace_id = $1 order by name");
+    const streamTransformations = await q(
+      `select st.* from stream_transformations st join connections c on c.id = st.connection_id
+       where c.workspace_id = $1 order by st.connection_id, st.namespace, st.stream`,
+    );
     const inboundTriggers = await q("select * from inbound_triggers where workspace_id = $1 order by name");
     return {
       sources,
@@ -189,6 +210,8 @@ export async function exportWorkspace(
       apiTokens,
       qualityChecks,
       transformModels,
+      payloadTransforms,
+      streamTransformations,
       inboundTriggers,
     };
   });
@@ -219,6 +242,8 @@ export async function exportWorkspace(
       api_tokens: snapshot.apiTokens,
       quality_checks: snapshot.qualityChecks,
       transform_models: snapshot.transformModels,
+      payload_transforms: snapshot.payloadTransforms,
+      stream_transformations: snapshot.streamTransformations,
       inbound_triggers: snapshot.inboundTriggers,
     },
   };
@@ -265,7 +290,7 @@ async function upsertRows(
 
 async function deleteAbsentConnectionTableRows(
   client: PoolClient,
-  table: "stream_configs" | "states",
+  table: "stream_configs" | "stream_transformations" | "states",
   rows: BackupRow[],
   connectionIds: string[],
 ): Promise<void> {
@@ -364,7 +389,17 @@ export async function importWorkspace(
       [workspaceId, JSON.stringify(triggerBindings), connectionIds],
     );
     await deleteAbsentConnectionTableRows(client, "stream_configs", prepared.stream_configs ?? [], connectionIds);
+    await deleteAbsentConnectionTableRows(client, "stream_transformations", prepared.stream_transformations ?? [], connectionIds);
     await deleteAbsentConnectionTableRows(client, "states", prepared.states ?? [], connectionIds);
+
+    const payloadTransformIds = ids(prepared.payload_transforms ?? []);
+    await client.query(
+      `delete from payload_transforms pt
+       where pt.workspace_id = $1
+         and not (pt.id = any($2::uuid[]))
+         and not exists (select 1 from stream_transformations st where st.transform_id = pt.id)`,
+      [workspaceId, payloadTransformIds],
+    );
 
     const checkIds = ids(prepared.quality_checks ?? []);
     await client.query(

@@ -1,4 +1,4 @@
-import type { StreamSchema } from "../../api.ts";
+import type { StreamSchema, StreamTransformationBinding } from "../../api.ts";
 import {
   columnRenamesForSelection,
   splitFields,
@@ -14,11 +14,13 @@ export interface StreamChoice {
   pk: string;
   selectedFields: string[] | null;
   columnRenames: Record<string, string>;
+  transformation: StreamTransformationBinding | null;
 }
 
 export interface ColumnSelection {
   selectedFields: string[] | null;
   columnRenames: Record<string, string>;
+  transformation?: StreamTransformationBinding | null;
 }
 
 export function keyOf(stream: { namespace: string; name: string }): string {
@@ -39,6 +41,7 @@ export function defaultStreamChoice(stream: StreamSchema, enabled = false): Stre
     pk: flattenPk(stream.primaryKey),
     selectedFields: null,
     columnRenames: {},
+    transformation: null,
   };
 }
 
@@ -87,6 +90,7 @@ export function streamSelectionFor(
     ...(primaryKeys.length > 0 ? { primaryKeys } : {}),
     selectedFields: columns.selectedFields,
     columnRenames: columns.columnRenames,
+    ...(choice.transformation ? { transformation: choice.transformation } : {}),
     ...extra,
   };
 }

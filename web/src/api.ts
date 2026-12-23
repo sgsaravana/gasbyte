@@ -355,6 +355,7 @@ export interface StreamConfigRow {
   column_renames: Record<string, string>;
   schema: { properties?: Record<string, { type?: string | string[]; format?: string }> };
   is_resumable: boolean;
+  transformation?: StreamTransformationBinding | null;
 }
 
 export interface QualityCheckRow {
@@ -405,6 +406,46 @@ export interface UsageReport {
     estimated_cost: number | null;
   }>;
   totals: { jobs: number; records: number; bytes: number; runtime_seconds: number; estimated_cost: number };
+}
+
+export type PayloadTransformMode = "row" | "row_parallel" | "batch";
+
+export interface PayloadTransform {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string | null;
+  url: string;
+  headers: Record<string, string>;
+  attributes: string[];
+  timeout_ms: number;
+  max_attempts: number;
+  max_concurrency: number;
+  rate_limit_per_minute: number | null;
+  idempotency_header: string;
+  allow_private_network: boolean;
+  enabled: boolean;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  used_by?: number;
+}
+
+export interface StreamTransformationBinding {
+  transformId: string;
+  mode: PayloadTransformMode;
+  mapping: Record<string, string>;
+  batchSize: number;
+  maxBytes: number;
+  concurrency: number;
+}
+
+export interface TransformTestResult {
+  ok: boolean;
+  status_code: number | null;
+  duration_ms: number;
+  response?: unknown;
+  error?: string;
 }
 
 export interface TriggerSummary {

@@ -4,6 +4,7 @@ export type Tab =
   | "sources"
   | "destinations"
   | "connectors"
+  | "transformations"
   | "triggers"
   | "secrets"
   | "audit";
@@ -13,6 +14,7 @@ const TABS: Tab[] = [
   "sources",
   "destinations",
   "connectors",
+  "transformations",
   "triggers",
   "secrets",
   "audit",

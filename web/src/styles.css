@@ -186,6 +186,10 @@
     @apply transition-colors duration-150;
   }
 
+  .nav-badge {
+    @apply ml-auto rounded-full border border-border bg-muted px-1.5 py-0.5 text-[10px] font-medium lowercase leading-none text-muted-foreground;
+  }
+
   nav button[aria-current="page"] .nav-icon {
     color: var(--nav-color);
   }

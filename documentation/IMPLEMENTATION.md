@@ -165,9 +165,26 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   columns are selected with identity names unless changed. Sources read only selected fields; the
   engine derives a destination-facing stream with renamed
   schema keys, selected fields, primary key, and cursor, renames record keys before the destination
-  write (after PII hashing), and keeps destination DDL additive. Destination names must be unique
-  among selected columns, use portable identifier characters, and avoid reserved metadata columns;
-  cursor and primary-key columns must remain selected.
+  write (then applies an optional pre-load transformation, then PII hashing), and keeps destination
+  DDL additive. Destination names must be unique among selected columns, use portable identifier
+  characters, and avoid reserved metadata columns; cursor and primary-key columns must remain
+  selected.
+- **Pre-load payload transformations (phase 1, beta).** Workspace-scoped definitions (`payload_transforms`)
+  declare input attributes, an http(s) endpoint, headers with `secret://key` references, timeout,
+  retry count, process-wide concurrency, optional per-minute rate limit, idempotency header, and
+  admin-gated private-network access; one binding per stream (`stream_transformations`) stores the
+  mode (`row`, `row_parallel`, `batch`), payload-key-to-destination-column mapping, and batch row /
+  byte / concurrency limits. Bindings are validated against selected destination columns in the
+  stream column dialog, connection creation, and stream PATCH; column or attribute changes that would
+  invalidate a binding are rejected. During sync the engine calls the endpoint after key renaming
+  and before PII hashing and `writeBatch`, sends a JSON object per row or a JSON array per chunk,
+  requires identical keys and row count in the response, and rewrites only mapped columns. Transient
+  HTTP errors and timeouts retry with backoff/`Retry-After`; non-retryable errors fail the batch
+  closed so untransformed data is never written; delete markers and rows whose mapped values are all
+  null are skipped. Request and response bodies are never logged, calls share a per-process
+  semaphore and rate limit keyed by transform, and a deterministic payload hash is sent in the
+  configurable idempotency header. The Transformations page edits definitions and runs a synchronous
+  one-request test; inline TypeScript scripts remain phase 2.
 - **Secret keys and names.** Each secret has an immutable `key` used by `secret://key` references
   and an editable readable `name` label. Existing secrets backfill the label from the key; changing
   the label never changes references. The CLI `secret set <key> --name <label>` sets both, and the
