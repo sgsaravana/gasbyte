@@ -353,6 +353,9 @@ GASBYTE_AUTH_SIGN_OUT_URL=https://sso.example.com/oauth2/sign_out
   as `*@example.com`. Admin takes precedence over editor; authenticated users in neither list get
   `GASBYTE_AUTH_DEFAULT_ROLE`. To grant one person editor while everyone else stays viewer, list
   that address under `GASBYTE_AUTH_EDITOR_EMAILS` and keep `GASBYTE_AUTH_DEFAULT_ROLE=viewer`.
+- Editors can use saved secrets (`secret://key`) when configuring sources, but only admins can add,
+  change, or delete secrets or reference them in destinations and triggers. An editor chooses the
+  source's target host, so treat editors as trusted with the secrets they can reference.
 - Set `GASBYTE_AUTH_ALLOW_TOKEN=true` to keep using the CLI and API tokens alongside proxy
   identities. When false, bearer tokens are ignored in `proxy` mode.
 - `GASBYTE_AUTH_SIGN_OUT_URL` points the web UI sign-out button at the ingress logout endpoint.

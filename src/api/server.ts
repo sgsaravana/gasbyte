@@ -612,7 +612,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       return reply;
     }
     request.auth = auth;
-    const required = requiredRole(request.method, request.url);
+    // Prefer the matched route: percent-encoded URLs still route but would miss the path policy.
+    const required = requiredRole(request.method, request.routeOptions.url ?? request.url);
     if (!can(auth.role, required)) {
       try {
         request.auditId = await recordFallbackAudit(
@@ -858,9 +859,6 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       return reply.code(403).send({ error: "source-singer requires admin role" });
     }
     const body = z.object({ config: z.record(z.string(), z.unknown()) }).parse(request.body ?? {});
-    if (request.auth?.role !== "admin" && containsSecretRef(body.config as JsonObject)) {
-      return reply.code(403).send({ error: "using secret:// references requires admin role" });
-    }
     const connector = await resolveSourceConnector(options.db, name);
     const result = await inlineWork.run(`connector.test:${name}`, () =>
       certifySource(connector, body.config as JsonObject),
@@ -879,9 +877,6 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         config: z.record(z.string(), z.unknown()),
       })
       .parse(request.body ?? {});
-    if (request.auth?.role !== "admin" && containsSecretRef(body.config as JsonObject)) {
-      throw new ConnectorError("config", "using secret:// references requires admin role");
-    }
     const connector = await resolveSourceConnector(options.db, name);
     if (!connector.listOptions) {
       throw new ConnectorError("config", `connector "${name}" does not support option discovery`);
@@ -913,11 +908,16 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       return reply.code(403).send({ error: "source-singer requires admin role" });
     }
     const body = z.object({ config: z.record(z.string(), z.unknown()) }).parse(request.body ?? {});
-    if (request.auth?.role !== "admin" && containsSecretRef(body.config as JsonObject)) {
-      return reply.code(403).send({ error: "using secret:// references requires admin role" });
-    }
     const spec = await findConnectorSpec(options.db, name);
     if (!spec) throw new ConnectorError("config", `unknown connector "${name}"`);
+    // Editors may use saved secrets in sources; destinations still require admin.
+    if (
+      spec.actorType !== "source" &&
+      request.auth?.role !== "admin" &&
+      containsSecretRef(body.config as JsonObject)
+    ) {
+      return reply.code(403).send({ error: "using secret:// references requires admin role" });
+    }
     const result = await inlineWork.run(`connector.check:${name}`, () =>
       endpointCheck(
         options,
@@ -950,9 +950,6 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const config = body.config as JsonObject;
     if (body.connector === "source-singer" && request.auth?.role !== "admin") {
       return reply.code(403).send({ error: "source-singer requires admin role" });
-    }
-    if (request.auth?.role !== "admin" && containsSecretRef(config)) {
-      return reply.code(403).send({ error: "using secret:// references requires admin role" });
     }
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);
@@ -989,9 +986,6 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const config = body.config as JsonObject;
     if (body.connector === "source-singer" && request.auth?.role !== "admin") {
       return reply.code(403).send({ error: "source-singer requires admin role" });
-    }
-    if (request.auth?.role !== "admin" && containsSecretRef(config)) {
-      return reply.code(403).send({ error: "using secret:// references requires admin role" });
     }
     const spec = await requireEndpointSpec(options, body.connector, "source");
     assertRequiredConfig(spec, config);

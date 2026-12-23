@@ -319,6 +319,8 @@ export function requiredRole(method: string, url: string): Role {
     return "admin";
   }
   if (method === "GET" || method === "HEAD") return "viewer";
+  // Editors may reference secrets in sources, but only admins manage the secrets themselves.
+  if (path === "/api/secrets" || path.startsWith("/api/secrets/")) return "admin";
   // Transform models execute arbitrary SQL with destination credentials.
   if (
     /^\/api\/connections\/[^/]+\/transforms(?:\/run)?$/.test(path) ||
