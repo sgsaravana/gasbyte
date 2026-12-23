@@ -217,6 +217,7 @@ export interface ConnectorOption {
   value: string;
   label: string;
   description?: string;
+  workspaceId?: string;
 }
 
 export interface StreamSchema {

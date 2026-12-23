@@ -1630,25 +1630,52 @@ function Endpoints(props: {
 
   const fetchTypeformForms = async (
     overrides: Record<string, unknown> = {},
-    autoSelect = false,
+    autoSelectWorkspaceIds: string[] = [],
   ) => {
     if (!connector) return;
     const requestId = ++typeformFormRequestRef.current;
     setTypeformFormsLoading(true);
     setTypeformFormsError(null);
     try {
-      const parsed = configFromForm(schema, { ...values, ...overrides, form_ids: "" });
+      const parsed = configFromForm(schema, {
+        ...values,
+        ...overrides,
+        workspace_ids: "",
+        form_ids: "",
+      });
       const response = await api<{ options: ConnectorOption[] }>(
         `/connectors/${encodeURIComponent(connector)}/options`,
         { method: "POST", body: JSON.stringify({ field: "form_ids", config: parsed }) },
       );
       if (requestId !== typeformFormRequestRef.current) return;
       setTypeformForms(response.options);
-      if (autoSelect) {
-        setValues((previous) => ({
-          ...previous,
-          form_ids: response.options.map((option) => option.value).join(", "),
-        }));
+      if (autoSelectWorkspaceIds.length > 0) {
+        const autoSelected = response.options
+          .filter(
+            (option) =>
+              option.workspaceId !== undefined &&
+              autoSelectWorkspaceIds.includes(option.workspaceId),
+          )
+          .map((option) => option.value);
+        if (autoSelected.length > 0) {
+          setValues((previous) => {
+            const existing = (
+              typeof previous.form_ids === "string"
+                ? previous.form_ids
+                : Array.isArray(previous.form_ids)
+                  ? previous.form_ids.map(String).join(",")
+                  : ""
+            )
+              .split(",")
+              .map((item) => item.trim())
+              .filter(Boolean);
+            const merged = [...existing];
+            for (const id of autoSelected) {
+              if (!merged.includes(id)) merged.push(id);
+            }
+            return { ...previous, form_ids: merged.join(", ") };
+          });
+        }
       }
     } catch (caught) {
       if (requestId !== typeformFormRequestRef.current) return;
@@ -1878,12 +1905,11 @@ function Endpoints(props: {
                               options={typeformWorkspaces ?? []}
                               onChange={(next) => {
                                 const workspaceIds = next.join(", ");
+                                const addedWorkspaceIds = next.filter(
+                                  (id) => !selectedTypeformWorkspaceIds.includes(id),
+                                );
                                 setValues((previous) => ({ ...previous, workspace_ids: workspaceIds }));
-                                if (next.length > 0) {
-                                  void fetchTypeformForms({ workspace_ids: workspaceIds }, true);
-                                } else {
-                                  void fetchTypeformForms({ workspace_ids: "" });
-                                }
+                                void fetchTypeformForms({ workspace_ids: "" }, addedWorkspaceIds);
                               }}
                               placeholder={
                                 typeformWorkspaces ? "Select workspaces (tables)" : "Fetch workspaces to choose"
@@ -1910,7 +1936,7 @@ function Endpoints(props: {
                           </Button>
                         </div>
                         <span className="field-hint">
-                          Select Typeform workspaces (the tables/groupings that hold your forms). Selected workspaces auto-select all their forms in Form IDs and sync every form in them. The token needs the <code>workspaces:read</code> scope.
+                          Select Typeform workspaces (the tables/groupings that hold your forms). Selected workspaces auto-select all their forms in Form IDs and sync every form in them; other forms remain selectable in Form IDs. The token needs the <code>workspaces:read</code> scope.
                         </span>
                         {typeformWorkspacesError ? (
                           <p className="error small">{typeformWorkspacesError}</p>

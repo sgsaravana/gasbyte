@@ -136,6 +136,8 @@ export interface ConnectorOption {
   value: string;
   label: string;
   description?: string;
+  /** Owning container identifier when options are grouped by a parent resource. */
+  workspaceId?: string;
 }
 
 export interface SourceConnector {

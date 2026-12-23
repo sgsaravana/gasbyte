@@ -274,9 +274,24 @@ describe("Typeform source", () => {
   it("lists selectable forms with their workspace table for source setup", async () => {
     const options = await sourceTypeform.listOptions!(config({ form_ids: ["form-a"] }), "form_ids");
     expect(options).toEqual([
-      { value: "form-a", label: "Customer survey", description: "Marketing · form-a" },
-      { value: "ghost-form", label: "Unreadable form", description: "Marketing · ghost-form" },
-      { value: "form-b", label: "Partner form", description: "Partners · form-b" },
+      {
+        value: "form-a",
+        label: "Customer survey",
+        description: "Marketing · form-a",
+        workspaceId: "ws-marketing",
+      },
+      {
+        value: "ghost-form",
+        label: "Unreadable form",
+        description: "Marketing · ghost-form",
+        workspaceId: "ws-marketing",
+      },
+      {
+        value: "form-b",
+        label: "Partner form",
+        description: "Partners · form-b",
+        workspaceId: "ws-partners",
+      },
     ]);
     expect(requests.some((request) => request.startsWith("GET /workspaces?"))).toBe(true);
     expect(
@@ -298,16 +313,33 @@ describe("Typeform source", () => {
     expect(requests.every((request) => request.startsWith("GET /workspaces?"))).toBe(true);
   });
 
-  it("filters form options to the selected workspaces", async () => {
+  it("lists all form options even when workspaces are selected", async () => {
     const options = await sourceTypeform.listOptions!(
       config({ workspace_ids: ["ws-partners"] }),
       "form_ids",
     );
     expect(options).toEqual([
-      { value: "form-b", label: "Partner form", description: "Partners · form-b" },
+      {
+        value: "form-a",
+        label: "Customer survey",
+        description: "Marketing · form-a",
+        workspaceId: "ws-marketing",
+      },
+      {
+        value: "ghost-form",
+        label: "Unreadable form",
+        description: "Marketing · ghost-form",
+        workspaceId: "ws-marketing",
+      },
+      {
+        value: "form-b",
+        label: "Partner form",
+        description: "Partners · form-b",
+        workspaceId: "ws-partners",
+      },
     ]);
+    expect(requests.some((request) => request.includes("workspace_id=ws-marketing"))).toBe(true);
     expect(requests.some((request) => request.includes("workspace_id=ws-partners"))).toBe(true);
-    expect(requests.some((request) => request.includes("workspace_id=ws-marketing"))).toBe(false);
   });
 
   it("discovers every form in the selected workspaces", async () => {
