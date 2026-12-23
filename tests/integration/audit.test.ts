@@ -367,7 +367,7 @@ describe("audit logging", () => {
     }
   });
 
-  it("requires admin for secret references, Singer, private webhooks, and redacts viewer configs", async () => {
+  it("lets editors use secrets in sources but requires admin for managing them, Singer, private webhooks, and redacts viewer configs", async () => {
     const secret = await app.inject({
       method: "POST",
       url: "/api/secrets",
@@ -386,7 +386,51 @@ describe("audit logging", () => {
         config: { url: "secret://hook-url", schemas: ["src"] },
       },
     });
-    expect(editorSecretSource.statusCode).toBe(403);
+    expect(editorSecretSource.statusCode).toBe(201);
+    expect(editorSecretSource.body).not.toContain("https://example.test/hook");
+
+    const editorSecretSourceUpdate = await app.inject({
+      method: "PUT",
+      url: `/api/sources/${(JSON.parse(editorSecretSource.body) as { source: { id: string } }).source.id}`,
+      headers: editorAuth,
+      payload: {
+        name: "editor-secret-source-renamed",
+        connector: "source-postgres",
+        config: { url: "secret://hook-url", schemas: ["src"] },
+      },
+    });
+    expect(editorSecretSourceUpdate.statusCode).toBe(200);
+
+    const editorSecretWrites = [
+      { method: "POST", url: "/api/secrets", payload: { key: "editor-key", value: "x" } },
+      { method: "PATCH", url: "/api/secrets/hook-url", payload: { value: "x" } },
+      { method: "DELETE", url: "/api/secrets/hook-url" },
+      { method: "DELETE", url: "/api/%73ecrets/hook-url" },
+    ] as const;
+    for (const write of editorSecretWrites) {
+      const response = await app.inject({ ...write, headers: editorAuth });
+      expect({ ...write, status: response.statusCode }).toEqual({ ...write, status: 403 });
+    }
+
+    const editorSecretDestination = await app.inject({
+      method: "POST",
+      url: "/api/destinations",
+      headers: editorAuth,
+      payload: {
+        name: "editor-secret-destination",
+        connector: "destination-postgres",
+        config: { url: "secret://hook-url" },
+      },
+    });
+    expect(editorSecretDestination.statusCode).toBe(403);
+
+    const editorSecretDestinationCheck = await app.inject({
+      method: "POST",
+      url: "/api/connectors/destination-postgres/check",
+      headers: editorAuth,
+      payload: { config: { url: "secret://hook-url" } },
+    });
+    expect(editorSecretDestinationCheck.statusCode).toBe(403);
 
     const editorSecretCheck = await app.inject({
       method: "POST",
@@ -394,13 +438,13 @@ describe("audit logging", () => {
       headers: editorAuth,
       payload: {
         config: {
-          base_url: "https://attacker.example",
+          base_url: "http://127.0.0.1:1",
           auth: { type: "bearer", token: "secret://hook-url" },
           streams: [{ name: "x", path: "/x", records: "$[*]" }],
         },
       },
     });
-    expect(editorSecretCheck.statusCode).toBe(403);
+    expect(editorSecretCheck.statusCode).toBe(200);
 
     const editorTriggerSecret = await app.inject({
       method: "POST",

@@ -652,7 +652,7 @@ export function App() {
         ) : null}
 
         {tab === "secrets" ? (
-          <Secrets secrets={secrets} onChanged={load} onError={setError} />
+          <Secrets secrets={secrets} canManage={identity?.role === "admin"} onChanged={load} onError={setError} />
         ) : null}
 
         {tab === "dashboard" ? (
@@ -1131,6 +1131,7 @@ function DynamicConfigForm(props: {
 
 function Secrets(props: {
   secrets: SecretInfo[];
+  canManage: boolean;
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -1143,7 +1144,8 @@ function Secrets(props: {
   const [editing, setEditing] = useState<SecretInfo | null>(null);
   const [formRequested, setFormRequested] = useState(false);
   const [emptyDismissed, setEmptyDismissed] = useState(false);
-  const formOpen = formRequested || (props.secrets.length === 0 && !emptyDismissed);
+  const formOpen =
+    props.canManage && (formRequested || (props.secrets.length === 0 && !emptyDismissed));
 
   useEffect(() => {
     if (props.secrets.length > 0) setEmptyDismissed(false);
@@ -1266,12 +1268,15 @@ function Secrets(props: {
               <h2>Secrets</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Encrypted at rest. Values are never displayed after creation.
+                {props.canManage ? null : " Only admins can add, change, or delete secrets."}
               </p>
             </div>
-            <Button onClick={openForm}>
-              <Plus className="h-4 w-4" />
-              Add secret
-            </Button>
+            {props.canManage ? (
+              <Button onClick={openForm}>
+                <Plus className="h-4 w-4" />
+                Add secret
+              </Button>
+            ) : null}
           </div>
           <Table>
             <TableHeader>
@@ -1305,27 +1310,29 @@ function Secrets(props: {
                     </div>
                   </TableCell>
                   <TableCell>
-                    <div className="row-actions">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title={`Edit ${secret.name}`}
-                        aria-label={`Edit ${secret.name}`}
-                        disabled={busy}
-                        onClick={() => void openEdit(secret)}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="text-destructive hover:text-destructive"
-                        aria-label={`Delete ${secret.name}`}
-                        onClick={() => void remove(secret.key)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
+                    {props.canManage ? (
+                      <div className="row-actions">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title={`Edit ${secret.name}`}
+                          aria-label={`Edit ${secret.name}`}
+                          disabled={busy}
+                          onClick={() => void openEdit(secret)}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-destructive hover:text-destructive"
+                          aria-label={`Delete ${secret.name}`}
+                          onClick={() => void remove(secret.key)}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    ) : null}
                   </TableCell>
                 </TableRow>
               ))}

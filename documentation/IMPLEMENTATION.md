@@ -210,8 +210,10 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   datasets. Lineage event delivery is best-effort when configured. Usage aggregates jobs and attempts
   in a day window; cost is a flat per-gigabyte estimate when configured.
 - **Security boundaries.** Token mode fails closed when no token is configured; shipped placeholder
-  credentials are rejected. SQL transform mutations, `source-singer` configuration, `secret://`
-  usage in endpoint/trigger configs, and private-network webhook overrides require `admin`. Viewer
+  credentials are rejected. SQL transform mutations, `source-singer` configuration, creating,
+  updating, or deleting secrets, `secret://` usage in destination/trigger configs, and
+  private-network webhook overrides require `admin`. Editors can use saved secrets in source configs,
+  including connection checks and field option discovery, without seeing their values. Viewer
   API responses redact inline credentials. HTTP/declarative/Typeform connectors and webhook targets
   use a shared egress guard that blocks private, loopback, link-local, and metadata addresses unless
   the operator sets `GASBYTE_CONNECTOR_ALLOW_PRIVATE_NETWORK` (connectors) or an admin enables the

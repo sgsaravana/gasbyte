@@ -527,6 +527,37 @@ describe("REST API", () => {
           { value: "form-b", label: "Partner form", description: "form-b" },
         ],
       });
+
+      const secret = await app.inject({
+        method: "POST",
+        url: "/api/secrets",
+        headers: auth,
+        payload: { key: "typeform-options-token", value: "opts-token" },
+      });
+      expect(secret.statusCode).toBe(201);
+      const editor = await app.inject({
+        method: "POST",
+        url: "/api/tokens",
+        headers: auth,
+        payload: { name: "options-editor", role: "editor" },
+      });
+      expect(editor.statusCode).toBe(201);
+      const editorResponse = await app.inject({
+        method: "POST",
+        url: "/api/connectors/source-typeform/options",
+        headers: { authorization: `Bearer ${(await json(editor)).token}` },
+        payload: {
+          field: "form_ids",
+          config: {
+            token: "secret://typeform-options-token",
+            base_url: `http://127.0.0.1:${fake.port}`,
+            request_interval_ms: 0,
+          },
+        },
+      });
+      expect(editorResponse.statusCode).toBe(200);
+      expect(await json(editorResponse)).toEqual(await json(response));
+
       const unsupported = await app.inject({
         method: "POST",
         url: "/api/connectors/source-postgres/options",
