@@ -1,0 +1,477 @@
+import { beforeEach, describe, expect, it } from "bun:test";
+import {
+  destinationColumnNames,
+  validateIdempotencyHeader,
+  validateTransformAttributes,
+  validateTransformHeaders,
+  validateTransformMapping,
+  validateTransformRequestShape,
+  validateTransformResponseShape,
+} from "../../src/core/payload-transforms.ts";
+import type { PayloadTransformRow, StreamTransformationRow } from "../../src/db/payload-transform-repo.ts";
+import {
+  applyRecordTransformation,
+  resetTransformLimits,
+  testTransformPayload,
+  type TransformRuntime,
+} from "../../src/runtime/payload-transforms.ts";
+import { ConnectorError, CancelledError } from "../../src/core/errors.ts";
+import type { RecordMessage } from "../../src/core/types.ts";
+
+function definition(overrides: Partial<PayloadTransformRow> = {}): PayloadTransformRow {
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    workspace_id: "22222222-2222-4222-8222-222222222222",
+    name: "redact",
+    description: null,
+    url: "https://api.example.test/transform",
+    headers: {},
+    attributes: ["email", "phone"],
+    timeout_ms: 5000,
+    max_attempts: 3,
+    max_concurrency: 4,
+    rate_limit_per_minute: null,
+    idempotency_header: "Idempotency-Key",
+    allow_private_network: true,
+    enabled: true,
+    created_by: null,
+    created_at: new Date(),
+    updated_at: new Date(),
+    ...overrides,
+  };
+}
+
+function binding(overrides: Partial<StreamTransformationRow> = {}): StreamTransformationRow {
+  return {
+    connection_id: "33333333-3333-4333-8333-333333333333",
+    namespace: "src",
+    stream: "users",
+    transform_id: "11111111-1111-4111-8111-111111111111",
+    mode: "batch",
+    mapping: { email: "email", phone: "phone_number" },
+    batch_size: 100,
+    max_bytes: 1_048_576,
+    concurrency: 4,
+    created_at: new Date(),
+    updated_at: new Date(),
+    ...overrides,
+  };
+}
+
+function record(index: number, data: Record<string, unknown>, meta?: Record<string, unknown>): RecordMessage {
+  return {
+    stream: "users",
+    namespace: "src",
+    data: data as RecordMessage["data"],
+    emittedAt: new Date(0).toISOString(),
+    ...(meta ? { meta: meta as RecordMessage["meta"] } : {}),
+  };
+}
+
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+const lookup = (name: string): string | null => (name === "api-token" ? "top-secret-token" : null);
+
+describe("payload transform validation", () => {
+  it("validates attributes, headers, and idempotency header names", () => {
+    expect(() => validateTransformAttributes(["email", "phone_number"])).not.toThrow();
+    expect(() => validateTransformAttributes([])).toThrow(ConnectorError);
+    expect(() => validateTransformAttributes(["email", "email"])).toThrow(/duplicate/);
+    expect(() => validateTransformAttributes(["bad attribute"])).toThrow(/invalid/);
+    expect(() => validateTransformHeaders({ Authorization: "Bearer x" })).not.toThrow();
+    expect(() => validateTransformHeaders({ "Content-Type": "text/plain" })).toThrow(/managed/);
+    expect(() => validateTransformHeaders({ "bad header": "x" })).toThrow(/invalid/);
+    expect(() => validateIdempotencyHeader("Idempotency-Key")).not.toThrow();
+    expect(() => validateIdempotencyHeader("")).not.toThrow();
+    expect(() => validateIdempotencyHeader("bad header")).toThrow(/idempotency_header/);
+  });
+
+  it("computes destination columns from selected source columns and renames", () => {
+    expect(
+      destinationColumnNames({
+        selectedFields: ["email", "phone", "name"],
+        columnRenames: { phone: "phone_number" },
+        schema: { properties: { email: {}, phone: {}, name: {}, skipped: {} } },
+      }),
+    ).toEqual(["email", "phone_number", "name"]);
+  });
+
+  it("requires an exact, unique mapping onto selected destination columns", () => {
+    const attributes = ["email", "phone"];
+    const columns = ["email", "phone_number"];
+    expect(() => validateTransformMapping(attributes, { email: "email", phone: "phone_number" }, columns)).not.toThrow();
+    expect(() => validateTransformMapping(attributes, { email: "email" }, columns)).toThrow(/missing/);
+    expect(() => validateTransformMapping(attributes, { email: "email", phone: "phone_number", x: "email" }, columns)).toThrow(/not declared/);
+    expect(() => validateTransformMapping(attributes, { email: "missing", phone: "phone_number" }, columns)).toThrow(/not a selected/);
+    expect(() => validateTransformMapping(attributes, { email: "email", phone: "email" }, columns)).toThrow(/both map/);
+  });
+
+  it("validates request and response shapes strictly per mode", () => {
+    const attributes = ["email", "phone"];
+    expect(() => validateTransformRequestShape("row", { email: "a", phone: "b" }, attributes)).not.toThrow();
+    expect(() => validateTransformRequestShape("row", { email: "a" }, attributes)).toThrow(/missing/);
+    expect(() => validateTransformRequestShape("row", { email: "a", phone: "b", extra: 1 }, attributes)).toThrow(/undeclared/);
+    expect(() => validateTransformRequestShape("row", [{ email: "a", phone: "b" }], attributes)).toThrow(/JSON object/);
+    expect(() => validateTransformRequestShape("batch", [{ email: "a", phone: "b" }], attributes)).not.toThrow();
+    expect(() => validateTransformRequestShape("batch", [], attributes)).toThrow(/non-empty array/);
+    expect(() => validateTransformRequestShape("batch", { email: "a", phone: "b" }, attributes)).toThrow(/non-empty array/);
+
+    const rows = [{ email: "a", phone: "b" }];
+    expect(() => validateTransformResponseShape("row", { email: "c", phone: "d" }, rows, attributes)).not.toThrow();
+    expect(() => validateTransformResponseShape("row", { email: "c" }, rows, attributes)).toThrow(/missing/);
+    expect(() => validateTransformResponseShape("row", { email: "c", phone: "d", extra: 1 }, rows, attributes)).toThrow(/undeclared/);
+    expect(() => validateTransformResponseShape("row", [{ email: "c", phone: "d" }], rows, attributes)).toThrow(/JSON object/);
+    expect(() => validateTransformResponseShape("batch", [{ email: "c", phone: "d" }], rows, attributes)).not.toThrow();
+    expect(() => validateTransformResponseShape("batch", [], rows, attributes)).toThrow(/1 rows|0 rows/);
+    expect(() => validateTransformResponseShape("batch", { email: "c", phone: "d" }, rows, attributes)).toThrow(/array/);
+  });
+});
+
+describe("payload transform executor", () => {
+  beforeEach(() => {
+    resetTransformLimits();
+  });
+
+  function runtime(
+    defOverrides: Partial<PayloadTransformRow> = {},
+    bindingOverrides: Partial<StreamTransformationRow> = {},
+  ): TransformRuntime {
+    return { definition: definition(defOverrides), binding: binding(bindingOverrides) };
+  }
+
+  it("sends one batch array, replaces mapped columns, and preserves everything else", async () => {
+    const calls: Array<{ url: string; body: unknown; headers: Record<string, string> }> = [];
+    const fakeFetch = async (url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
+      calls.push({
+        url: String(url),
+        body,
+        headers: init?.headers as Record<string, string>,
+      });
+      return jsonResponse(body.map((row) => ({ email: "redacted", phone: String(row.phone).slice(-4) })));
+    };
+    const records = [
+      record(0, { id: 1, email: "a@example.test", phone_number: "5551234", name: "A" }),
+      record(1, { id: 2, email: null, phone_number: "5559999", name: "B" }),
+    ];
+    const result = await applyRecordTransformation(runtime(), records, {
+      signal: new AbortController().signal,
+      lookup,
+      fetchImpl: fakeFetch,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toEqual([
+      { email: "a@example.test", phone: "5551234" },
+      { email: null, phone: "5559999" },
+    ]);
+    expect(calls[0]!.url).toBe("https://api.example.test/transform");
+    expect(calls[0]!.headers["content-type"]).toBe("application/json");
+    expect(calls[0]!.headers["Idempotency-Key"]).toMatch(/^[0-9a-f]{64}$/);
+    expect(result[0]!.data).toEqual({ id: 1, email: "redacted", phone_number: "1234", name: "A" });
+    expect(result[1]!.data).toEqual({ id: 2, email: "redacted", phone_number: "9999", name: "B" });
+    expect(records[0]!.data.email).toBe("a@example.test");
+  });
+
+  it("resolves secret headers, overrides idempotency header, and keeps keys stable", async () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seenHeaders.push(init?.headers as Record<string, string>);
+      return jsonResponse({ email: "x", phone: "y" });
+    });
+    const records = [record(0, { email: "a", phone_number: "b" })];
+    await applyRecordTransformation(
+      runtime(
+        { headers: { Authorization: "secret://api-token", "X-Fixed": "1" }, idempotency_header: "X-Request-Key" },
+        { mode: "row" },
+      ),
+      records,
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(seenHeaders[0]!.Authorization).toBe("top-secret-token");
+    expect(seenHeaders[0]!["X-Fixed"]).toBe("1");
+    expect(seenHeaders[0]!["content-type"]).toBe("application/json");
+    expect(seenHeaders[0]!["X-Request-Key"]).toMatch(/^[0-9a-f]{64}$/);
+    expect(seenHeaders[0]!["Idempotency-Key"]).toBeUndefined();
+
+    await applyRecordTransformation(
+      runtime({ idempotency_header: "" }, { mode: "row" }),
+      records,
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(seenHeaders[1]!["Idempotency-Key"]).toBeUndefined();
+  });
+
+  it("fails on missing secrets before calling the endpoint", async () => {
+    let called = false;
+    const fakeFetch = (async () => {
+      called = true;
+      return jsonResponse({ email: "x", phone: "y" });
+    });
+    await expect(
+      applyRecordTransformation(
+        runtime({ headers: { Authorization: "secret://missing" } }, { mode: "row" }),
+        [record(0, { email: "a", phone_number: "b" })],
+        { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+      ),
+    ).rejects.toThrow(/missing secret/);
+    expect(called).toBe(false);
+  });
+
+  it("blocks private network targets by default and allows the admin opt-in", async () => {
+    let called = false;
+    const fakeFetch = (async () => {
+      called = true;
+      return jsonResponse({ email: "x", phone: "y" });
+    });
+    await expect(
+      applyRecordTransformation(
+        runtime({ url: "http://127.0.0.1:9999/transform", allow_private_network: false }, { mode: "row" }),
+        [record(0, { email: "a", phone_number: "b" })],
+        { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+      ),
+    ).rejects.toThrow(/blocked private/);
+    expect(called).toBe(false);
+    await applyRecordTransformation(
+      runtime({ url: "http://127.0.0.1:9999/transform", allow_private_network: true }, { mode: "row" }),
+      [record(0, { email: "a", phone_number: "b" })],
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(called).toBe(true);
+  });
+
+  it("chunks batch calls by row count and byte limit", async () => {
+    const sizes: number[] = [];
+    const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
+      sizes.push(body.length);
+      return jsonResponse(body.map((row) => ({ email: "r", phone: "p" })));
+    });
+    const records = Array.from({ length: 5 }, (_, index) =>
+      record(index, { email: `user${index}@example.test`, phone_number: "123" }),
+    );
+    await applyRecordTransformation(runtime({}, { batch_size: 2 }), records, {
+      signal: new AbortController().signal,
+      lookup,
+      fetchImpl: fakeFetch,
+    });
+    expect(sizes).toEqual([2, 2, 1]);
+
+    sizes.length = 0;
+    await applyRecordTransformation(runtime({}, { batch_size: 100, max_bytes: 45 }), records, {
+      signal: new AbortController().signal,
+      lookup,
+      fetchImpl: fakeFetch,
+    });
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(5);
+  });
+
+  it("rejects a single payload row larger than max_bytes", async () => {
+    let called = false;
+    const fakeFetch = (async () => {
+      called = true;
+      return jsonResponse([]);
+    });
+    await expect(
+      applyRecordTransformation(
+        runtime({}, { batch_size: 100, max_bytes: 20 }),
+        [record(0, { email: "a-very-long-address@example.test", phone_number: "123" })],
+        { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+      ),
+    ).rejects.toThrow(/exceeds max_bytes/);
+    expect(called).toBe(false);
+  });
+
+  it("bounds parallel row calls to the transform concurrency and keeps record order", async () => {
+    let active = 0;
+    let peak = 0;
+    const started: number[] = [];
+    const release = Promise.withResolvers<void>();
+    const twoInFlight = Promise.withResolvers<void>();
+    const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      started.push(Number(body.email));
+      if (active === 2) twoInFlight.resolve();
+      await release.promise;
+      active -= 1;
+      return jsonResponse({ email: `r${body.email}`, phone: "p" });
+    });
+    const records = Array.from({ length: 6 }, (_, index) =>
+      record(index, { email: index, phone_number: "p" }),
+    );
+    const pending = applyRecordTransformation(
+      runtime({ max_concurrency: 2 }, { mode: "row_parallel", concurrency: 5 }),
+      records,
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    await twoInFlight.promise;
+    expect(peak).toBe(2);
+    release.resolve();
+    const result = await pending;
+    expect(peak).toBe(2);
+    expect(result.map((item) => item.data.email)).toEqual(["r0", "r1", "r2", "r3", "r4", "r5"]);
+    expect(started).toHaveLength(6);
+  });
+
+  it("retries retryable statuses with Retry-After and fails on non-retryable 4xx", async () => {
+    let attempts = 0;
+    const flaky = (async () => {
+      attempts += 1;
+      if (attempts === 1) return jsonResponse({ error: "slow" }, 429, { "retry-after": "0" });
+      if (attempts === 2) return jsonResponse({ error: "down" }, 503, { "retry-after": "0" });
+      return jsonResponse({ email: "ok", phone: "ok" });
+    });
+    const records = [record(0, { email: "a", phone_number: "b" })];
+    const result = await applyRecordTransformation(runtime({}, { mode: "row" }), records, {
+      signal: new AbortController().signal,
+      lookup,
+      fetchImpl: flaky,
+    });
+    expect(attempts).toBe(3);
+    expect(result[0]!.data.email).toBe("ok");
+
+    attempts = 0;
+    const rejected = (async () => {
+      attempts += 1;
+      return jsonResponse({ error: "bad request" }, 400);
+    });
+    const error = await applyRecordTransformation(runtime({}, { mode: "row" }), records, {
+      signal: new AbortController().signal,
+      lookup,
+      fetchImpl: rejected,
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ConnectorError);
+    expect((error as ConnectorError).errorClass).toBe("config");
+    expect((error as ConnectorError).retryable).toBe(false);
+    expect(attempts).toBe(1);
+  });
+
+  it("treats a per-request abort/timeout that is not the job signal as retryable", async () => {
+    let attempts = 0;
+    const fakeFetch = (async () => {
+      attempts += 1;
+      if (attempts === 1) throw new DOMException("The operation timed out.", "TimeoutError");
+      return jsonResponse({ email: "ok", phone: "ok" });
+    });
+    const result = await applyRecordTransformation(
+      runtime({}, { mode: "row" }),
+      [record(0, { email: "a", phone_number: "b" })],
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(attempts).toBe(2);
+    expect(result[0]!.data.email).toBe("ok");
+  });
+
+  it("exhausts retries and reports a transient failure", async () => {
+    let attempts = 0;
+    const failing = (async () => {
+      attempts += 1;
+      return jsonResponse({ error: "down" }, 500, { "retry-after": "0" });
+    });
+    const error = await applyRecordTransformation(
+      runtime({ max_attempts: 2 }, { mode: "row" }),
+      [record(0, { email: "a", phone_number: "b" })],
+      { signal: new AbortController().signal, lookup, fetchImpl: failing },
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ConnectorError);
+    expect((error as ConnectorError).errorClass).toBe("transient");
+    expect(attempts).toBe(2);
+  });
+
+  it("fails strictly on malformed JSON and shape violations", async () => {
+    const records = [record(0, { email: "a", phone_number: "b" })];
+    const run = (body: string, mode: "row" | "batch" = "row", extra: RecordMessage[] = []) => {
+      const fakeFetch = async () => new Response(body, { status: 200 });
+      return applyRecordTransformation(
+        runtime({ max_attempts: 1 }, { mode }),
+        [...records, ...extra],
+        { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+      );
+    };
+    await expect(run("not json")).rejects.toThrow(/non-JSON/);
+    await expect(run(JSON.stringify({ email: "x" }))).rejects.toThrow(/missing attribute "phone"/);
+    await expect(run(JSON.stringify({ email: "x", phone: "y", extra: 1 }))).rejects.toThrow(/undeclared/);
+    await expect(run(JSON.stringify({ email: "x", phone: "y" }), "batch")).rejects.toThrow(/array/);
+    await expect(
+      run(JSON.stringify([{ email: "x", phone: "y" }]), "batch", [record(1, { email: "c", phone_number: "d" })]),
+    ).rejects.toThrow(/2 request rows|1 request rows/);
+  });
+
+  it("skips empty payload rows and delete markers", async () => {
+    let calls = 0;
+    const fakeFetch = (async () => {
+      calls += 1;
+      return jsonResponse({ email: "x", phone: "y" });
+    });
+    const records = [
+      record(0, { email: null, phone_number: null }),
+      record(1, { email: "a", phone_number: "b" }, { deleted: true }),
+      record(2, { email: "a", phone_number: "b" }),
+    ];
+    const result = await applyRecordTransformation(runtime({ max_attempts: 1 }, { mode: "row" }), records, {
+      signal: new AbortController().signal,
+      lookup,
+      fetchImpl: fakeFetch,
+    });
+    expect(calls).toBe(1);
+    expect(result[0]).toBe(records[0]!);
+    expect(result[1]!).toEqual(records[1]!);
+    expect(result[2]!.data.email).toBe("x");
+  });
+
+  it("aborts in-flight work when the signal is cancelled", async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const fakeFetch = ((_url: string | URL | Request, init?: RequestInit) => {
+      started.resolve();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    });
+    const pending = applyRecordTransformation(
+      runtime({}, { mode: "batch" }),
+      [record(0, { email: "a", phone_number: "b" })],
+      { signal: controller.signal, lookup, fetchImpl: fakeFetch },
+    );
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toBeInstanceOf(CancelledError);
+  });
+
+  it("runs a single synchronous test request and validates the sample shape", async () => {
+    let calls = 0;
+    const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      calls += 1;
+      const body = JSON.parse(String(init?.body)) as { email: string; phone: string };
+      return jsonResponse({ email: "redacted", phone: body.phone });
+    });
+    const result = await testTransformPayload(
+      definition(),
+      "row",
+      { email: "a@example.test", phone: "123" },
+      { lookup, fetchImpl: fakeFetch },
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.response).toEqual({ email: "redacted", phone: "123" });
+    expect(calls).toBe(1);
+
+    await expect(
+      testTransformPayload(definition(), "row", { email: "a" }, { lookup, fetchImpl: fakeFetch }),
+    ).rejects.toThrow(/missing/);
+    expect(calls).toBe(1);
+
+    const failing = async () => jsonResponse({ err: true }, 500);
+    await expect(
+      testTransformPayload(definition(), "row", { email: "a", phone: "b" }, { lookup, fetchImpl: failing }),
+    ).rejects.toThrow(/HTTP 500/);
+  });
+});

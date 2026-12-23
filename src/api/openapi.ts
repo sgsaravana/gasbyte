@@ -236,6 +236,18 @@ export const openApiDocument = {
     "/event-types": {
       get: { summary: "List canonical event types and legacy aliases", responses: { "200": { description: "events" } } },
     },
+    "/transformations": {
+      get: { summary: "List pre-load payload transformations with usage counts (viewers get redacted headers)", responses: { "200": { description: "transformations" } } },
+      post: { summary: "Create an external API payload transformation", responses: { "201": { description: "created" } } },
+    },
+    "/transformations/{id}": {
+      get: { summary: "Get a payload transformation and the streams that bind it", responses: { "200": { description: "transformation and usage" } } },
+      patch: { summary: "Update a payload transformation or toggle it when unused", responses: { "200": { description: "updated" } } },
+      delete: { summary: "Delete an unused payload transformation", responses: { "204": { description: "deleted" }, "409": { description: "still bound" } } },
+    },
+    "/transformations/{id}/test": {
+      post: { summary: "Send a sample row or batch synchronously and return the transformed response", responses: { "200": { description: "test result" } } },
+    },
     "/triggers": {
       get: { summary: "List reusable event trigger definitions with usage and delivery counts", responses: { "200": { description: "triggers" } } },
       post: { summary: "Create an event trigger definition", responses: { "201": { description: "created" } } },

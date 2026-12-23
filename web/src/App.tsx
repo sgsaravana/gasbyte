@@ -41,7 +41,7 @@ import {
   TableHeader,
   TableRow,
 } from "./components/ui/table.tsx";
-import { Activity, ArrowLeft, Blocks, Cable, Cloud, Database, DatabaseZap, FileText, Globe, KeyRound, ListChecks, Loader2, LogOut, Pencil, Play, PlugZap, Plus, Radio, ScrollText, Search, Target, Trash2, UserRound, Webhook, X } from "lucide-react";
+import { Activity, ArrowLeft, Blocks, Cable, Cloud, Database, DatabaseZap, FileText, Globe, KeyRound, ListChecks, Loader2, LogOut, Pencil, Play, PlugZap, Plus, Radio, ScrollText, Search, Shuffle, Target, Trash2, UserRound, Webhook, X } from "lucide-react";
 import { SelectField } from "./components/select-field.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./components/ui/select.tsx";
 import { ScheduleEditor } from "./features/shared/schedule-editor.tsx";
@@ -60,6 +60,7 @@ const ConnectionDetail = lazy(() => import("./features/connections/connection-de
 const JobsView = lazy(() => import("./features/jobs/jobs-view.tsx"));
 const JobLogs = lazy(() => import("./features/jobs/job-logs.tsx"));
 const TriggersView = lazy(() => import("./features/triggers/triggers-view.tsx"));
+const TransformationsView = lazy(() => import("./features/transformations/transformations-view.tsx"));
 const Connectors = lazy(() => import("./features/connectors/connectors-view.tsx"));
 const AuditLog = lazy(() => import("./features/audit/audit-view.tsx"));
 
@@ -394,6 +395,7 @@ export function App() {
     { name: "sources", label: "Sources", icon: DatabaseZap },
     { name: "destinations", label: "Destinations", icon: Target },
     { name: "connectors", label: "Connectors", icon: Blocks },
+    { name: "transformations", label: "Transformations", icon: Shuffle },
     { name: "triggers", label: "Triggers", icon: Webhook },
     { name: "secrets", label: "Secrets", icon: KeyRound },
   ];
@@ -639,6 +641,16 @@ export function App() {
             onChanged={load}
             onError={setError}
           />
+        ) : null}
+
+        {tab === "transformations" ? (
+          <Suspense fallback={<FeatureLoading label="Loading transformations…" />}>
+            <TransformationsView
+              secrets={secrets}
+              canEdit={identity?.role === "admin" || identity?.role === "editor"}
+              onError={setError}
+            />
+          </Suspense>
         ) : null}
 
         {tab === "triggers" ? (

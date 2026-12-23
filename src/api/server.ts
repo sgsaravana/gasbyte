@@ -20,6 +20,7 @@ import {
   updateSecret,
   deleteSource,
   getConnectionBundle,
+  type ConnectionBundle,
   getDestination,
   getSource,
   listConnections,
@@ -98,6 +99,35 @@ import {
   listTransformRuns,
   updateTransformModel,
 } from "../db/transform-repo.ts";
+import {
+  clearStreamTransformation,
+  createPayloadTransform,
+  deletePayloadTransform,
+  getPayloadTransform,
+  getStreamTransformation,
+  listConnectionStreamTransformations,
+  listPayloadTransforms,
+  listTransformUsage,
+  setStreamTransformation,
+  streamTransformationView,
+  updatePayloadTransform,
+  type StreamTransformationRow,
+} from "../db/payload-transform-repo.ts";
+import {
+  DEFAULT_IDEMPOTENCY_HEADER,
+  DEFAULT_TRANSFORM_BATCH_SIZE,
+  DEFAULT_TRANSFORM_CONCURRENCY,
+  DEFAULT_TRANSFORM_MAX_BYTES,
+  MAX_TRANSFORM_BATCH_SIZE,
+  MAX_TRANSFORM_BODY_BYTES,
+  TRANSFORM_MODES,
+  destinationColumnNames,
+  validateIdempotencyHeader,
+  validateTransformAttributes,
+  validateTransformHeaders,
+  validateTransformMapping,
+} from "../core/payload-transforms.ts";
+import { testTransformPayload } from "../runtime/payload-transforms.ts";
 import { runQualityChecks } from "../runtime/quality.ts";
 import { assertSingleSqlStatement, runTransforms } from "../runtime/transforms.ts";
 import { buildLineageGraph } from "../runtime/lineage.ts";
@@ -225,6 +255,15 @@ async function endpointCheck(
   }
 }
 
+const streamTransformationBody = z.object({
+  transformId: z.string().uuid(),
+  mode: z.enum(TRANSFORM_MODES),
+  mapping: z.record(z.string().min(1).max(128), z.string().min(1).max(128)),
+  batchSize: z.number().int().min(1).max(MAX_TRANSFORM_BATCH_SIZE).optional(),
+  maxBytes: z.number().int().min(256).max(MAX_TRANSFORM_BODY_BYTES).optional(),
+  concurrency: z.number().int().min(1).max(64).optional(),
+});
+
 const streamSelectionBody = z.object({
   namespace: z.string().optional(),
   stream: z.string().min(1),
@@ -237,6 +276,7 @@ const streamSelectionBody = z.object({
   hashedFields: z.array(z.string()).optional(),
   deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
   selected: z.boolean().optional(),
+  transformation: streamTransformationBody.nullable().optional(),
 });
 
 const connectionBody = z.object({
@@ -383,6 +423,41 @@ const triggerBindingsBody = z.object({
 
 const deliveryStatusSchema = z.enum(["pending", "delivering", "delivered", "failed", "dead"]);
 
+const payloadTransformBody = z.object({
+  name: z.string().min(1).max(120),
+  description: z.string().max(1000).nullable().optional(),
+  url: z.string().min(1).max(2000),
+  headers: z.record(z.string().min(1).max(128), z.string().max(4000)).default({}),
+  attributes: z.array(z.string().min(1).max(128)).min(1).max(100),
+  timeout_ms: z.number().int().min(1000).max(30_000).default(10_000),
+  max_attempts: z.number().int().min(1).max(10).default(3),
+  max_concurrency: z.number().int().min(1).max(32).default(4),
+  rate_limit_per_minute: z.number().int().min(1).max(10_000).nullable().optional(),
+  idempotency_header: z.string().max(64).default(DEFAULT_IDEMPOTENCY_HEADER),
+  allow_private_network: z.boolean().default(false),
+  enabled: z.boolean().default(true),
+});
+
+const payloadTransformPatchBody = z.object({
+  name: z.string().min(1).max(120).optional(),
+  description: z.string().max(1000).nullable().optional(),
+  url: z.string().min(1).max(2000).optional(),
+  headers: z.record(z.string().min(1).max(128), z.string().max(4000)).optional(),
+  attributes: z.array(z.string().min(1).max(128)).min(1).max(100).optional(),
+  timeout_ms: z.number().int().min(1000).max(30_000).optional(),
+  max_attempts: z.number().int().min(1).max(10).optional(),
+  max_concurrency: z.number().int().min(1).max(32).optional(),
+  rate_limit_per_minute: z.number().int().min(1).max(10_000).nullable().optional(),
+  idempotency_header: z.string().max(64).optional(),
+  allow_private_network: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+
+const transformTestBody = z.object({
+  mode: z.enum(TRANSFORM_MODES).default("row"),
+  payload: z.unknown(),
+});
+
 const inboundCreateSchema = z.object({
   name: z.string().min(1).max(120).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
   rate_limit_per_minute: z.number().int().min(1).max(10_000).default(60),
@@ -516,6 +591,72 @@ function triggerConfigUsesSecrets(config: unknown): boolean {
       typeof (token as Record<string, unknown>).secret === "string" &&
       String((token as Record<string, unknown>).secret).trim() !== "",
   );
+}
+
+function transformUsesWorkspaceSecrets(headers: Record<string, string>): boolean {
+  return Object.values(headers).some((value) => value.startsWith("secret://"));
+}
+
+async function validatePayloadTransformInput(
+  db: Db,
+  workspaceId: string,
+  input: {
+    url: string;
+    headers: Record<string, string>;
+    attributes: string[];
+    idempotency_header: string;
+  },
+): Promise<void> {
+  let url: URL;
+  try {
+    url = new URL(input.url);
+  } catch {
+    throw new ConnectorError("config", "transformation url must be http(s)");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ConnectorError("config", "transformation url must be http(s)");
+  }
+  validateTransformHeaders(input.headers);
+  validateTransformAttributes(input.attributes);
+  validateIdempotencyHeader(input.idempotency_header);
+  for (const value of Object.values(input.headers)) {
+    if (!value.startsWith("secret://")) continue;
+    const key = value.slice("secret://".length);
+    if (!key) throw new ConnectorError("config", "secret reference must include a secret key");
+    await requireTriggerSecret(db, workspaceId, key);
+  }
+}
+
+async function withStreamTransformations(db: Db, bundle: ConnectionBundle) {
+  const rows = await listConnectionStreamTransformations(db, bundle.connection.id);
+  const byKey = new Map(
+    rows.map((row) => [`${row.namespace}\u0000${row.stream}`, streamTransformationView(row)]),
+  );
+  return {
+    ...bundle,
+    streams: bundle.streams.map((row) => {
+      const transformation = byKey.get(`${row.namespace}\u0000${row.stream}`);
+      return transformation ? { ...row, transformation } : row;
+    }),
+  };
+}
+
+async function validateStreamTransformationBinding(
+  db: Db,
+  workspaceId: string,
+  input: { transformId: string; mapping: Record<string, string> },
+  stream: {
+    selectedFields?: string[] | null;
+    columnRenames?: Record<string, string> | null;
+    schema: { properties?: Record<string, unknown> };
+  },
+): Promise<void> {
+  const definition = await getPayloadTransform(db, workspaceId, input.transformId);
+  if (!definition) throw new ConnectorError("config", "transformation not found");
+  if (!definition.enabled) {
+    throw new ConnectorError("config", `transformation "${definition.name}" is disabled`);
+  }
+  validateTransformMapping(definition.attributes, input.mapping, destinationColumnNames(stream));
 }
 
 function triggerUsesWorkspaceSecrets(trigger: { url: string; config: unknown; secret_name: string | null }): boolean {
@@ -1145,15 +1286,17 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.post("/api/connections", async (request, reply) => {
     const body = connectionBody.parse(request.body);
     const bundle = await createConnectionFromSelection(options, options.workspaceId, body);
-    await reply.code(201).send({ connection: bundle.connection, streams: bundle.streams });
+    const withTransforms = await withStreamTransformations(options.db, bundle);
+    await reply.code(201).send({ connection: withTransforms.connection, streams: withTransforms.streams });
   });
   app.get("/api/connections/:id", async (request) => {
     const { id } = z.object({ id: z.string() }).parse(request.params);
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
-    if (request.auth?.role !== "viewer") return bundle;
+    const withTransforms = await withStreamTransformations(options.db, bundle);
+    if (request.auth?.role !== "viewer") return withTransforms;
     return {
-      ...bundle,
+      ...withTransforms,
       source: { ...bundle.source, config: redactSensitiveValue(bundle.source.config) },
       destination: { ...bundle.destination, config: redactSensitiveValue(bundle.destination.config) },
     };
@@ -1190,9 +1333,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       objectId: result.bundle.connection.id,
       detail: { streams: result.added },
     });
+    const withTransforms = await withStreamTransformations(options.db, result.bundle);
     await reply.code(201).send({
-      connection: result.bundle.connection,
-      streams: result.bundle.streams,
+      connection: withTransforms.connection,
+      streams: withTransforms.streams,
       added: result.added,
     });
   });
@@ -1330,6 +1474,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         columnRenames: z.record(z.string(), z.string().min(1).max(128)).optional(),
         hashedFields: z.array(z.string()).optional(),
         deleteMode: z.enum(["soft", "hard", "ignore"]).optional(),
+        transformation: streamTransformationBody.nullable().optional(),
       })
       .parse(request.body ?? {});
 
@@ -1366,6 +1511,36 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       throw new ConnectorError("config", `destination does not support ${merged.syncMode.write}`);
     }
 
+    const mergedColumnRenames = normalizeColumnRenames(merged.columnRenames);
+    const mergedForBinding = {
+      selectedFields: merged.selectedFields,
+      columnRenames: mergedColumnRenames,
+      schema: merged.jsonSchema,
+    };
+    if (body.transformation !== undefined && body.transformation !== null) {
+      await validateStreamTransformationBinding(
+        options.db,
+        options.workspaceId,
+        body.transformation,
+        mergedForBinding,
+      );
+    } else if (body.transformation === undefined) {
+      // Column selection/renames changed: keep an existing binding valid or reject before saving.
+      const existingBinding = await getStreamTransformation(
+        options.db,
+        bundle.connection.id,
+        row.namespace,
+        row.stream,
+      );
+      if (existingBinding) {
+        await validateStreamTransformationBinding(
+          options.db,
+          options.workspaceId,
+          { transformId: existingBinding.transform_id, mapping: existingBinding.mapping },
+          mergedForBinding,
+        );
+      }
+    }
     const updated = await updateStreamConfigRow(options.db, bundle.connection.id, row.namespace, row.stream, {
       ...(body.selected === undefined ? {} : { selected: body.selected }),
       readMode: merged.syncMode.read,
@@ -1373,10 +1548,23 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       cursorField: merged.cursor,
       primaryKeys: merged.primaryKey[0] ?? [],
       selectedFields: merged.selectedFields,
-      columnRenames: normalizeColumnRenames(merged.columnRenames),
+      columnRenames: mergedColumnRenames,
       hashedFields: merged.hashedFields,
       deleteMode: merged.deleteMode,
     });
+    if (body.transformation !== undefined) {
+      if (body.transformation === null) {
+        await clearStreamTransformation(options.db, bundle.connection.id, row.namespace, row.stream);
+      } else {
+        await setStreamTransformation(options.db, bundle.connection.id, row.namespace, row.stream, body.transformation);
+      }
+    }
+    const transformationRow = await getStreamTransformation(
+      options.db,
+      bundle.connection.id,
+      row.namespace,
+      row.stream,
+    );
     await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "connection.stream.update",
@@ -1384,7 +1572,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       objectId: bundle.connection.id,
       detail: { stream: `${row.namespace}.${row.stream}`, fields: Object.keys(body) },
     });
-    return { stream: updated };
+    return {
+      stream: updated,
+      transformation: transformationRow ? streamTransformationView(transformationRow) : null,
+    };
   });
 
   app.post("/api/connections/:id/schema/apply", async (request) => {
@@ -2098,6 +2289,217 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   });
 
   app.get("/api/event-types", async () => ({ events: eventTypes() }));
+
+  app.get("/api/transformations", async (request) => {
+    const transformations = await listPayloadTransforms(options.db, options.workspaceId);
+    return {
+      transformations: request.auth?.role === "viewer"
+        ? transformations.map((row) => redactSensitiveValue(row))
+        : transformations,
+    };
+  });
+
+  app.post("/api/transformations", async (request, reply) => {
+    const body = payloadTransformBody.parse(request.body);
+    if (
+      request.auth?.role !== "admin" &&
+      (body.allow_private_network || transformUsesWorkspaceSecrets(body.headers))
+    ) {
+      return reply.code(403).send({
+        error: body.allow_private_network
+          ? "allow_private_network requires admin role"
+          : "using workspace secrets requires admin role",
+      });
+    }
+    await validatePayloadTransformInput(options.db, options.workspaceId, {
+      url: body.url,
+      headers: body.headers,
+      attributes: body.attributes,
+      idempotency_header: body.idempotency_header,
+    });
+    const row = await createPayloadTransform(options.db, options.workspaceId, {
+      name: body.name,
+      description: body.description ?? null,
+      url: body.url,
+      headers: body.headers,
+      attributes: body.attributes,
+      timeout_ms: body.timeout_ms,
+      max_attempts: body.max_attempts,
+      max_concurrency: body.max_concurrency,
+      rate_limit_per_minute: body.rate_limit_per_minute ?? null,
+      idempotency_header: body.idempotency_header,
+      allow_private_network: body.allow_private_network,
+      enabled: body.enabled,
+      created_by: request.auth?.actor ?? null,
+    });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "transformation.create",
+      objectType: "transformation",
+      objectId: row.id,
+      detail: { name: row.name },
+    });
+    await reply.code(201).send({ transformation: row });
+  });
+
+  app.get("/api/transformations/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const row = await getPayloadTransform(options.db, options.workspaceId, id);
+    if (!row) return reply.code(404).send({ error: "transformation not found" });
+    const usage = await listTransformUsage(options.db, options.workspaceId, id);
+    const summary = { ...row, used_by: usage.length };
+    return {
+      transformation: request.auth?.role === "viewer" ? redactSensitiveValue(summary) : summary,
+      usage,
+    };
+  });
+
+  app.patch("/api/transformations/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const body = payloadTransformPatchBody.parse(request.body ?? {});
+    const existing = await getPayloadTransform(options.db, options.workspaceId, id);
+    if (!existing) return reply.code(404).send({ error: "transformation not found" });
+    const nextUrl = body.url ?? existing.url;
+    const nextHeaders = body.headers ?? existing.headers;
+    const nextAttributes = body.attributes ?? existing.attributes;
+    const nextIdempotencyHeader = body.idempotency_header ?? existing.idempotency_header;
+    const nextPrivate = body.allow_private_network ?? existing.allow_private_network;
+    if (
+      request.auth?.role !== "admin" &&
+      (nextPrivate || transformUsesWorkspaceSecrets(existing.headers) || transformUsesWorkspaceSecrets(nextHeaders))
+    ) {
+      return reply.code(403).send({ error: "this transformation requires admin role" });
+    }
+    const attributesChanged =
+      body.attributes !== undefined &&
+      JSON.stringify(body.attributes) !== JSON.stringify(existing.attributes);
+    if (body.enabled === false || attributesChanged) {
+      const usage = await listTransformUsage(options.db, options.workspaceId, id);
+      if (usage.length > 0) {
+        return reply.code(409).send({
+          error: body.enabled === false
+            ? `transformation is bound to ${usage.length} stream(s); remove those bindings before disabling it`
+            : `transformation is bound to ${usage.length} stream(s); remove those bindings before changing its input attributes`,
+        });
+      }
+    }
+    if (
+      body.url !== undefined ||
+      body.headers !== undefined ||
+      body.attributes !== undefined ||
+      body.idempotency_header !== undefined
+    ) {
+      await validatePayloadTransformInput(options.db, options.workspaceId, {
+        url: nextUrl,
+        headers: nextHeaders,
+        attributes: nextAttributes,
+        idempotency_header: nextIdempotencyHeader,
+      });
+    }
+    const row = await updatePayloadTransform(options.db, options.workspaceId, id, {
+      ...(body.name === undefined ? {} : { name: body.name }),
+      ...(body.description === undefined ? {} : { description: body.description }),
+      ...(body.url === undefined ? {} : { url: body.url }),
+      ...(body.headers === undefined ? {} : { headers: body.headers }),
+      ...(body.attributes === undefined ? {} : { attributes: body.attributes }),
+      ...(body.timeout_ms === undefined ? {} : { timeout_ms: body.timeout_ms }),
+      ...(body.max_attempts === undefined ? {} : { max_attempts: body.max_attempts }),
+      ...(body.max_concurrency === undefined ? {} : { max_concurrency: body.max_concurrency }),
+      ...(body.rate_limit_per_minute === undefined
+        ? {}
+        : { rate_limit_per_minute: body.rate_limit_per_minute }),
+      ...(body.idempotency_header === undefined ? {} : { idempotency_header: body.idempotency_header }),
+      ...(body.allow_private_network === undefined
+        ? {}
+        : { allow_private_network: body.allow_private_network }),
+      ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+    });
+    if (!row) return reply.code(404).send({ error: "transformation not found" });
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: body.enabled === undefined
+        ? "transformation.update"
+        : body.enabled
+          ? "transformation.enable"
+          : "transformation.disable",
+      objectType: "transformation",
+      objectId: row.id,
+      detail: { fields: Object.keys(body), name: row.name },
+    });
+    return { transformation: row };
+  });
+
+  app.delete("/api/transformations/:id", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const row = await getPayloadTransform(options.db, options.workspaceId, id);
+    if (!row) return reply.code(404).send({ error: "transformation not found" });
+    const usage = await listTransformUsage(options.db, options.workspaceId, id);
+    if (usage.length > 0) {
+      return reply.code(409).send({
+        error: `transformation is bound to ${usage.length} stream(s); remove those bindings first`,
+      });
+    }
+    await deletePayloadTransform(options.db, options.workspaceId, id);
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "transformation.delete",
+      objectType: "transformation",
+      objectId: id,
+      detail: { name: row.name },
+    });
+    await reply.code(204).send();
+  });
+
+  app.post("/api/transformations/:id/test", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const row = await getPayloadTransform(options.db, options.workspaceId, id);
+    if (!row) return reply.code(404).send({ error: "transformation not found" });
+    if (
+      request.auth?.role !== "admin" &&
+      (row.allow_private_network || transformUsesWorkspaceSecrets(row.headers))
+    ) {
+      return reply.code(403).send({ error: "this transformation requires admin role" });
+    }
+    const body = transformTestBody.parse(request.body ?? {});
+    const mode = body.mode === "batch" ? "batch" : "row";
+    const secrets = await loadSecrets(options.db, options.workspaceId);
+    const decrypted = new Map<string, string>();
+    for (const [name, encrypted] of secrets) {
+      try {
+        decrypted.set(name, options.secretBox.decrypt(encrypted));
+      } catch {
+        // Undecryptable secrets stay unresolved; validation reports missing references.
+      }
+    }
+    const lookup = (name: string): string | null => decrypted.get(name) ?? null;
+    const started = Date.now();
+    try {
+      const result = await testTransformPayload(row, mode, body.payload, { lookup });
+      await recordAction(request, {
+        workspaceId: options.workspaceId,
+        action: "transformation.test",
+        objectType: "transformation",
+        objectId: id,
+        detail: { ok: true, status_code: result.statusCode, mode },
+      });
+      return {
+        ok: true,
+        status_code: result.statusCode,
+        duration_ms: result.durationMs,
+        response: result.response,
+      };
+    } catch (error) {
+      const message = redact(publicError(error), [...decrypted.values()]);
+      await recordAction(request, {
+        workspaceId: options.workspaceId,
+        action: "transformation.test",
+        objectType: "transformation",
+        objectId: id,
+        detail: { ok: false, mode, duration_ms: Date.now() - started },
+      });
+      return { ok: false, status_code: null, duration_ms: Date.now() - started, error: message };
+    }
+  });
 
   app.get("/api/triggers", async (request) => {
     const triggers = await listTriggerSummaries(options.db, options.workspaceId);

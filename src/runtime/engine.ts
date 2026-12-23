@@ -37,6 +37,16 @@ import type { BlobStore } from "./blob-store.ts";
 import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
 import { runTransforms, type TransformRunSummary } from "./transforms.ts";
 import { supportsPostLoad, unsupportedPostLoadMessage } from "./post-load.ts";
+import {
+  getPayloadTransform,
+  listConnectionStreamTransformations,
+} from "../db/payload-transform-repo.ts";
+import type { PayloadTransformRow } from "../db/payload-transform-repo.ts";
+import {
+  applyRecordTransformation,
+  resolveTransformHeaders,
+  type TransformRuntime,
+} from "./payload-transforms.ts";
 
 export interface SyncProgress {
   /** Records committed to the destination by this attempt. */
@@ -70,6 +80,10 @@ interface SyncTarget {
   hasColumnRenames: boolean;
   label: string;
   hashedFields: string[];
+  /** `hashedFields` translated to destination column names; applied after transformation. */
+  destinationHashedFields: string[];
+  transformation: TransformRuntime | null;
+  transformHeaders: Record<string, string> | null;
 }
 
 export interface AttemptResult {
@@ -182,6 +196,26 @@ export async function runSync(
     if (selected.length === 0) throw new ConnectorError("config", "connection has no selected streams");
     const partialStreamRun = selected.length < allSelected.length;
 
+    const streamTransformations = await listConnectionStreamTransformations(
+      deps.db,
+      bundle.connection.id,
+    );
+    const transformationByStream = new Map(
+      streamTransformations.map((row) => [`${row.namespace}\u0000${row.stream}`, row]),
+    );
+    const selectedTransformationIds = new Set(
+      selected
+        .map((row) => transformationByStream.get(`${row.namespace}\u0000${row.stream}`)?.transform_id)
+        .filter((id): id is string => id !== undefined),
+    );
+    const transformDefinitions = new Map<string, PayloadTransformRow | null>();
+    for (const transformId of selectedTransformationIds) {
+      transformDefinitions.set(
+        transformId,
+        await getPayloadTransform(deps.db, job.workspace_id, transformId),
+      );
+    }
+
     const targets = selected.map((row): SyncTarget => {
       const stream = streamFromRow(row);
       validateConfiguredStream(stream);
@@ -191,15 +225,45 @@ export async function runSync(
       if (discovered && !discovered.supportedReadModes.includes(stream.syncMode.read)) {
         throw new ConnectorError("config", `source does not support ${stream.syncMode.read} for ${streamKey(stream.namespace, stream.name)}`);
       }
+      const renames = stream.columnRenames ?? {};
+      const binding = transformationByStream.get(`${row.namespace}\u0000${row.stream}`);
+      let transformation: TransformRuntime | null = null;
+      if (binding) {
+        const definition = transformDefinitions.get(binding.transform_id);
+        if (!definition) {
+          throw new ConnectorError(
+            "config",
+            `transformation bound to ${streamKey(stream.namespace, stream.name)} no longer exists`,
+          );
+        }
+        if (!definition.enabled) {
+          throw new ConnectorError(
+            "config",
+            `transformation "${definition.name}" is disabled but still bound to ${streamKey(stream.namespace, stream.name)}`,
+          );
+        }
+        transformation = { definition, binding };
+      }
+      const sourceHashed = stream.hashedFields ?? [];
       return {
         stream,
         destination: destinationStream(stream),
-        columnRenames: stream.columnRenames ?? {},
-        hasColumnRenames: Object.keys(stream.columnRenames ?? {}).length > 0,
+        columnRenames: renames,
+        hasColumnRenames: Object.keys(renames).length > 0,
         label: streamKey(stream.namespace, stream.name),
-        hashedFields: stream.hashedFields ?? [],
+        hashedFields: sourceHashed,
+        destinationHashedFields: sourceHashed.map((field) => renames[field] ?? field),
+        transformation,
+        transformHeaders: null,
       };
     });
+
+    for (const target of targets) {
+      if (!target.transformation) continue;
+      const headers = resolveTransformHeaders(target.transformation.definition, resolved.lookup);
+      target.transformHeaders = headers;
+      secretValues.push(...Object.values(headers));
+    }
 
     // Reject two streams that resolve to the same destination before any truncate or write.
     if (destination.resolveTarget) {
@@ -332,7 +396,7 @@ export async function runSync(
         for await (const batch of prefetch(sourceBatches, prefetchDepth)) {
           if (streamSignal.aborted) throw new CancelledError();
           const target = resolveTarget(batch);
-          const { stream, label, hashedFields } = target;
+          const { stream, label } = target;
           if (batch.schema) {
             const nextSchema = normalizeSchema(batch.schema);
             stream.jsonSchema = nextSchema;
@@ -351,18 +415,25 @@ export async function runSync(
             send("INFO", `stream ${label}: schema evolved`);
           }
           if (batch.records.length > 0) {
-            if (hashedFields.length > 0) {
-              for (const record of batch.records) {
-                hashRecordFields(record.data, hashedFields, piiSalt);
-              }
-            }
             const destinationRecords = target.hasColumnRenames
               ? batch.records.map((record) => ({
                   ...record,
                   data: renameRecordData(record.data, target.columnRenames),
                 }))
               : batch.records;
-            await destination.writeBatch(resolved.destinationConfig, target.destination, destinationRecords, ctx);
+            const transformedRecords = target.transformation
+              ? await applyRecordTransformation(target.transformation, destinationRecords, {
+                  signal: streamSignal,
+                  lookup: resolved.lookup,
+                  ...(target.transformHeaders ? { resolvedHeaders: target.transformHeaders } : {}),
+                })
+              : destinationRecords;
+            if (target.destinationHashedFields.length > 0) {
+              for (const record of transformedRecords) {
+                hashRecordFields(record.data, target.destinationHashedFields, piiSalt);
+              }
+            }
+            await destination.writeBatch(resolved.destinationConfig, target.destination, transformedRecords, ctx);
             batches += 1;
             records += batch.records.length;
             bytes += jsonBatchByteLength(batch.records);

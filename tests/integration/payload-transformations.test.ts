@@ -1,0 +1,562 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { createHmac } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+import type { TestEnv } from "../helpers/env.ts";
+import { createPgEndpoints, fakeJob, seedItems, startEnv } from "../helpers/env.ts";
+import { buildServer } from "../../src/api/server.ts";
+import { createConnectionFromSelection } from "../../src/runtime/connections.ts";
+import { putSecret } from "../../src/db/repo.ts";
+import { runSync } from "../../src/runtime/engine.ts";
+import { exportWorkspace, importWorkspace } from "../../src/runtime/backup.ts";
+
+const ADMIN_TOKEN = "payload-transform-admin-token";
+
+interface TransformResponse {
+  transformation: {
+    id: string;
+    name: string;
+    enabled: boolean;
+    headers: Record<string, string>;
+    attributes: string[];
+    used_by?: number;
+  };
+}
+
+interface StreamResponse {
+  stream?: { namespace: string; stream: string };
+  transformation?: { transformId: string; mode: string; mapping: Record<string, string> } | null;
+  error?: string;
+}
+
+let env: TestEnv;
+let api: FastifyInstance;
+let sourceId: string;
+let destinationId: string;
+let connectionId: string;
+let mockServer: ReturnType<typeof Bun.serve>;
+let mockPort: number;
+let mockMode: "ok" | "reject" = "ok";
+let mockRequests: Array<{ body: unknown; headers: Record<string, string> }> = [];
+
+function json<T>(response: { body: string }): T {
+  return JSON.parse(response.body) as T;
+}
+
+function authHeaders(): Record<string, string> {
+  return { authorization: `Bearer ${ADMIN_TOKEN}` };
+}
+
+async function createTransform(
+  overrides: Record<string, unknown> = {},
+): Promise<TransformResponse["transformation"]> {
+  const response = await api.inject({
+    method: "POST",
+    url: "/api/transformations",
+    headers: authHeaders(),
+    payload: {
+      name: `redact-${Math.random().toString(36).slice(2, 8)}`,
+      url: `http://127.0.0.1:${mockPort}/transform`,
+      attributes: ["display_name", "amount"],
+      allow_private_network: true,
+      max_attempts: 1,
+      ...overrides,
+    },
+  });
+  expect(response.statusCode).toBe(201);
+  return json<TransformResponse>(response).transformation;
+}
+
+async function bindStream(
+  payload: Record<string, unknown>,
+): Promise<{ statusCode: number; body: StreamResponse }> {
+  const response = await api.inject({
+    method: "PATCH",
+    url: `/api/connections/${connectionId}/streams/src/items`,
+    headers: authHeaders(),
+    payload,
+  });
+  return { statusCode: response.statusCode, body: json<StreamResponse>(response) };
+}
+
+function transformRow(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    display_name: `REDACTED-${row.display_name}`,
+    amount: Number(row.amount) * 2,
+  };
+}
+
+describe("payload transformations", () => {
+  beforeAll(async () => {
+    mockServer = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        const body = (await request.json()) as unknown;
+        const headers: Record<string, string> = {};
+        request.headers.forEach((value, key) => {
+          headers[key] = value;
+        });
+        mockRequests.push({ body, headers });
+        if (mockMode === "reject") return new Response("rejected", { status: 400 });
+        if (Array.isArray(body)) {
+          return Response.json(body.map((row) => transformRow(row as Record<string, unknown>)));
+        }
+        return Response.json(transformRow(body as Record<string, unknown>));
+      },
+    });
+    mockPort = mockServer.port ?? 0;
+    env = await startEnv();
+    const endpoints = await createPgEndpoints(env);
+    sourceId = endpoints.source.id;
+    destinationId = endpoints.destination.id;
+    await putSecret(
+      env.db,
+      env.workspace.id,
+      "transform-token",
+      "Transform token",
+      env.secretBox.encrypt("s3cr3t-token"),
+      "string",
+    );
+    const bundle = await createConnectionFromSelection(
+      { db: env.db, secretBox: env.secretBox },
+      env.workspace.id,
+      {
+        name: "transform-pipeline",
+        source: sourceId,
+        destination: destinationId,
+        streams: [
+          {
+            namespace: "src",
+            stream: "items",
+            read: "full_refresh",
+            write: "overwrite",
+            primaryKeys: ["id"],
+            selectedFields: ["id", "name", "amount"],
+          },
+        ],
+      },
+    );
+    connectionId = bundle.connection.id;
+    api = await buildServer({
+      db: env.db,
+      secretBox: env.secretBox,
+      workspaceId: env.workspace.id,
+      apiToken: ADMIN_TOKEN,
+      logger: false,
+      webRoot: "/nonexistent",
+    });
+  }, 120_000);
+
+  beforeEach(async () => {
+    mockMode = "ok";
+    mockRequests = [];
+    await env.db.query("delete from stream_transformations");
+    await env.db.query("delete from payload_transforms");
+    await env.db.query("delete from jobs");
+    await env.db.query("delete from attempts");
+    await env.db.query("delete from src.items");
+    await env.db.query(
+      `update stream_configs
+          set selected_fields = array['id', 'name', 'amount'],
+              column_renames = '{}'::jsonb,
+              hashed_fields = '{}'::text[],
+              write_mode = 'overwrite'
+        where connection_id = $1`,
+      [connectionId],
+    );
+  });
+
+  afterAll(async () => {
+    await api?.close();
+    await env?.stop();
+    mockServer?.stop(true);
+  });
+
+  it("creates, validates, tests, updates, and deletes transformations", async () => {
+    const badUrl = await api.inject({
+      method: "POST",
+      url: "/api/transformations",
+      headers: authHeaders(),
+      payload: { name: "bad-url", url: "ftp://example.test/x", attributes: ["email"] },
+    });
+    expect(badUrl.statusCode).toBe(400);
+
+    const missingSecret = await api.inject({
+      method: "POST",
+      url: "/api/transformations",
+      headers: authHeaders(),
+      payload: {
+        name: "missing-secret",
+        url: "https://example.test/x",
+        attributes: ["email"],
+        headers: { Authorization: "secret://missing-secret" },
+      },
+    });
+    expect(missingSecret.statusCode).toBe(400);
+    expect(missingSecret.body).toContain("missing secret");
+
+    const duplicateAttributes = await api.inject({
+      method: "POST",
+      url: "/api/transformations",
+      headers: authHeaders(),
+      payload: { name: "dup", url: "https://example.test/x", attributes: ["email", "email"] },
+    });
+    expect(duplicateAttributes.statusCode).toBe(400);
+
+    const created = await createTransform({
+      name: "pii-redact",
+      description: "redacts names and doubles amounts",
+      headers: { Authorization: "secret://transform-token", "X-Extra": "1" },
+    });
+    expect(created.enabled).toBe(true);
+    expect(created.attributes).toEqual(["display_name", "amount"]);
+    expect(created.headers.Authorization).toBe("secret://transform-token");
+
+    const listed = await api.inject({ method: "GET", url: "/api/transformations", headers: authHeaders() });
+    expect(listed.statusCode).toBe(200);
+    expect(json<{ transformations: TransformResponse["transformation"][] }>(listed).transformations[0]?.used_by).toBe(0);
+
+    const rowTest = await api.inject({
+      method: "POST",
+      url: `/api/transformations/${created.id}/test`,
+      headers: authHeaders(),
+      payload: { mode: "row", payload: { display_name: "Alice", amount: 5 } },
+    });
+    expect(rowTest.statusCode).toBe(200);
+    const rowResult = json<{ ok: boolean; response: { display_name: string; amount: number } }>(rowTest);
+    expect(rowResult.ok).toBe(true);
+    expect(rowResult.response).toEqual({ display_name: "REDACTED-Alice", amount: 10 });
+    expect(mockRequests).toHaveLength(1);
+    expect(mockRequests[0]!.headers.authorization).toBe("s3cr3t-token");
+    expect(mockRequests[0]!.headers["x-extra"]).toBe("1");
+    expect(mockRequests[0]!.headers["idempotency-key"]).toMatch(/^[0-9a-f]{64}$/);
+
+    const batchTest = await api.inject({
+      method: "POST",
+      url: `/api/transformations/${created.id}/test`,
+      headers: authHeaders(),
+      payload: {
+        mode: "batch",
+        payload: [
+          { display_name: "A", amount: 1 },
+          { display_name: "B", amount: 2 },
+        ],
+      },
+    });
+    expect(batchTest.statusCode).toBe(200);
+    expect(json<{ ok: boolean; response: unknown[] }>(batchTest).response).toEqual([
+      { display_name: "REDACTED-A", amount: 2 },
+      { display_name: "REDACTED-B", amount: 4 },
+    ]);
+
+    const badShape = await api.inject({
+      method: "POST",
+      url: `/api/transformations/${created.id}/test`,
+      headers: authHeaders(),
+      payload: { mode: "row", payload: { display_name: "A" } },
+    });
+    expect(badShape.statusCode).toBe(200);
+    const badShapeResult = json<{ ok: boolean; error: string }>(badShape);
+    expect(badShapeResult.ok).toBe(false);
+    expect(badShapeResult.error).toContain('missing attribute "amount"');
+
+    const patched = await api.inject({
+      method: "PATCH",
+      url: `/api/transformations/${created.id}`,
+      headers: authHeaders(),
+      payload: { name: "renamed-transform", enabled: false },
+    });
+    expect(patched.statusCode).toBe(200);
+    expect(json<TransformResponse>(patched).transformation.name).toBe("renamed-transform");
+    expect(json<TransformResponse>(patched).transformation.enabled).toBe(false);
+
+    const deleted = await api.inject({
+      method: "DELETE",
+      url: `/api/transformations/${created.id}`,
+      headers: authHeaders(),
+    });
+    expect(deleted.statusCode).toBe(204);
+  });
+
+  it("validates stream mappings and protects bound transformations", async () => {
+    const transform = await createTransform({ name: "bind-me" });
+    await bindStream({ columnRenames: { name: "full_name" } });
+
+    const missingAttribute = await bindStream({
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        mapping: { display_name: "full_name" },
+      },
+    });
+    expect(missingAttribute.statusCode).toBe(400);
+    expect(missingAttribute.body.error).toContain("missing");
+
+    const unknownColumn = await bindStream({
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        mapping: { display_name: "full_name", amount: "nope" },
+      },
+    });
+    expect(unknownColumn.statusCode).toBe(400);
+
+    const duplicateColumn = await bindStream({
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        mapping: { display_name: "full_name", amount: "full_name" },
+      },
+    });
+    expect(duplicateColumn.statusCode).toBe(400);
+
+    const bound = await bindStream({
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        mapping: { display_name: "full_name", amount: "amount" },
+        batchSize: 2,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    expect(bound.body.transformation).toMatchObject({
+      transformId: transform.id,
+      mode: "batch",
+      mapping: { display_name: "full_name", amount: "amount" },
+    });
+
+    const brokenRename = await bindStream({ columnRenames: {} });
+    expect(brokenRename.statusCode).toBe(400);
+    expect(brokenRename.body.error).toContain("not a selected destination column");
+    const unchanged = await env.db.query<{ column_renames: Record<string, string> }>(
+      "select column_renames from stream_configs where connection_id = $1 and stream = 'items'",
+      [connectionId],
+    );
+    expect(unchanged.rows[0]?.column_renames).toEqual({ name: "full_name" });
+
+    const connection = await api.inject({
+      method: "GET",
+      url: `/api/connections/${connectionId}`,
+      headers: authHeaders(),
+    });
+    expect(connection.statusCode).toBe(200);
+    const connectionBody = json<{ streams: Array<{ transformation?: StreamResponse["transformation"] }> }>(connection);
+    expect(connectionBody.streams[0]?.transformation?.mapping).toEqual({
+      display_name: "full_name",
+      amount: "amount",
+    });
+
+    const usage = await api.inject({
+      method: "GET",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+    });
+    const usageBody = json<{ transformation: { used_by: number }; usage: unknown[] }>(usage);
+    expect(usageBody.transformation.used_by).toBe(1);
+    expect(usageBody.usage).toHaveLength(1);
+
+    const disable = await api.inject({
+      method: "PATCH",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+      payload: { enabled: false },
+    });
+    expect(disable.statusCode).toBe(409);
+
+    const deleteBound = await api.inject({
+      method: "DELETE",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+    });
+    expect(deleteBound.statusCode).toBe(409);
+
+    const createdConnection = await api.inject({
+      method: "POST",
+      url: "/api/connections",
+      headers: authHeaders(),
+      payload: {
+        name: "bound-at-create",
+        source: sourceId,
+        destination: destinationId,
+        streams: [
+          {
+            namespace: "src",
+            stream: "items",
+            read: "full_refresh",
+            write: "overwrite",
+            selectedFields: ["id", "name", "amount"],
+            transformation: {
+              transformId: transform.id,
+              mode: "row_parallel",
+              mapping: { display_name: "name", amount: "amount" },
+              concurrency: 2,
+            },
+          },
+        ],
+      },
+    });
+    expect(createdConnection.statusCode).toBe(201);
+    const createdBody = json<{ streams: StreamResponse[] }>(createdConnection);
+    expect(createdBody.streams[0]?.transformation?.mode).toBe("row_parallel");
+
+    const cleared = await bindStream({ transformation: null });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.body).toMatchObject({ transformation: null });
+
+    await env.db.query("delete from connections where name = 'bound-at-create'");
+    const deleted = await api.inject({
+      method: "DELETE",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+    });
+    expect(deleted.statusCode).toBe(204);
+  });
+
+  it("includes transformation definitions and bindings in backup and restore", async () => {
+    const transform = await createTransform({ name: "backed-up-transform" });
+    const bound = await bindStream({
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        mapping: { display_name: "name", amount: "amount" },
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    const backup = await exportWorkspace(env.db, env.workspace);
+    expect(backup.tables.payload_transforms).toHaveLength(1);
+    expect(backup.tables.stream_transformations).toHaveLength(1);
+
+    const cleared = await bindStream({ transformation: null });
+    expect(cleared.statusCode).toBe(200);
+    const deleted = await api.inject({
+      method: "DELETE",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+    });
+    expect(deleted.statusCode).toBe(204);
+
+    const counts = await importWorkspace(env.db, env.workspace.id, backup);
+    expect(counts.payload_transforms).toBe(1);
+    expect(counts.stream_transformations).toBe(1);
+
+    const restored = await api.inject({
+      method: "GET",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+    });
+    expect(restored.statusCode).toBe(200);
+    const restoredBody = json<{ transformation: { used_by: number }; usage: unknown[] }>(restored);
+    expect(restoredBody.transformation.used_by).toBe(1);
+    expect(restoredBody.usage).toHaveLength(1);
+  });
+
+  it("transforms batches before writing and hashes after transformation", async () => {
+    const transform = await createTransform({ name: "sync-transform" });
+    const bound = await bindStream({
+      write: "overwrite",
+      columnRenames: { name: "full_name" },
+      hashedFields: ["name"],
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        mapping: { display_name: "full_name", amount: "amount" },
+        batchSize: 2,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+
+    await seedItems(env, 3);
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(result.records).toBe(3);
+
+    expect(mockRequests).toHaveLength(2);
+    const firstBatch = mockRequests[0]!.body as Array<Record<string, unknown>>;
+    const secondBatch = mockRequests[1]!.body as Array<Record<string, unknown>>;
+    expect(firstBatch).toHaveLength(2);
+    expect(secondBatch).toHaveLength(1);
+    expect(firstBatch.map((row) => row.display_name)).toEqual(["item-1-0", "item-2-0"]);
+    expect(Number(firstBatch[0]!.amount)).toBe(1.5);
+    for (const request of mockRequests) {
+      expect(request.headers["idempotency-key"]).toMatch(/^[0-9a-f]{64}$/);
+      expect(request.headers["content-type"]).toBe("application/json");
+    }
+
+    const rows = await env.db.query<{ id: string; full_name: string; amount: string }>(
+      "select id::text as id, full_name, amount::text as amount from dest.items order by id",
+    );
+    expect(rows.rows).toHaveLength(3);
+    const expectedHash = createHmac("sha256", env.workspace.id)
+      .update("REDACTED-item-1-0")
+      .digest("hex");
+    expect(rows.rows[0]!.full_name).toBe(expectedHash);
+    expect(Number(rows.rows[0]!.amount)).toBe(3);
+    expect(Number(rows.rows[2]!.amount)).toBe(9);
+  });
+
+  it("transforms records in parallel row mode and preserves record order", async () => {
+    const transform = await createTransform({ name: "row-parallel-transform" });
+    const bound = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "row_parallel",
+        mapping: { display_name: "name", amount: "amount" },
+        concurrency: 2,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    await seedItems(env, 3);
+
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(mockRequests).toHaveLength(3);
+    for (const request of mockRequests) {
+      expect(Array.isArray(request.body)).toBe(false);
+    }
+    const rows = await env.db.query<{ id: string; name: string; amount: string }>(
+      "select id::text as id, name, amount::text as amount from dest.items order by id",
+    );
+    expect(rows.rows.map((row) => row.name)).toEqual([
+      "REDACTED-item-1-0",
+      "REDACTED-item-2-0",
+      "REDACTED-item-3-0",
+    ]);
+    expect(Number(rows.rows[0]!.amount)).toBe(3);
+  });
+
+  it("fails closed when the external API rejects the request", async () => {
+    const transform = await createTransform({ name: "reject-transform" });
+    const bound = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        mapping: { display_name: "name", amount: "amount" },
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    mockMode = "reject";
+    mockRequests = [];
+    await seedItems(env, 2);
+
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("failed");
+    expect(result.errorClass).toBe("config");
+    expect(result.message).toContain("HTTP 400");
+
+    const rows = await env.db.query<{ n: string }>("select count(*)::text as n from dest.items");
+    expect(Number(rows.rows[0]?.n ?? 0)).toBe(0);
+  });
+});

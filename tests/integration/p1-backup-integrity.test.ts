@@ -97,11 +97,13 @@ describe("backup integrity", () => {
         "connections",
         "destinations",
         "inbound_triggers",
+        "payload_transforms",
         "quality_checks",
         "secrets",
         "sources",
         "states",
         "stream_configs",
+        "stream_transformations",
         "transform_models",
       ].sort(),
     );

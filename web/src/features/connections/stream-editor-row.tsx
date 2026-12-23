@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Columns3, Trash2 } from "lucide-react";
-import { api, type StreamConfigRow } from "../../api.ts";
+import { api, type StreamConfigRow, type StreamTransformationBinding } from "../../api.ts";
 import { PrimaryKeyPicker } from "../../components/primary-key-picker.tsx";
 import { SelectField } from "../../components/select-field.tsx";
 import { Button } from "../../components/ui/button.tsx";
@@ -46,6 +46,9 @@ export default function StreamEditorRow(props: {
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [hashedFields, setHashedFields] = useState(row.hashed_fields.join(","));
   const [deleteMode, setDeleteMode] = useState(row.delete_mode);
+  const [transformation, setTransformation] = useState<StreamTransformationBinding | null>(
+    row.transformation ?? null,
+  );
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const appliedSelectionNonce = useRef(props.selectionCommand?.nonce ?? 0);
@@ -108,8 +111,20 @@ export default function StreamEditorRow(props: {
         .map((field) => field.trim())
         .filter(Boolean),
       deleteMode,
+      transformation,
     }),
-    [selected, read, write, cursor, pk, selectedFields, columnRenames, hashedFields, deleteMode],
+    [
+      selected,
+      read,
+      write,
+      cursor,
+      pk,
+      selectedFields,
+      columnRenames,
+      hashedFields,
+      deleteMode,
+      transformation,
+    ],
   );
   const initialSelected =
     row.selected_fields === null ? fields : fields.filter((field) => row.selected_fields!.includes(field));
@@ -126,6 +141,7 @@ export default function StreamEditorRow(props: {
       columnRenames: initialRenames,
       hashedFields: row.hashed_fields,
       deleteMode: row.delete_mode,
+      transformation: row.transformation ?? null,
     });
 
   useEffect(() => {
@@ -157,6 +173,7 @@ export default function StreamEditorRow(props: {
             ...body,
             selectedFields: nextSelectedFields,
             columnRenames: nextColumnRenames,
+            transformation: selection ? (selection.transformation ?? null) : transformation,
           }),
         },
       );
@@ -172,7 +189,10 @@ export default function StreamEditorRow(props: {
   };
 
   const saveColumns = async (selection: ColumnSelection): Promise<void> => {
-    if (await save(selection)) setColumnsOpen(false);
+    if (await save(selection)) {
+      setTransformation(selection.transformation ?? null);
+      setColumnsOpen(false);
+    }
   };
 
   const remove = async () => {
@@ -253,6 +273,9 @@ export default function StreamEditorRow(props: {
           </span>
           <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${columnsOpen ? "rotate-180" : ""}`} />
         </Button>
+        {transformation ? (
+          <div className="mt-1 text-[11px] text-muted-foreground">Transformation: {transformation.mode}</div>
+        ) : null}
       </TableCell>
       <TableCell>
         <Input
@@ -294,6 +317,7 @@ export default function StreamEditorRow(props: {
         jsonSchema={row.schema}
         selectedFields={selectedColumns}
         columnRenames={columnRenames}
+        transformation={transformation}
         requiredFields={requiredFields}
         busy={busy || props.savingAll}
         applyDisabled={settingsErrors.length > 0}
@@ -305,6 +329,7 @@ export default function StreamEditorRow(props: {
           setColumnNames(
             Object.fromEntries(fields.map((field) => [field, selection.columnRenames[field] ?? field])),
           );
+          setTransformation(selection.transformation ?? null);
           void saveColumns(selection);
         }}
       />

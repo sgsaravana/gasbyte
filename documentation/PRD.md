@@ -133,7 +133,7 @@ semantics, and first-class operator controls.
 
 - REST API with token authentication and role-based access.
 - Web UI for connections, stream editing, schedules, schema review, jobs, logs, quality, transforms,
-  usage, event triggers, delivery history, and inbound webhooks.
+  payload transformations, usage, event triggers, delivery history, and inbound webhooks.
 - CLI for sources, destinations, connections, syncs, jobs, connectors, quality, transforms, usage,
   lineage, event triggers, and administrative backup/restore.
 - Migration-based schema management.
@@ -164,6 +164,24 @@ semantics, and first-class operator controls.
 - Provide authenticated inbound webhooks that enqueue a sync with a hashed token, idempotency key,
   per-minute rate limit, enabled state, and audit trail.
 - Preserve the legacy alerts API, CLI, and workspace-wide alert-channel behavior until migrated.
+
+### 6.11 Pre-load payload transformations
+
+- Define reusable external API transformations with a name, endpoint, declared input attribute
+  names, secret-referenced headers, timeout, retry count, process-wide concurrency cap, optional
+  per-minute rate limit, idempotency header, and private-network policy.
+- Bind at most one transformation per stream from the column configuration, mapping every declared
+  attribute to a selected destination column and choosing per-row sequential, per-row parallel, or
+  per-batch execution with configurable row and byte chunk limits.
+- Send JSON objects (per row) or JSON arrays (per batch) and require responses with the same keys
+  and row count; write returned values back to the mapped destination columns before PII hashing
+  and destination writes.
+- Fail closed on transform errors, never falling back to untransformed row data; skip delete markers
+  and rows with no non-null mapped values.
+- Retry retryable HTTP statuses and timeouts with backoff and `Retry-After`, fail fast on
+  non-retryable errors, send deterministic idempotency keys, and never log request or response bodies.
+- Provide a synchronous test endpoint with sample payloads and a dedicated web navigation section;
+  inline TypeScript script transformations are deferred to phase 2.
 
 ## 7. Non-functional requirements
 
@@ -205,6 +223,7 @@ The current `1.4.8` build adds BigQuery post-load transforms and quality checks,
 connection recovery after dropped connections between batches, and Typeform admin URL and
 form-not-found diagnostics. It implements batch and CDC ingestion for the relational path,
 per-stream column selection and destination renaming, quality checks, SQL transforms, lineage,
-usage reporting, and event triggers with inbound webhooks. Verification is pending on tag `v1.4.3`;
-the remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
+usage reporting, and event triggers with inbound webhooks. The feature branch adds phase 1 pre-load
+external API payload transformations (inline scripts remain deferred). Verification is pending on tag
+`v1.4.3`; the remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

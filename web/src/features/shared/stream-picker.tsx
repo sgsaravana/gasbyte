@@ -207,13 +207,18 @@ export function StreamPicker(props: {
           jsonSchema={columnStream.jsonSchema}
           selectedFields={columnChoice.selectedFields}
           columnRenames={columnChoice.columnRenames}
+          transformation={columnChoice.transformation ?? null}
           requiredFields={requiredColumnsForChoice(columnChoice)}
           busy={props.busy}
           applyLabel="Apply columns"
           footerNote={props.columnFooterNote ?? "Column settings apply when you add the stream."}
           onClose={() => setColumnDialogKey(null)}
           onApply={(selection) => {
-            update(columnDialogKey, selection);
+            update(columnDialogKey, {
+              selectedFields: selection.selectedFields,
+              columnRenames: selection.columnRenames,
+              transformation: selection.transformation ?? null,
+            });
             setColumnDialogKey(null);
           }}
         />

@@ -10,6 +10,12 @@ import {
   loadSecrets,
   type NewStreamConfig,
 } from "../db/repo.ts";
+import {
+  getPayloadTransform,
+  setStreamTransformation,
+  type SetStreamTransformationInput,
+} from "../db/payload-transform-repo.ts";
+import { destinationColumnNames, validateTransformMapping } from "../core/payload-transforms.ts";
 import type {
   Catalog,
   ConfiguredStream,
@@ -48,6 +54,7 @@ export interface StreamSelection {
   hashedFields?: string[];
   deleteMode?: "soft" | "hard" | "ignore";
   selected?: boolean;
+  transformation?: SetStreamTransformationInput | null;
 }
 
 export interface CreateConnectionInput {
@@ -226,6 +233,44 @@ function buildStreamConfig(
   };
 }
 
+async function validateSelectionTransformation(
+  db: Db,
+  workspaceId: string,
+  input: SetStreamTransformationInput,
+  config: NewStreamConfig,
+): Promise<void> {
+  const definition = await getPayloadTransform(db, workspaceId, input.transformId);
+  if (!definition) throw new ConnectorError("config", "transformation not found");
+  if (!definition.enabled) {
+    throw new ConnectorError("config", `transformation "${definition.name}" is disabled`);
+  }
+  validateTransformMapping(
+    definition.attributes,
+    input.mapping,
+    destinationColumnNames({
+      selectedFields: config.selectedFields,
+      columnRenames: config.columnRenames,
+      schema: config.schema,
+    }),
+  );
+}
+
+async function persistSelectionTransformations(
+  db: Db,
+  connectionId: string,
+  pairs: Array<{ config: NewStreamConfig; transformation: SetStreamTransformationInput }>,
+): Promise<void> {
+  for (const pair of pairs) {
+    await setStreamTransformation(
+      db,
+      connectionId,
+      pair.config.namespace,
+      pair.config.stream,
+      pair.transformation,
+    );
+  }
+}
+
 function matchDiscovered(catalog: Catalog, selection: StreamSelection): StreamSchema {
   const discovered = catalog.streams.find(
     (candidate) =>
@@ -286,6 +331,17 @@ export async function createConnectionFromSelection(
       `${discovered.namespace}.${discovered.name}`,
     );
   });
+  const pendingTransformations: Array<{
+    config: NewStreamConfig;
+    transformation: SetStreamTransformationInput;
+  }> = [];
+  for (let index = 0; index < input.streams.length; index++) {
+    const transformation = input.streams[index]!.transformation;
+    if (!transformation) continue;
+    const config = streams[index]!;
+    await validateSelectionTransformation(deps.db, workspaceId, transformation, config);
+    pendingTransformations.push({ config, transformation });
+  }
 
   const schedule = parseSchedule(input.schedule ?? { type: "manual" });
   const connection = await createConnection(deps.db, workspaceId, {
@@ -308,6 +364,7 @@ export async function createConnectionFromSelection(
     objectId: connection.id,
     detail: { name: connection.name, streams: streams.map((stream) => `${stream.namespace}.${stream.stream}`) },
   });
+  await persistSelectionTransformations(deps.db, connection.id, pendingTransformations);
   const bundle = await getConnectionBundle(deps.db, workspaceId, connection.id);
   if (!bundle) throw new ConnectorError("platform", "connection was created but could not be read back");
   return bundle;
@@ -337,6 +394,10 @@ export async function addStreamsToConnection(
   const destinationConnector = getDestinationConnector(bundle.destination.connector);
   const seen = new Set<string>();
   const rows: NewStreamConfig[] = [];
+  const pendingTransformations: Array<{
+    config: NewStreamConfig;
+    transformation: SetStreamTransformationInput;
+  }> = [];
   for (const selection of selections) {
     const discovered = matchDiscovered(catalog, selection);
     const key = `${discovered.namespace}.${discovered.name}`;
@@ -347,12 +408,18 @@ export async function addStreamsToConnection(
       throw new ConnectorError("config", `stream "${key}" is selected more than once`);
     }
     seen.add(key);
-    rows.push(buildStreamConfig(discovered, selection, destinationConnector, key));
+    const config = buildStreamConfig(discovered, selection, destinationConnector, key);
+    if (selection.transformation) {
+      await validateSelectionTransformation(deps.db, workspaceId, selection.transformation, config);
+      pendingTransformations.push({ config, transformation: selection.transformation });
+    }
+    rows.push(config);
   }
 
   for (const row of rows) {
     await insertStreamConfigIfMissing(deps.db, bundle.connection.id, row);
   }
+  await persistSelectionTransformations(deps.db, bundle.connection.id, pendingTransformations);
   const updated = await getConnectionBundle(deps.db, workspaceId, connectionRef);
   if (!updated) throw new ConnectorError("platform", "connection disappeared while adding streams");
   return { bundle: updated, added: rows.map((row) => `${row.namespace}.${row.stream}`) };

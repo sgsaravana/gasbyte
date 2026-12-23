@@ -1,0 +1,435 @@
+import { createHash } from "node:crypto";
+import type { PayloadTransformRow, StreamTransformationRow } from "../db/payload-transform-repo.ts";
+import {
+  validateTransformRequestShape,
+  validateTransformResponseShape,
+  type TransformMode,
+} from "../core/payload-transforms.ts";
+import { ConnectorError, CancelledError } from "../core/errors.ts";
+import { BlockedTargetError, assertSafeOutboundUrl } from "../core/egress.ts";
+import { resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
+import type { JsonObject, JsonValue, RecordMessage } from "../core/types.ts";
+import { mapLimit } from "./concurrency.ts";
+
+export interface TransformRuntime {
+  definition: PayloadTransformRow;
+  binding: StreamTransformationRow;
+}
+
+export type TransformFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+export interface TransformApplyContext {
+  signal: AbortSignal;
+  lookup: SecretLookup;
+  fetchImpl?: TransformFetch;
+  /** Resolved headers, when the caller already added them to the job secret list. */
+  resolvedHeaders?: Record<string, string>;
+}
+
+export interface TransformTestContext {
+  signal?: AbortSignal;
+  lookup: SecretLookup;
+  fetchImpl?: TransformFetch;
+}
+
+export interface TransformTestResult {
+  statusCode: number;
+  response: JsonValue;
+  durationMs: number;
+}
+
+// Process-wide limits: parallel streams and jobs in one worker share the same transform budget.
+// Cross-replica coordination has no precedent in the platform, so the cap is per process.
+const activeCalls = new Map<string, number>();
+interface SlotWaiter {
+  cancelled: boolean;
+  grant: () => void;
+}
+const slotWaiters = new Map<string, SlotWaiter[]>();
+const nextRateSlot = new Map<string, number>();
+
+export function resetTransformLimits(): void {
+  activeCalls.clear();
+  slotWaiters.clear();
+  nextRateSlot.clear();
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  if (signal.aborted) {
+    reject(new CancelledError());
+    return promise;
+  }
+  const timer = setTimeout(() => {
+    signal.removeEventListener("abort", onAbort);
+    resolve();
+  }, ms);
+  const onAbort = (): void => {
+    clearTimeout(timer);
+    reject(new CancelledError());
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  return promise;
+}
+
+function acquireSlot(id: string, limit: number, signal: AbortSignal): Promise<void> {
+  const active = activeCalls.get(id) ?? 0;
+  if (active < limit) {
+    activeCalls.set(id, active + 1);
+    return Promise.resolve();
+  }
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  if (signal.aborted) {
+    reject(new CancelledError());
+    return promise;
+  }
+  const waiter: SlotWaiter = {
+    cancelled: false,
+    grant: () => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    },
+  };
+  const onAbort = (): void => {
+    waiter.cancelled = true;
+    const queue = slotWaiters.get(id);
+    if (queue) {
+      const index = queue.indexOf(waiter);
+      if (index >= 0) queue.splice(index, 1);
+      if (queue.length === 0) slotWaiters.delete(id);
+    }
+    reject(new CancelledError());
+  };
+  signal.addEventListener("abort", onAbort, { once: true });
+  const queue = slotWaiters.get(id) ?? [];
+  queue.push(waiter);
+  slotWaiters.set(id, queue);
+  return promise;
+}
+
+function releaseSlot(id: string): void {
+  const queue = slotWaiters.get(id);
+  while (queue && queue.length > 0) {
+    const next = queue.shift()!;
+    if (queue.length === 0) slotWaiters.delete(id);
+    if (next.cancelled) continue;
+    next.grant(); // the slot transfers to this waiter; active count is unchanged
+    return;
+  }
+  const active = activeCalls.get(id) ?? 0;
+  if (active <= 1) activeCalls.delete(id);
+  else activeCalls.set(id, active - 1);
+}
+
+async function pace(id: string, rateLimitPerMinute: number | null, signal: AbortSignal): Promise<void> {
+  if (!rateLimitPerMinute || rateLimitPerMinute <= 0) return;
+  const now = Date.now();
+  const slot = Math.max(now, nextRateSlot.get(id) ?? 0);
+  nextRateSlot.set(id, slot + 60_000 / rateLimitPerMinute);
+  const wait = slot - now;
+  if (wait > 0) await sleep(wait, signal);
+}
+
+export function resolveTransformHeaders(
+  definition: Pick<PayloadTransformRow, "headers" | "name">,
+  lookup: SecretLookup,
+): Record<string, string> {
+  const resolved = resolveSecretRefs(definition.headers as JsonValue, lookup) as Record<string, JsonValue>;
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(resolved)) {
+    if (typeof value !== "string") {
+      throw new ConnectorError(
+        "config",
+        `transformation "${definition.name}" header "${name}" must resolve to a string`,
+      );
+    }
+    out[name] = value;
+  }
+  return out;
+}
+
+function idempotencyKey(transformId: string, payload: JsonObject | JsonObject[]): string {
+  return createHash("sha256")
+    .update(transformId)
+    .update("\n")
+    .update(JSON.stringify(payload))
+    .digest("hex");
+}
+
+function parseRetryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const seconds = Number(value.trim());
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 30_000);
+  const date = Date.parse(value);
+  if (!Number.isNaN(date)) return Math.max(0, Math.min(date - Date.now(), 30_000));
+  return undefined;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function failureMessage(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
+  return String(error);
+}
+
+type AttemptOutcome =
+  | { kind: "ok"; statusCode: number; body: unknown }
+  | { kind: "retry"; message: string; retryAfterMs?: number }
+  | { kind: "fatal"; error: unknown };
+
+interface PostOptions {
+  signal: AbortSignal;
+  fetchImpl?: TransformFetch;
+  attempts?: number;
+  skipLimits?: boolean;
+}
+
+async function attemptTransform(
+  definition: PayloadTransformRow,
+  payload: JsonObject | JsonObject[],
+  resolvedHeaders: Record<string, string>,
+  options: PostOptions,
+  fetchImpl: TransformFetch,
+): Promise<AttemptOutcome> {
+  let url: URL;
+  try {
+    url = await assertSafeOutboundUrl(definition.url, {
+      allowPrivateNetwork: definition.allow_private_network,
+      label: "transformation url",
+    });
+  } catch (error) {
+    if (error instanceof BlockedTargetError) return { kind: "fatal", error };
+    return { kind: "retry", message: failureMessage(error) };
+  }
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(resolvedHeaders)) {
+    const lower = name.toLowerCase();
+    if (lower !== "content-type" && lower !== "accept") headers[name] = value;
+  }
+  headers["content-type"] = "application/json";
+  headers.accept = "application/json";
+  if (definition.idempotency_header) {
+    headers[definition.idempotency_header] = idempotencyKey(definition.id, payload);
+  }
+  const timeout = AbortSignal.timeout(definition.timeout_ms);
+  const signal = AbortSignal.any([options.signal, timeout]);
+  try {
+    const response = await fetchImpl(url.toString(), {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      redirect: "manual",
+      signal,
+    });
+    if (response.status >= 200 && response.status < 300) {
+      try {
+        return { kind: "ok", statusCode: response.status, body: await response.json() };
+      } catch {
+        return {
+          kind: "fatal",
+          error: new ConnectorError(
+            "config",
+            `transformation "${definition.name}" returned a non-JSON response`,
+            { retryable: false },
+          ),
+        };
+      }
+    }
+    await response.body?.cancel().catch(() => undefined);
+    const message = `transformation "${definition.name}" returned HTTP ${response.status}`;
+    if (!isRetryableStatus(response.status)) {
+      return { kind: "fatal", error: new ConnectorError("config", message, { retryable: false }) };
+    }
+    const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+    return { kind: "retry", message, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
+  } catch (error) {
+    // Only the job signal means cancellation; a per-request AbortSignal.timeout rejects as
+    // AbortError/TimeoutError while options.signal is still live and must stay retryable.
+    if (options.signal.aborted) {
+      return { kind: "fatal", error: new CancelledError() };
+    }
+    return { kind: "retry", message: failureMessage(error) };
+  }
+}
+
+async function postTransform(
+  definition: PayloadTransformRow,
+  payload: JsonObject | JsonObject[],
+  resolvedHeaders: Record<string, string>,
+  options: PostOptions,
+): Promise<{ statusCode: number; body: unknown; durationMs: number }> {
+  const started = Date.now();
+  const attempts = Math.max(1, options.attempts ?? definition.max_attempts);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    if (options.signal.aborted) throw new CancelledError();
+    if (!options.skipLimits) {
+      await pace(definition.id, definition.rate_limit_per_minute, options.signal);
+      await acquireSlot(definition.id, definition.max_concurrency, options.signal);
+    }
+    let outcome: AttemptOutcome;
+    try {
+      outcome = await attemptTransform(definition, payload, resolvedHeaders, options, fetchImpl);
+    } finally {
+      if (!options.skipLimits) releaseSlot(definition.id);
+    }
+    if (outcome.kind === "ok") {
+      return { statusCode: outcome.statusCode, body: outcome.body, durationMs: Date.now() - started };
+    }
+    if (outcome.kind === "fatal") throw outcome.error;
+    if (attempt >= attempts) {
+      throw new ConnectorError("transient", outcome.message, { retryable: true });
+    }
+    if (options.signal.aborted) throw new CancelledError();
+    const delay = outcome.retryAfterMs ?? Math.min(5000, 500 * 2 ** (attempt - 1));
+    await sleep(delay, options.signal);
+  }
+  throw new ConnectorError("transient", `transformation "${definition.name}" request failed`, {
+    retryable: true,
+  });
+}
+
+function buildPayload(
+  data: JsonObject,
+  attributes: string[],
+  mapping: Record<string, string>,
+): JsonObject | null {
+  const payload: JsonObject = {};
+  let hasValue = false;
+  for (const attribute of attributes) {
+    const column = mapping[attribute];
+    if (column === undefined) {
+      throw new ConnectorError("config", `transformation mapping is missing attribute "${attribute}"`);
+    }
+    const value = data[column];
+    if (value !== undefined && value !== null) hasValue = true;
+    payload[attribute] = (value === undefined ? null : value) as JsonValue;
+  }
+  return hasValue ? payload : null;
+}
+
+interface PayloadSlot {
+  index: number;
+  payload: JsonObject;
+}
+
+function chunkPayloads(
+  slots: PayloadSlot[],
+  maxRows: number,
+  maxBytes: number,
+  transformName: string,
+): PayloadSlot[][] {
+  const chunks: PayloadSlot[][] = [];
+  let current: PayloadSlot[] = [];
+  let currentBytes = 2; // array brackets
+  for (const slot of slots) {
+    const rowBytes = Buffer.byteLength(JSON.stringify(slot.payload), "utf8") + 1;
+    if (rowBytes > maxBytes) {
+      throw new ConnectorError(
+        "config",
+        `transformation "${transformName}" payload row (${rowBytes} bytes) exceeds max_bytes (${maxBytes})`,
+        { retryable: false },
+      );
+    }
+    if (current.length > 0 && (current.length >= maxRows || currentBytes + rowBytes > maxBytes)) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 2;
+    }
+    current.push(slot);
+    currentBytes += rowBytes;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+export async function applyRecordTransformation(
+  runtime: TransformRuntime,
+  records: RecordMessage[],
+  ctx: TransformApplyContext,
+): Promise<RecordMessage[]> {
+  if (records.length === 0) return records;
+  const { definition, binding } = runtime;
+  if (!definition.enabled) {
+    throw new ConnectorError(
+      "config",
+      `transformation "${definition.name}" is disabled but still bound to a stream`,
+      { retryable: false },
+    );
+  }
+  const resolvedHeaders = ctx.resolvedHeaders ?? resolveTransformHeaders(definition, ctx.lookup);
+  const slots: PayloadSlot[] = [];
+  records.forEach((record, index) => {
+    // Delete markers carry only key metadata and must not be sent to the external API.
+    if (record.meta?.deleted === true) return;
+    const payload = buildPayload(record.data, definition.attributes, binding.mapping);
+    if (payload) slots.push({ index, payload });
+  });
+  if (slots.length === 0) return records;
+
+  const output = records.slice();
+  const writeBack = (slot: PayloadSlot, response: JsonObject): void => {
+    const record = records[slot.index]!;
+    const data: JsonObject = { ...record.data };
+    for (const attribute of definition.attributes) {
+      const column = binding.mapping[attribute]!;
+      data[column] = response[attribute] as JsonValue;
+    }
+    output[slot.index] = { ...record, data };
+  };
+
+  if (binding.mode === "batch") {
+    const chunks = chunkPayloads(slots, binding.batch_size, binding.max_bytes, definition.name);
+    for (const chunk of chunks) {
+      const payloads = chunk.map((slot) => slot.payload);
+      const result = await postTransform(definition, payloads, resolvedHeaders, {
+        signal: ctx.signal,
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      validateTransformResponseShape("batch", result.body, payloads, definition.attributes, definition.name);
+      const rows = result.body as JsonObject[];
+      chunk.forEach((slot, index) => writeBack(slot, rows[index]!));
+    }
+  } else {
+    const parallelLimit =
+      binding.mode === "row_parallel"
+        ? Math.max(1, Math.min(binding.concurrency, definition.max_concurrency))
+        : 1;
+    await mapLimit(slots, parallelLimit, async (slot) => {
+      const result = await postTransform(definition, slot.payload, resolvedHeaders, {
+        signal: ctx.signal,
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      validateTransformResponseShape("row", result.body, [slot.payload], definition.attributes, definition.name);
+      writeBack(slot, result.body as JsonObject);
+    });
+  }
+  return output;
+}
+
+export async function testTransformPayload(
+  definition: PayloadTransformRow,
+  mode: TransformMode,
+  payload: unknown,
+  ctx: TransformTestContext,
+): Promise<TransformTestResult> {
+  validateTransformRequestShape(mode, payload, definition.attributes, definition.name);
+  const resolvedHeaders = resolveTransformHeaders(definition, ctx.lookup);
+  const signal = ctx.signal ?? new AbortController().signal;
+  const items = mode === "batch" ? (payload as JsonObject[]) : [payload as JsonObject];
+  const result = await postTransform(definition, mode === "batch" ? items : items[0]!, resolvedHeaders, {
+    signal,
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+    attempts: 1,
+    skipLimits: true,
+  });
+  validateTransformResponseShape(mode, result.body, items, definition.attributes, definition.name);
+  return {
+    statusCode: result.statusCode,
+    response: JSON.parse(JSON.stringify(result.body)) as JsonValue,
+    durationMs: result.durationMs,
+  };
+}
