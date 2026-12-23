@@ -1,28 +1,28 @@
-# Gasbyte 1.4.9 release checklist
+# Gasbyte 1.4.10 release checklist
 
 - **Status:** Release workflow completed verification and image publication; documentation updated
-- **Release:** `1.4.9`
-- **Tag:** `v1.4.9`
-- **Base:** `main` at `ac1400f` (tag `v1.4.9`)
+- **Release:** `1.4.10`
+- **Tag:** `v1.4.10`
+- **Base:** `main` at `ca1e31b` (tag `v1.4.10`)
 - **Last reviewed:** 2026-12-23
-- **Previous release:** `v1.4.8`
-- **Release notes:** [`releases/1.4.9.md`](releases/1.4.9.md)
-- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.4.9>
+- **Previous release:** `v1.4.9`
+- **Release notes:** [`releases/1.4.10.md`](releases/1.4.10.md)
+- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.4.10>
 
 ## 1. Release scope
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
 
 ## What's Changed
-### Features
-* fix(typeform): keep all forms selectable when workspaces are selected by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/148
+### Fixes
+* fix(auth): let editors use saved secrets in sources by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/150
 
 
-**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.4.8...v1.4.9
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.4.9...v1.4.10
 
 ## 2. Pre-tag gates
 
-The reusable CI workflow passed on `v1.4.9` before this release image was published.
+The reusable CI workflow passed on `v1.4.10` before this release image was published.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -45,12 +45,12 @@ Browser UI, cluster, SSO, and published-image smoke checks are not automated by 
 
 ## 4. Rollback notes
 
-Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.8`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
+Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.9`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
 
 ## 5. Release steps
 
 - [x] Merge the release scope to `main`
-- [x] Tag `v1.4.9` and pass CI verification
+- [x] Tag `v1.4.10` and pass CI verification
 - [x] Build and publish the container image
 - [x] Publish the GitHub release
 - [x] Generate release notes and refresh this checklist
@@ -60,4 +60,4 @@ Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.4.8`) can run on ad
 
 ## 6. Release notes outline
 
-See [`releases/1.4.9.md`](releases/1.4.9.md).
+See [`releases/1.4.10.md`](releases/1.4.10.md).
