@@ -165,7 +165,7 @@ semantics, and first-class operator controls.
   per-minute rate limit, enabled state, and audit trail.
 - Preserve the legacy alerts API, CLI, and workspace-wide alert-channel behavior until migrated.
 
-### 6.11 Pre-load payload transformations
+### 6.11 Pre-load payload transformations (beta)
 
 - Define reusable external API transformations with a name, endpoint, declared input attribute
   names, secret-referenced headers, timeout, retry count, process-wide concurrency cap, optional
@@ -224,6 +224,6 @@ connection recovery after dropped connections between batches, and Typeform admi
 form-not-found diagnostics. It implements batch and CDC ingestion for the relational path,
 per-stream column selection and destination renaming, quality checks, SQL transforms, lineage,
 usage reporting, and event triggers with inbound webhooks. The feature branch adds phase 1 pre-load
-external API payload transformations (inline scripts remain deferred). Verification is pending on tag
+external API payload transformations in beta (inline scripts remain deferred). Verification is pending on tag
 `v1.4.3`; the remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

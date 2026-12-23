@@ -169,7 +169,7 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   DDL additive. Destination names must be unique among selected columns, use portable identifier
   characters, and avoid reserved metadata columns; cursor and primary-key columns must remain
   selected.
-- **Pre-load payload transformations (phase 1).** Workspace-scoped definitions (`payload_transforms`)
+- **Pre-load payload transformations (phase 1, beta).** Workspace-scoped definitions (`payload_transforms`)
   declare input attributes, an http(s) endpoint, headers with `secret://key` references, timeout,
   retry count, process-wide concurrency, optional per-minute rate limit, idempotency header, and
   admin-gated private-network access; one binding per stream (`stream_transformations`) stores the

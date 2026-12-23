@@ -389,13 +389,13 @@ export function App() {
     );
   }
 
-  const navItems: { name: Tab; label: string; icon: typeof Cable }[] = [
+  const navItems: { name: Tab; label: string; icon: typeof Cable; badge?: string }[] = [
     { name: "dashboard", label: "Dashboard", icon: ListChecks },
     { name: "connections", label: "Connections", icon: Cable },
     { name: "sources", label: "Sources", icon: DatabaseZap },
     { name: "destinations", label: "Destinations", icon: Target },
     { name: "connectors", label: "Connectors", icon: Blocks },
-    { name: "transformations", label: "Transformations", icon: Shuffle },
+    { name: "transformations", label: "Transformations", icon: Shuffle, badge: "beta" },
     { name: "triggers", label: "Triggers", icon: Webhook },
     { name: "secrets", label: "Secrets", icon: KeyRound },
   ];
@@ -428,7 +428,7 @@ export function App() {
           Gasbyte <span className="muted text-xs font-normal">v{__APP_VERSION__}</span>
         </div>
         <nav>
-          {navItems.map(({ name, label, icon: Icon }) => (
+          {navItems.map(({ name, label, icon: Icon, badge }) => (
             <Button
               key={name}
               variant={tab === name ? "default" : "ghost"}
@@ -440,6 +440,7 @@ export function App() {
                 <Icon className="nav-icon h-4 w-4" />
                 {label}
               </span>
+              {badge ? <span className="nav-badge">{badge}</span> : null}
             </Button>
           ))}
         </nav>

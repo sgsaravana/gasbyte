@@ -54,7 +54,7 @@ The core invariants across all phases:
   and rename map for API- and CLI-created connections; the engine writes renamed destination columns
   and primary keys.
 
-- Pre-load payload transformations (phase 1): reusable external API definitions under a dedicated
+- Pre-load payload transformations (phase 1, beta): reusable external API definitions under a dedicated
   Transformations page, with declared input attributes, secret-referenced headers, SSRF policy,
   timeouts, retries, process-wide concurrency and optional rate limits, idempotency keys, and a
   synchronous test endpoint. A stream binds one transformation with a destination-column mapping and
@@ -137,7 +137,7 @@ not claimed as operationally verified.
 | Work | Priority | Dependency | Acceptance |
 |---|---|---|---|
 | External transform runner (inline scripts) | Medium | Isolated runtime | Project build runs after sync; failures reported separately; phase 1 external API pre-load transformations delivered above |
-| Pre-load payload transformations | High | External API transform definition and stream binding | **Phase 1 delivered:** per-row/parallel/per-batch external calls before destination writes; inline TypeScript scripts deferred |
+| Pre-load payload transformations | High | External API transform definition and stream binding | **Phase 1 beta:** per-row/parallel/per-batch external calls before destination writes; inline TypeScript scripts deferred |
 | Independent transform scheduling | Medium | Transform scheduler | Models run without a preceding sync |
 | Event triggers | High | Durable event outbox and delivery dispatcher | **Delivered in 1.1.0:** sync lifecycle and post-load events delivered at least once to scoped webhook, chat, incident, and object-storage sinks with signatures, retries, filters, delivery visibility, replay, and inbound webhooks; see [`EVENT_TRIGGERS.md`](EVENT_TRIGGERS.md) |
 | Data contracts | Low | Schema registry or local contract store | Violation blocks promotion |
