@@ -765,7 +765,12 @@ function formOption(form: TypeformFormSummary): ConnectorOption {
   const description = form.workspaceName
     ? `${form.workspaceName} · ${form.id}`
     : form.id;
-  return { value: form.id, label: form.title, description };
+  return {
+    value: form.id,
+    label: form.title,
+    description,
+    ...(form.workspaceId ? { workspaceId: form.workspaceId } : {}),
+  };
 }
 
 async function listFormOptions(
@@ -776,9 +781,8 @@ async function listFormOptions(
   let workspaces: TypeformWorkspaceSummary[] = [];
   try {
     workspaces = await listWorkspaceSummaries(config, ctx, throttle);
-  } catch (error) {
+  } catch {
     // Form selection should still work for tokens with only forms:read.
-    if (config.workspace_ids.length > 0) throw error;
     const forms = await listFormSummaries(config, ctx, throttle);
     return forms.map(formOption);
   }
@@ -786,13 +790,9 @@ async function listFormOptions(
     const forms = await listFormSummaries(config, ctx, throttle);
     return forms.map(formOption);
   }
-  const selectedWorkspaces =
-    config.workspace_ids.length > 0
-      ? workspaces.filter((workspace) => config.workspace_ids.includes(workspace.id))
-      : workspaces;
   const forms: TypeformFormSummary[] = [];
   const seen = new Set<string>();
-  for (const workspace of selectedWorkspaces) {
+  for (const workspace of workspaces) {
     for (const form of await listFormSummaries(config, ctx, throttle, workspace.id)) {
       if (seen.has(form.id)) continue;
       seen.add(form.id);
@@ -809,7 +809,7 @@ async function listOptions(config: JsonObject, field: string): Promise<Connector
   const parsed = parseConfig({
     ...config,
     form_ids: [],
-    workspace_ids: field === "workspace_ids" ? [] : (config.workspace_ids ?? []),
+    workspace_ids: [],
   });
   const controller = new AbortController();
   const ctx: ConnectorContext = {

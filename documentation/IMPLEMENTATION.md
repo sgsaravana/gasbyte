@@ -79,9 +79,9 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   selectable configuration values from their API; the API exposes `POST /api/connectors/:name/options`
   without saving the endpoint. Typeform uses this to load workspace/table names, form counts, and
   form titles into source multi-selects; form options include their workspace table, selecting a
-  workspace auto-selects its forms, selected workspaces discover every form in them, and explicit
-  form IDs are added to that set. Stream pickers show connector-provided schema titles alongside
-  stream names.
+  workspace auto-selects its forms without filtering the form list, selected workspaces discover
+  every form in them, and explicit form IDs are added to that set. Stream pickers show
+  connector-provided schema titles alongside stream names.
 - **Queue fairness and leases.** Manual and retry jobs outrank scheduled jobs. Claim order is
   priority, visibility, then ID. Enqueueing beyond the queue-depth limit fails explicitly; the
   depth query is bounded by the configured limit and enqueue decisions serialize per connection via
