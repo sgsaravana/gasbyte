@@ -860,6 +860,7 @@ function NewConnection(props: {
           choices={choices}
           setChoices={setChoices}
           busy={busy}
+          previewSourceId={sourceId || undefined}
           columnFooterNote="Column settings apply when you create the connection."
         />
       ) : (

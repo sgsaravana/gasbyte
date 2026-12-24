@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRight, Columns3, RotateCcw, X } from "lucide-react";
+import { ArrowRight, Columns3, Loader2, Play, RotateCcw, X } from "lucide-react";
 import {
   api,
   type PayloadTransform,
   type PayloadTransformMode,
+  type PayloadTransformShape,
   type StreamConfigRow,
   type StreamTransformationBinding,
+  type TransformationPreviewResult,
 } from "../../api.ts";
 import { SelectField } from "../../components/select-field.tsx";
 import { Button } from "../../components/ui/button.tsx";
@@ -22,6 +24,15 @@ export function ColumnConfigDialog(props: {
   selectedFields: string[] | null;
   columnRenames: Record<string, string>;
   transformation?: StreamTransformationBinding | null;
+  preview?: {
+    connectionId?: string;
+    sourceId?: string;
+    read: string;
+    write: string;
+    cursor: string | null;
+    primaryKeys: string[];
+    hashedFields: string[];
+  };
   requiredFields: string[];
   busy?: boolean;
   applyDisabled?: boolean;
@@ -41,12 +52,17 @@ export function ColumnConfigDialog(props: {
   const [transformMode, setTransformMode] = useState<PayloadTransformMode>(
     props.transformation?.mode ?? "batch",
   );
+  const [payloadShape, setPayloadShape] = useState<PayloadTransformShape>(
+    props.transformation?.payloadShape ?? "mapped",
+  );
   const [attributeMapping, setAttributeMapping] = useState<Record<string, string>>(
     props.transformation?.mapping ?? {},
   );
   const [batchSize, setBatchSize] = useState(String(props.transformation?.batchSize ?? 100));
   const [maxBytes, setMaxBytes] = useState(String(props.transformation?.maxBytes ?? 1_048_576));
   const [concurrency, setConcurrency] = useState(String(props.transformation?.concurrency ?? 4));
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewResult, setPreviewResult] = useState<TransformationPreviewResult | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -97,16 +113,18 @@ export function ColumnConfigDialog(props: {
     if (transformLoadError) return transformLoadError;
     if (!transformId) return null;
     if (!selectedTransform) return "Loading transformation…";
-    for (const attribute of selectedTransform.attributes) {
-      const column = attributeMapping[attribute];
-      if (!column) return `Map attribute "${attribute}" to a destination column`;
-      if (!destinationColumns.includes(column)) {
-        return `Column "${column}" for "${attribute}" is not selected or was renamed`;
+    if (payloadShape === "mapped") {
+      for (const attribute of selectedTransform.attributes) {
+        const column = attributeMapping[attribute];
+        if (!column) return `Map attribute "${attribute}" to a destination column`;
+        if (!destinationColumns.includes(column)) {
+          return `Column "${column}" for "${attribute}" is not selected or was renamed`;
+        }
       }
-    }
-    const columns = selectedTransform.attributes.map((attribute) => attributeMapping[attribute]);
-    if (new Set(columns).size !== columns.length) {
-      return "Two attributes map to the same destination column";
+      const columns = selectedTransform.attributes.map((attribute) => attributeMapping[attribute]);
+      if (new Set(columns).size !== columns.length) {
+        return "Two attributes map to the same destination column";
+      }
     }
     if (transformMode === "batch") {
       const rows = Number(batchSize);
@@ -127,6 +145,7 @@ export function ColumnConfigDialog(props: {
     concurrency,
     destinationColumns,
     maxBytes,
+    payloadShape,
     selectedTransform,
     transformId,
     transformLoadError,
@@ -162,26 +181,66 @@ export function ColumnConfigDialog(props: {
   const resetColumnNames = (): void => {
     setColumnNames(Object.fromEntries(fields.map((field) => [field, field])));
   };
+  const currentTransformation = (): StreamTransformationBinding | null => {
+    if (!transformId || !selectedTransform) return null;
+    return {
+      transformId,
+      mode: transformMode,
+      payloadShape,
+      mapping:
+        payloadShape === "row"
+          ? {}
+          : Object.fromEntries(
+              selectedTransform.attributes.map((attribute) => [attribute, attributeMapping[attribute]!]),
+            ),
+      batchSize: Number(batchSize) || 100,
+      maxBytes: Number(maxBytes) || 1_048_576,
+      concurrency: Number(concurrency) || 4,
+    };
+  };
   const apply = (): void => {
     if (props.applyDisabled || mappingErrors.length > 0 || transformationError) return;
-    let transformation: StreamTransformationBinding | null = null;
-    if (transformId && selectedTransform) {
-      transformation = {
-        transformId,
-        mode: transformMode,
-        mapping: Object.fromEntries(
-          selectedTransform.attributes.map((attribute) => [attribute, attributeMapping[attribute]!]),
-        ),
-        batchSize: Number(batchSize) || 100,
-        maxBytes: Number(maxBytes) || 1_048_576,
-        concurrency: Number(concurrency) || 4,
-      };
-    }
     props.onApply({
       selectedFields: selectedColumnsForSync.length === fields.length ? null : selectedColumnsForSync,
       columnRenames,
-      transformation,
+      transformation: currentTransformation(),
     });
+  };
+  const runPreview = async (): Promise<void> => {
+    const transformation = currentTransformation();
+    const preview = props.preview;
+    if (!transformation || !preview) return;
+    const path = preview.connectionId
+      ? `/connections/${encodeURIComponent(preview.connectionId)}/streams/${encodeURIComponent(props.namespace)}/${encodeURIComponent(props.stream)}/transformation/preview`
+      : preview.sourceId
+        ? `/sources/${encodeURIComponent(preview.sourceId)}/streams/${encodeURIComponent(props.namespace)}/${encodeURIComponent(props.stream)}/transformation/preview`
+        : null;
+    if (!path) return;
+    setPreviewBusy(true);
+    setPreviewResult(null);
+    try {
+      const result = await api<TransformationPreviewResult>(path, {
+        method: "POST",
+        body: JSON.stringify({
+          read: preview.read,
+          write: preview.write,
+          cursor: preview.cursor,
+          primaryKeys: preview.primaryKeys,
+          selectedFields: selectedColumnsForSync.length === fields.length ? null : selectedColumnsForSync,
+          columnRenames,
+          hashedFields: preview.hashedFields,
+          transformation,
+        }),
+      });
+      setPreviewResult(result);
+    } catch (caught) {
+      setPreviewResult({
+        ok: false,
+        error: caught instanceof Error ? caught.message : String(caught),
+      });
+    } finally {
+      setPreviewBusy(false);
+    }
   };
 
   return createPortal(
@@ -309,9 +368,9 @@ export function ColumnConfigDialog(props: {
           <div className="mt-5 rounded-lg border p-4">
             <div className="mb-1 text-sm font-medium">Transformation (optional)</div>
             <p className="mb-3 text-xs leading-5 text-muted-foreground">
-              POST mapped column values to an external API before writing to the destination. The
-              response must be a JSON object (per row) or array (per batch) with the same keys and
-              row count; returned values replace the mapped columns.
+              POST data to an external API before writing to the destination. Use mapped attributes for
+              a JSON object with the declared payload keys, or the entire row as a JSON object (an
+              array of row objects in batch mode). Responses must mirror the request keys and row count.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="config-field sm:col-span-2">
@@ -340,6 +399,18 @@ export function ColumnConfigDialog(props: {
                         { value: "batch", label: "Per batch (recommended)" },
                         { value: "row_parallel", label: "Per row, parallel" },
                         { value: "row", label: "Per row, sequential" },
+                      ]}
+                    />
+                  </label>
+                  <label className="config-field">
+                    <span className="field-label">Payload format</span>
+                    <SelectField
+                      value={payloadShape}
+                      onValueChange={(value) => setPayloadShape(value as PayloadTransformShape)}
+                      disabled={props.busy}
+                      options={[
+                        { value: "mapped", label: "Mapped attributes (JSON object)" },
+                        { value: "row", label: "Entire row (JSON object)" },
                       ]}
                     />
                   </label>
@@ -376,33 +447,125 @@ export function ColumnConfigDialog(props: {
                       />
                     </label>
                   ) : null}
-                  <div className="sm:col-span-2">
-                    <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                      Payload mapping
+                  {payloadShape === "mapped" ? (
+                    <div className="sm:col-span-2">
+                      <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Payload mapping
+                      </div>
+                      <div className="space-y-2">
+                        {selectedTransform.attributes.map((attribute) => (
+                          <div key={attribute} className="grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-2">
+                            <span className="truncate font-mono text-sm">{attribute}</span>
+                            <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                            <SelectField
+                              value={attributeMapping[attribute] ?? ""}
+                              onValueChange={(value) =>
+                                setAttributeMapping((previous) => ({ ...previous, [attribute]: value }))
+                              }
+                              disabled={props.busy}
+                              placeholder="Select column"
+                              options={destinationColumns.map((column) => ({ value: column, label: column }))}
+                            />
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="space-y-2">
-                      {selectedTransform.attributes.map((attribute) => (
-                        <div key={attribute} className="grid grid-cols-[minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-2">
-                          <span className="truncate font-mono text-sm">{attribute}</span>
-                          <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-                          <SelectField
-                            value={attributeMapping[attribute] ?? ""}
-                            onValueChange={(value) =>
-                              setAttributeMapping((previous) => ({ ...previous, [attribute]: value }))
-                            }
-                            disabled={props.busy}
-                            placeholder="Select column"
-                            options={destinationColumns.map((column) => ({ value: column, label: column }))}
-                          />
-                        </div>
-                      ))}
+                  ) : (
+                    <div className="rounded-md border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground sm:col-span-2">
+                      The payload uses the whole destination row:{" "}
+                      <span className="font-mono text-foreground">
+                        {destinationColumns.join(", ") || "(no columns)"}
+                      </span>
+                      . Per-row modes send one JSON object; per-batch sends an array of row objects covering
+                      the batch. Returned values must have the same keys and row count and become the
+                      destination row.
                     </div>
-                  </div>
+                  )}
                 </>
               ) : null}
             </div>
             {transformationError ? (
               <p className="mt-2 text-xs text-destructive">{transformationError}</p>
+            ) : null}
+            {props.preview && selectedTransform && transformId ? (
+              <div className="mt-3 border-t pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    Fetches a random record from the source, calls the transformation API once, and shows
+                    the row that would be sent to the destination. Nothing is written.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={props.busy || previewBusy || Boolean(transformationError)}
+                    onClick={() => void runPreview()}
+                  >
+                    {previewBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" />
+                    )}
+                    {previewBusy ? "Testing…" : "Test with source record"}
+                  </Button>
+                </div>
+                {previewResult ? (
+                  previewResult.ok ? (
+                    <div className="mt-3 space-y-3 rounded-md border bg-muted/30 p-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium">Preview result</span>
+                        {previewResult.skipped ? null : (
+                          <span className="text-muted-foreground">
+                            HTTP {previewResult.status_code} · {previewResult.duration_ms} ms
+                          </span>
+                        )}
+                      </div>
+                      {previewResult.skipped ? (
+                        <p className="text-muted-foreground">
+                          All mapped attributes are null for this sampled record, so the sync would skip the
+                          transformation.
+                        </p>
+                      ) : null}
+                      {previewResult.source_record ? (
+                        <div>
+                          <div className="mb-1 font-medium">Source record (random sample)</div>
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-background p-2 font-mono">
+                            {JSON.stringify(previewResult.source_record, null, 2)}
+                          </pre>
+                        </div>
+                      ) : null}
+                      {previewResult.request_payload !== null && previewResult.request_payload !== undefined ? (
+                        <div>
+                          <div className="mb-1 font-medium">Request payload</div>
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-background p-2 font-mono">
+                            {JSON.stringify(previewResult.request_payload, null, 2)}
+                          </pre>
+                        </div>
+                      ) : null}
+                      {previewResult.destination_record ? (
+                        <div>
+                          <div className="mb-1 font-medium">Transformed record sent to destination</div>
+                          <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-background p-2 font-mono">
+                            {JSON.stringify(previewResult.destination_record, null, 2)}
+                          </pre>
+                        </div>
+                      ) : null}
+                      {previewResult.response !== null && previewResult.response !== undefined ? (
+                        <details>
+                          <summary className="cursor-pointer text-muted-foreground">API response</summary>
+                          <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-background p-2 font-mono">
+                            {JSON.stringify(previewResult.response, null, 2)}
+                          </pre>
+                        </details>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-xs text-destructive">
+                      {previewResult.error ?? "Preview failed"}
+                    </p>
+                  )
+                ) : null}
+              </div>
             ) : null}
           </div>
         </div>

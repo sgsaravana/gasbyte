@@ -21,6 +21,8 @@ import {
   deleteSource,
   getConnectionBundle,
   type ConnectionBundle,
+  type SourceRow,
+  type StreamConfigRow,
   getDestination,
   getSource,
   listConnections,
@@ -121,21 +123,39 @@ import {
   MAX_TRANSFORM_BATCH_SIZE,
   MAX_TRANSFORM_BODY_BYTES,
   TRANSFORM_MODES,
+  TRANSFORM_PAYLOAD_SHAPES,
   destinationColumnNames,
   validateIdempotencyHeader,
   validateTransformAttributes,
   validateTransformHeaders,
   validateTransformMapping,
+  type TransformPayloadShape,
 } from "../core/payload-transforms.ts";
 import { testTransformPayload } from "../runtime/payload-transforms.ts";
+import { previewStreamTransformation } from "../runtime/payload-transform-preview.ts";
 import { runQualityChecks } from "../runtime/quality.ts";
 import { assertSingleSqlStatement, runTransforms } from "../runtime/transforms.ts";
 import { buildLineageGraph } from "../runtime/lineage.ts";
-import { collectSecretValues, containsSecretRef, redact, resolveSecretRefs, type SecretBox } from "../core/crypto.ts";
+import {
+  collectSecretValues,
+  containsSecretRef,
+  redact,
+  resolveSecretRefs,
+  type SecretBox,
+  type SecretLookup,
+} from "../core/crypto.ts";
 import { redactSensitiveValue } from "./redaction.ts";
 import { classifyError, ConnectorError, publicError } from "../core/errors.ts";
 import { assertRequiredConfig } from "../core/config.ts";
-import type { ConnectorSpec, JsonObject } from "../core/types.ts";
+import type {
+  ConfiguredStream,
+  ConnectorSpec,
+  JsonObject,
+  JsonSchema,
+  JsonValue,
+  SourceConnector,
+  StreamSchema,
+} from "../core/types.ts";
 import { findConnectorSpec, getDestinationConnector, listAllConnectorSpecs, resolveSourceConnector } from "../connectors/registry.ts";
 import { deleteCustomConnector, getConnectorDef, upsertCustomConnector } from "../connectors/custom.ts";
 import { resolveConnectionConfigs } from "../runtime/engine.ts";
@@ -172,7 +192,7 @@ import { NotificationHub } from "../runtime/notification-hub.ts";
 import { NOTIFY_CHANNELS } from "../db/notify.ts";
 import { HttpError, InlineWorkGate, type InlineWorkGateOptions } from "./inline-work.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
-import { normalizeColumnRenames, validateConfiguredStream } from "../core/catalog.ts";
+import { normalizeColumnRenames, normalizeSchema, validateConfiguredStream } from "../core/catalog.ts";
 import { openApiDocument } from "./openapi.ts";
 
 export interface ServerOptions {
@@ -258,10 +278,22 @@ async function endpointCheck(
 const streamTransformationBody = z.object({
   transformId: z.string().uuid(),
   mode: z.enum(TRANSFORM_MODES),
-  mapping: z.record(z.string().min(1).max(128), z.string().min(1).max(128)),
+  payloadShape: z.enum(TRANSFORM_PAYLOAD_SHAPES).default("mapped"),
+  mapping: z.record(z.string().min(1).max(128), z.string().min(1).max(128)).default({}),
   batchSize: z.number().int().min(1).max(MAX_TRANSFORM_BATCH_SIZE).optional(),
   maxBytes: z.number().int().min(256).max(MAX_TRANSFORM_BODY_BYTES).optional(),
   concurrency: z.number().int().min(1).max(64).optional(),
+});
+
+const transformationPreviewBody = z.object({
+  read: z.enum(["full_refresh", "incremental", "cdc"]).optional(),
+  write: z.enum(["append", "overwrite", "append_deduped", "overwrite_deduped"]).optional(),
+  cursor: z.string().nullable().optional(),
+  primaryKeys: z.array(z.string()).optional(),
+  selectedFields: z.array(z.string()).nullable().optional(),
+  columnRenames: z.record(z.string(), z.string().min(1).max(128)).optional(),
+  hashedFields: z.array(z.string()).optional(),
+  transformation: streamTransformationBody,
 });
 
 const streamSelectionBody = z.object({
@@ -644,7 +676,11 @@ async function withStreamTransformations(db: Db, bundle: ConnectionBundle) {
 async function validateStreamTransformationBinding(
   db: Db,
   workspaceId: string,
-  input: { transformId: string; mapping: Record<string, string> },
+  input: {
+    transformId: string;
+    mapping: Record<string, string>;
+    payloadShape?: TransformPayloadShape;
+  },
   stream: {
     selectedFields?: string[] | null;
     columnRenames?: Record<string, string> | null;
@@ -656,7 +692,157 @@ async function validateStreamTransformationBinding(
   if (!definition.enabled) {
     throw new ConnectorError("config", `transformation "${definition.name}" is disabled`);
   }
-  validateTransformMapping(definition.attributes, input.mapping, destinationColumnNames(stream));
+  validateTransformMapping(
+    definition.attributes,
+    input.mapping,
+    destinationColumnNames(stream),
+    input.payloadShape ?? "mapped",
+  );
+}
+
+type TransformationPreviewDraft = z.infer<typeof transformationPreviewBody>;
+
+function configuredPreviewStream(input: {
+  namespace: string;
+  stream: string;
+  schema: JsonSchema;
+  stored?: StreamConfigRow;
+  discovered?: Pick<StreamSchema, "jsonSchema" | "isResumable" | "primaryKey">;
+  draft: TransformationPreviewDraft;
+}): ConfiguredStream {
+  const primaryKeys =
+    input.draft.primaryKeys ??
+    input.stored?.primary_keys ??
+    input.discovered?.primaryKey[0] ??
+    [];
+  const stream: ConfiguredStream = {
+    name: input.stream,
+    namespace: input.namespace,
+    jsonSchema: normalizeSchema(input.schema),
+    primaryKey: primaryKeys.length > 0 ? [primaryKeys] : [],
+    cursor:
+      input.draft.cursor !== undefined
+        ? input.draft.cursor
+        : (input.stored?.cursor_field ?? null),
+    selectedFields:
+      input.draft.selectedFields !== undefined
+        ? input.draft.selectedFields
+        : (input.stored?.selected_fields ?? null),
+    columnRenames: normalizeColumnRenames(input.draft.columnRenames ?? input.stored?.column_renames ?? {}),
+    isResumable: input.stored?.is_resumable ?? input.discovered?.isResumable ?? false,
+    hashedFields: input.draft.hashedFields ?? input.stored?.hashed_fields ?? [],
+    deleteMode: input.stored?.delete_mode ?? "soft",
+    syncMode: {
+      read: input.draft.read ?? input.stored?.read_mode ?? "full_refresh",
+      write: input.draft.write ?? input.stored?.write_mode ?? "append",
+    },
+  };
+  validateConfiguredStream(stream);
+  return stream;
+}
+
+async function resolvePreviewSource(
+  options: ServerOptions,
+  source: SourceRow,
+): Promise<{
+  sourceConnector: SourceConnector;
+  sourceConfig: JsonObject;
+  lookup: SecretLookup;
+  secretValues: string[];
+}> {
+  const secrets = await loadSecrets(options.db, options.workspaceId);
+  const decrypted = new Map<string, string>();
+  for (const [name, encrypted] of secrets) {
+    try {
+      decrypted.set(name, options.secretBox.decrypt(encrypted));
+    } catch {
+      throw new ConnectorError("config", `secret "${name}" cannot be decrypted with the current key`);
+    }
+  }
+  const lookup: SecretLookup = (name) => decrypted.get(name) ?? null;
+  const sourceConfig = resolveSecretRefs(source.config as JsonValue, lookup) as JsonObject;
+  return {
+    sourceConnector: await resolveSourceConnector(options.db, source.connector),
+    sourceConfig,
+    lookup,
+    secretValues: [...collectSecretValues(sourceConfig), ...decrypted.values()],
+  };
+}
+
+async function runStreamTransformationPreview(
+  options: ServerOptions,
+  input: {
+    role: string | null;
+    sourceConnector: SourceConnector;
+    sourceConfig: JsonObject;
+    lookup: SecretLookup;
+    secretValues: string[];
+    stream: ConfiguredStream;
+    draft: TransformationPreviewDraft;
+    signal: AbortSignal;
+  },
+): Promise<Record<string, unknown>> {
+  const draft = input.draft.transformation;
+  const definition = await getPayloadTransform(options.db, options.workspaceId, draft.transformId);
+  if (!definition) throw new ConnectorError("config", "transformation not found");
+  if (!definition.enabled) {
+    throw new ConnectorError("config", `transformation "${definition.name}" is disabled`);
+  }
+  if (
+    input.role !== "admin" &&
+    (definition.allow_private_network || transformUsesWorkspaceSecrets(definition.headers))
+  ) {
+    throw new HttpError("this transformation requires admin role", 403);
+  }
+  const payloadShape = draft.payloadShape ?? "mapped";
+  validateTransformMapping(
+    definition.attributes,
+    draft.mapping,
+    destinationColumnNames({
+      selectedFields: input.stream.selectedFields,
+      columnRenames: input.stream.columnRenames,
+      schema: input.stream.jsonSchema,
+    }),
+    payloadShape,
+  );
+  const runtime = {
+    definition,
+    binding: {
+      transform_id: definition.id,
+      mode: draft.mode,
+      payload_shape: payloadShape,
+      mapping: draft.mapping,
+      batch_size: draft.batchSize ?? DEFAULT_TRANSFORM_BATCH_SIZE,
+      max_bytes: draft.maxBytes ?? DEFAULT_TRANSFORM_MAX_BYTES,
+      concurrency: draft.concurrency ?? DEFAULT_TRANSFORM_CONCURRENCY,
+    },
+  };
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(45_000)]);
+  const started = Date.now();
+  try {
+    const result = await previewStreamTransformation({
+      sourceConnector: input.sourceConnector,
+      sourceConfig: input.sourceConfig,
+      stream: input.stream,
+      runtime,
+      lookup: input.lookup,
+      hashedFields: input.stream.hashedFields ?? [],
+      piiSalt: process.env.GASBYTE_PII_SALT ?? options.workspaceId,
+      signal,
+    });
+    return {
+      ok: true,
+      skipped: result.skipped,
+      source_record: result.sourceRecord,
+      request_payload: result.requestPayload,
+      response: result.response,
+      destination_record: result.destinationRecord,
+      status_code: result.statusCode,
+      duration_ms: Date.now() - started,
+    };
+  } catch (error) {
+    return { ok: false, error: redact(publicError(error), input.secretValues) };
+  }
 }
 
 function triggerUsesWorkspaceSecrets(trigger: { url: string; config: unknown; secret_name: string | null }): boolean {
@@ -1530,7 +1716,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         await validateStreamTransformationBinding(
           options.db,
           options.workspaceId,
-          { transformId: existingBinding.transform_id, mapping: existingBinding.mapping },
+          {
+            transformId: existingBinding.transform_id,
+            mapping: existingBinding.mapping,
+            payloadShape: existingBinding.payload_shape,
+          },
           mergedForBinding,
         );
       }
@@ -1570,6 +1760,107 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       stream: updated,
       transformation: transformationRow ? streamTransformationView(transformationRow) : null,
     };
+  });
+
+  app.post("/api/connections/:id/streams/:namespace/:stream/transformation/preview", async (request) => {
+    const params = z
+      .object({ id: z.string(), namespace: z.string(), stream: z.string() })
+      .parse(request.params);
+    const body = transformationPreviewBody.parse(request.body ?? {});
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, params.id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const stored = bundle.streams.find(
+      (candidate) => candidate.namespace === params.namespace && candidate.stream === params.stream,
+    );
+    const resolved = await resolveConnectionConfigs(
+      { db: options.db, secretBox: options.secretBox },
+      bundle,
+    );
+    return inlineWork.run(
+      `transformation.preview:${bundle.connection.id}:${params.namespace}.${params.stream}`,
+      async (signal) => {
+        const sourceConnector = await resolveSourceConnector(options.db, bundle.source.connector);
+        let discovered = bundle.connection.discovered_catalog?.streams.find(
+          (candidate) => candidate.namespace === params.namespace && candidate.name === params.stream,
+        );
+        let schema = stored?.schema;
+        if (!schema) {
+          if (!discovered) {
+            const catalog = await sourceConnector.discover(resolved.sourceConfig);
+            discovered = catalog.streams.find(
+              (candidate) => candidate.namespace === params.namespace && candidate.name === params.stream,
+            );
+          }
+          if (!discovered) {
+            throw new ConnectorError(
+              "config",
+              `stream "${params.namespace}.${params.stream}" not found in the source catalog`,
+            );
+          }
+          schema = discovered.jsonSchema;
+        }
+        const stream = configuredPreviewStream({
+          namespace: params.namespace,
+          stream: params.stream,
+          schema,
+          ...(stored ? { stored } : {}),
+          ...(discovered ? { discovered } : {}),
+          draft: body,
+        });
+        return runStreamTransformationPreview(options, {
+          role: request.auth?.role ?? null,
+          sourceConnector,
+          sourceConfig: resolved.sourceConfig,
+          lookup: resolved.lookup,
+          secretValues: resolved.secretValues,
+          stream,
+          draft: body,
+          signal,
+        });
+      },
+    );
+  });
+
+  app.post("/api/sources/:id/streams/:namespace/:stream/transformation/preview", async (request) => {
+    const params = z
+      .object({ id: z.string(), namespace: z.string(), stream: z.string() })
+      .parse(request.params);
+    const body = transformationPreviewBody.parse(request.body ?? {});
+    const source = await getSource(options.db, options.workspaceId, params.id);
+    if (!source) throw new ConnectorError("config", "source not found");
+    const resolved = await resolvePreviewSource(options, source);
+    return inlineWork.run(
+      `transformation.preview:${source.id}:${params.namespace}.${params.stream}`,
+      async (signal) => {
+        const catalog = await resolved.sourceConnector.discover(resolved.sourceConfig);
+        const discovered = catalog.streams.find(
+          (candidate) => candidate.namespace === params.namespace && candidate.name === params.stream,
+        );
+        if (!discovered) {
+          throw new ConnectorError(
+            "config",
+            `stream "${params.namespace}.${params.stream}" not found in the source catalog`,
+          );
+        }
+        const stream = configuredPreviewStream({
+          namespace: params.namespace,
+          stream: params.stream,
+          schema: discovered.jsonSchema,
+          discovered,
+          draft: body,
+        });
+        return runStreamTransformationPreview(options, {
+          role: request.auth?.role ?? null,
+          sourceConnector: resolved.sourceConnector,
+          sourceConfig: resolved.sourceConfig,
+          lookup: resolved.lookup,
+          secretValues: resolved.secretValues,
+          stream,
+          draft: body,
+          signal,
+        });
+      },
+    );
   });
 
   app.post("/api/connections/:id/schema/apply", async (request) => {

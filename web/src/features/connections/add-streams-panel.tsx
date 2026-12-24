@@ -68,7 +68,13 @@ export default function AddStreamsPanel(props: {
             Select tables to add and optionally choose or rename columns before adding. The list is
             refreshed from the source when you open this panel.
           </p>
-          <StreamPicker streams={props.streams} choices={choices} setChoices={setChoices} busy={busy} />
+          <StreamPicker
+            streams={props.streams}
+            choices={choices}
+            setChoices={setChoices}
+            busy={busy}
+            previewConnectionId={props.connectionId}
+          />
           {formErrors.length > 0 ? (
             <div className="error small">
               <p>Fix the following before adding streams:</p>

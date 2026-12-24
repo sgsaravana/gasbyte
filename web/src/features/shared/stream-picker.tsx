@@ -15,6 +15,7 @@ import {
   TableRow,
 } from "../../components/ui/table.tsx";
 import { READ_MODES, WRITE_MODES, modeLabel } from "../../stream-modes.ts";
+import { splitFields } from "../../stream-validation.ts";
 import { ColumnConfigDialog } from "./column-config-dialog.tsx";
 import { ModeGuide } from "./mode-guide.tsx";
 import {
@@ -31,6 +32,8 @@ export function StreamPicker(props: {
   setChoices: (update: (previous: Record<string, StreamChoice>) => Record<string, StreamChoice>) => void;
   busy?: boolean;
   columnFooterNote?: string;
+  previewConnectionId?: string;
+  previewSourceId?: string;
 }) {
   const [columnDialogKey, setColumnDialogKey] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -208,6 +211,19 @@ export function StreamPicker(props: {
           selectedFields={columnChoice.selectedFields}
           columnRenames={columnChoice.columnRenames}
           transformation={columnChoice.transformation ?? null}
+          preview={
+            props.previewConnectionId || props.previewSourceId
+              ? {
+                  ...(props.previewConnectionId ? { connectionId: props.previewConnectionId } : {}),
+                  ...(props.previewSourceId ? { sourceId: props.previewSourceId } : {}),
+                  read: columnChoice.read,
+                  write: columnChoice.write,
+                  cursor: columnChoice.cursor || null,
+                  primaryKeys: splitFields(columnChoice.pk),
+                  hashedFields: [],
+                }
+              : undefined
+          }
           requiredFields={requiredColumnsForChoice(columnChoice)}
           busy={props.busy}
           applyLabel="Apply columns"

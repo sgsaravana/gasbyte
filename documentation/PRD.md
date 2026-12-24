@@ -170,12 +170,15 @@ semantics, and first-class operator controls.
 - Define reusable external API transformations with a name, endpoint, declared input attribute
   names, secret-referenced headers, timeout, retry count, process-wide concurrency cap, optional
   per-minute rate limit, idempotency header, and private-network policy.
-- Bind at most one transformation per stream from the column configuration, mapping every declared
-  attribute to a selected destination column and choosing per-row sequential, per-row parallel, or
+- Bind at most one transformation per stream from the column configuration. Payloads are either a
+  mapped-attributes JSON object (each declared attribute mapped to a selected destination column) or
+  the entire destination row as a JSON object; choose per-row sequential, per-row parallel, or
   per-batch execution with configurable row and byte chunk limits.
-- Send JSON objects (per row) or JSON arrays (per batch) and require responses with the same keys
-  and row count; write returned values back to the mapped destination columns before PII hashing
-  and destination writes.
+- Send the configured payload as a JSON object (per row) or a JSON array of row objects (per batch)
+  and require responses with the same keys and row count; write returned values back to the mapped
+  destination columns or replace the destination row before PII hashing and destination writes.
+- Provide a draft transformation preview that reads one random source record, runs the external API
+  once, and shows the request payload and destination row without writing to the destination.
 - Fail closed on transform errors, never falling back to untransformed row data; skip delete markers
   and rows with no non-null mapped values.
 - Retry retryable HTTP statuses and timeouts with backoff and `Retry-After`, fail fast on

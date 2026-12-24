@@ -24,7 +24,24 @@ interface TransformResponse {
 
 interface StreamResponse {
   stream?: { namespace: string; stream: string };
-  transformation?: { transformId: string; mode: string; mapping: Record<string, string> } | null;
+  transformation?: {
+    transformId: string;
+    mode: string;
+    payloadShape: string;
+    mapping: Record<string, string>;
+  } | null;
+  error?: string;
+}
+
+interface PreviewResponse {
+  ok: boolean;
+  skipped?: boolean;
+  source_record?: Record<string, unknown>;
+  request_payload?: unknown;
+  response?: unknown;
+  destination_record?: Record<string, unknown>;
+  status_code?: number | null;
+  duration_ms?: number;
   error?: string;
 }
 
@@ -85,6 +102,26 @@ function transformRow(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
+async function destinationItemCount(): Promise<number> {
+  const exists = await env.db.query<{ present: boolean }>(
+    "select to_regclass('dest.items') is not null as present",
+  );
+  if (!exists.rows[0]?.present) return 0;
+  const rows = await env.db.query<{ n: string }>("select count(*)::text as n from dest.items");
+  return Number(rows.rows[0]?.n ?? 0);
+}
+
+function transformFullRow(row: Record<string, unknown>): Record<string, unknown> {
+  const nameKey = "full_name" in row ? "full_name" : "name";
+  return {
+    ...row,
+    [nameKey]: `ROW-${String(row[nameKey])}`,
+    ...(typeof row.amount === "number" || typeof row.amount === "string"
+      ? { amount: Number(row.amount) * 2 }
+      : {}),
+  };
+}
+
 describe("payload transformations", () => {
   beforeAll(async () => {
     mockServer = Bun.serve({
@@ -97,6 +134,12 @@ describe("payload transformations", () => {
         });
         mockRequests.push({ body, headers });
         if (mockMode === "reject") return new Response("rejected", { status: 400 });
+        if (new URL(request.url).pathname === "/row-transform") {
+          if (Array.isArray(body)) {
+            return Response.json(body.map((row) => transformFullRow(row as Record<string, unknown>)));
+          }
+          return Response.json(transformFullRow(body as Record<string, unknown>));
+        }
         if (Array.isArray(body)) {
           return Response.json(body.map((row) => transformRow(row as Record<string, unknown>)));
         }
@@ -530,6 +573,159 @@ describe("payload transformations", () => {
       "REDACTED-item-3-0",
     ]);
     expect(Number(rows.rows[0]!.amount)).toBe(3);
+  });
+
+  it("supports entire-row batch payloads and rejects attribute mapping for them", async () => {
+    const transform = await createTransform({
+      name: "row-transform",
+      url: `http://127.0.0.1:${mockPort}/row-transform`,
+      attributes: ["row"],
+    });
+    const invalid = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        payloadShape: "row",
+        mapping: { row: "name" },
+      },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body.error).toContain("entire-row");
+
+    const bound = await bindStream({
+      write: "overwrite",
+      columnRenames: { name: "full_name" },
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        payloadShape: "row",
+        mapping: {},
+        batchSize: 2,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    expect(bound.body.transformation?.payloadShape).toBe("row");
+
+    await seedItems(env, 3);
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(mockRequests).toHaveLength(2);
+    const firstBatch = mockRequests[0]!.body as Array<Record<string, unknown>>;
+    const secondBatch = mockRequests[1]!.body as Array<Record<string, unknown>>;
+    expect(firstBatch).toHaveLength(2);
+    expect(secondBatch).toHaveLength(1);
+    expect(firstBatch.map((row) => row.full_name)).toEqual(["item-1-0", "item-2-0"]);
+    expect(Object.keys(firstBatch[0]!).sort()).toEqual(["amount", "full_name", "id"]);
+    expect(Number(firstBatch[0]!.amount)).toBe(1.5);
+
+    const rows = await env.db.query<{ id: string; full_name: string; amount: string }>(
+      "select id::text as id, full_name, amount::text as amount from dest.items order by id",
+    );
+    expect(rows.rows).toHaveLength(3);
+    expect(rows.rows.map((row) => row.full_name)).toEqual([
+      "ROW-item-1-0",
+      "ROW-item-2-0",
+      "ROW-item-3-0",
+    ]);
+    expect(Number(rows.rows[0]!.amount)).toBe(3);
+  });
+
+  it("previews a transformation using a random source record without writing to destination", async () => {
+    const transform = await createTransform({
+      name: "row-preview",
+      url: `http://127.0.0.1:${mockPort}/row-transform`,
+      attributes: ["row"],
+    });
+    await seedItems(env, 4);
+    const beforeCount = await destinationItemCount();
+    const preview = await api.inject({
+      method: "POST",
+      url: `/api/connections/${connectionId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        read: "full_refresh",
+        write: "overwrite",
+        cursor: null,
+        primaryKeys: ["id"],
+        selectedFields: ["id", "name", "amount"],
+        columnRenames: { name: "full_name" },
+        hashedFields: [],
+        transformation: {
+          transformId: transform.id,
+          mode: "batch",
+          payloadShape: "row",
+          mapping: {},
+        },
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    const body = json<PreviewResponse>(preview);
+    expect(body.ok).toBe(true);
+    expect(body.skipped).toBe(false);
+    expect(body.status_code).toBe(200);
+    expect(body.source_record?.name).toMatch(/^item-\d+-0$/);
+    expect(Array.isArray(body.request_payload)).toBe(true);
+    const sentRow = (body.request_payload as Array<Record<string, unknown>>)[0]!;
+    expect(Object.keys(sentRow).sort()).toEqual(["amount", "full_name", "id"]);
+    expect(String(sentRow.full_name)).toMatch(/^item-\d+-0$/);
+    expect(body.destination_record?.full_name).toBe(`ROW-${String(sentRow.full_name)}`);
+    expect(Number(body.destination_record?.amount)).toBe(Number(sentRow.amount) * 2);
+    expect(mockRequests).toHaveLength(1);
+    expect(await destinationItemCount()).toBe(beforeCount);
+
+    const invalid = await api.inject({
+      method: "POST",
+      url: `/api/connections/${connectionId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        transformation: {
+          transformId: transform.id,
+          mode: "batch",
+          payloadShape: "row",
+          mapping: { row: "name" },
+        },
+      },
+    });
+    expect(invalid.statusCode).toBe(400);
+
+    mockRequests = [];
+    const mappedTransform = await createTransform({ name: "mapped-preview" });
+    const sourcePreview = await api.inject({
+      method: "POST",
+      url: `/api/sources/${sourceId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        read: "full_refresh",
+        write: "overwrite",
+        cursor: null,
+        primaryKeys: ["id"],
+        selectedFields: ["id", "name", "amount"],
+        columnRenames: { name: "full_name" },
+        hashedFields: ["name"],
+        transformation: {
+          transformId: mappedTransform.id,
+          mode: "batch",
+          payloadShape: "mapped",
+          mapping: { display_name: "full_name", amount: "amount" },
+        },
+      },
+    });
+    expect(sourcePreview.statusCode).toBe(200);
+    const mappedBody = json<PreviewResponse>(sourcePreview);
+    expect(mappedBody.ok).toBe(true);
+    const sentMapped = (mappedBody.request_payload as Array<Record<string, unknown>>)[0]!;
+    expect(String(sentMapped.display_name)).toMatch(/^item-\d+-0$/);
+    const expectedHash = createHmac("sha256", env.workspace.id)
+      .update(`REDACTED-${String(sentMapped.display_name)}`)
+      .digest("hex");
+    expect(mappedBody.destination_record?.full_name).toBe(expectedHash);
+    expect(Number(mappedBody.destination_record?.amount)).toBe(Number(sentMapped.amount) * 2);
+    expect(await destinationItemCount()).toBe(beforeCount);
   });
 
   it("fails closed when the external API rejects the request", async () => {

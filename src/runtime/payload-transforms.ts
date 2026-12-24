@@ -3,7 +3,9 @@ import type { PayloadTransformRow, StreamTransformationRow } from "../db/payload
 import {
   validateTransformRequestShape,
   validateTransformResponseShape,
+  validateTransformRowResponseShape,
   type TransformMode,
+  type TransformPayloadShape,
 } from "../core/payload-transforms.ts";
 import { ConnectorError, CancelledError } from "../core/errors.ts";
 import { BlockedTargetError, assertSafeOutboundUrl } from "../core/egress.ts";
@@ -11,9 +13,14 @@ import { resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
 import type { JsonObject, JsonValue, RecordMessage } from "../core/types.ts";
 import { mapLimit } from "./concurrency.ts";
 
+export type TransformBindingConfig = Pick<
+  StreamTransformationRow,
+  "transform_id" | "mode" | "payload_shape" | "mapping" | "batch_size" | "max_bytes" | "concurrency"
+>;
+
 export interface TransformRuntime {
   definition: PayloadTransformRow;
-  binding: StreamTransformationRow;
+  binding: TransformBindingConfig;
 }
 
 export type TransformFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -296,7 +303,11 @@ function buildPayload(
   data: JsonObject,
   attributes: string[],
   mapping: Record<string, string>,
+  payloadShape: TransformPayloadShape,
 ): JsonObject | null {
+  if (payloadShape === "row") {
+    return Object.keys(data).length > 0 ? data : null;
+  }
   const payload: JsonObject = {};
   let hasValue = false;
   for (const attribute of attributes) {
@@ -309,6 +320,36 @@ function buildPayload(
     payload[attribute] = (value === undefined ? null : value) as JsonValue;
   }
   return hasValue ? payload : null;
+}
+
+function validateBindingResponse(
+  binding: TransformBindingConfig,
+  mode: TransformMode,
+  response: unknown,
+  requestItems: JsonObject[],
+  definition: PayloadTransformRow,
+): void {
+  if ((binding.payload_shape ?? "mapped") === "row") {
+    validateTransformRowResponseShape(mode, response, requestItems, definition.name);
+    return;
+  }
+  validateTransformResponseShape(mode, response, requestItems, definition.attributes, definition.name);
+}
+
+function writeBackData(
+  data: JsonObject,
+  response: JsonObject,
+  payloadShape: TransformPayloadShape,
+  attributes: string[],
+  mapping: Record<string, string>,
+): JsonObject {
+  if (payloadShape === "row") return { ...response };
+  const next: JsonObject = { ...data };
+  for (const attribute of attributes) {
+    const column = mapping[attribute]!;
+    next[column] = response[attribute] as JsonValue;
+  }
+  return next;
 }
 
 interface PayloadSlot {
@@ -360,12 +401,13 @@ export async function applyRecordTransformation(
       { retryable: false },
     );
   }
+  const payloadShape = binding.payload_shape ?? "mapped";
   const resolvedHeaders = ctx.resolvedHeaders ?? resolveTransformHeaders(definition, ctx.lookup);
   const slots: PayloadSlot[] = [];
   records.forEach((record, index) => {
     // Delete markers carry only key metadata and must not be sent to the external API.
     if (record.meta?.deleted === true) return;
-    const payload = buildPayload(record.data, definition.attributes, binding.mapping);
+    const payload = buildPayload(record.data, definition.attributes, binding.mapping, payloadShape);
     if (payload) slots.push({ index, payload });
   });
   if (slots.length === 0) return records;
@@ -373,12 +415,16 @@ export async function applyRecordTransformation(
   const output = records.slice();
   const writeBack = (slot: PayloadSlot, response: JsonObject): void => {
     const record = records[slot.index]!;
-    const data: JsonObject = { ...record.data };
-    for (const attribute of definition.attributes) {
-      const column = binding.mapping[attribute]!;
-      data[column] = response[attribute] as JsonValue;
-    }
-    output[slot.index] = { ...record, data };
+    output[slot.index] = {
+      ...record,
+      data: writeBackData(
+        record.data,
+        response,
+        payloadShape,
+        definition.attributes,
+        binding.mapping,
+      ),
+    };
   };
 
   if (binding.mode === "batch") {
@@ -389,7 +435,7 @@ export async function applyRecordTransformation(
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
-      validateTransformResponseShape("batch", result.body, payloads, definition.attributes, definition.name);
+      validateBindingResponse(binding, "batch", result.body, payloads, definition);
       const rows = result.body as JsonObject[];
       chunk.forEach((slot, index) => writeBack(slot, rows[index]!));
     }
@@ -403,11 +449,70 @@ export async function applyRecordTransformation(
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
-      validateTransformResponseShape("row", result.body, [slot.payload], definition.attributes, definition.name);
+      validateBindingResponse(binding, "row", result.body, [slot.payload], definition);
       writeBack(slot, result.body as JsonObject);
     });
   }
   return output;
+}
+
+export interface TransformRecordPreview {
+  skipped: boolean;
+  payload: JsonObject | JsonObject[] | null;
+  response: JsonValue | null;
+  data: JsonObject;
+  statusCode: number | null;
+  durationMs: number;
+}
+
+/**
+ * Apply a bound transformation to one destination row once, without retries or shared limits,
+ * for connection configuration previews. The destination is never touched here.
+ */
+export async function previewTransformRecord(
+  runtime: TransformRuntime,
+  data: JsonObject,
+  ctx: TransformApplyContext,
+): Promise<TransformRecordPreview> {
+  const { definition, binding } = runtime;
+  if (!definition.enabled) {
+    throw new ConnectorError(
+      "config",
+      `transformation "${definition.name}" is disabled but still bound to a stream`,
+      { retryable: false },
+    );
+  }
+  const payloadShape = binding.payload_shape ?? "mapped";
+  const payload = buildPayload(data, definition.attributes, binding.mapping, payloadShape);
+  if (!payload) {
+    return {
+      skipped: true,
+      payload: null,
+      response: null,
+      data: { ...data },
+      statusCode: null,
+      durationMs: 0,
+    };
+  }
+  const resolvedHeaders = ctx.resolvedHeaders ?? resolveTransformHeaders(definition, ctx.lookup);
+  const request: JsonObject | JsonObject[] = binding.mode === "batch" ? [payload] : payload;
+  const result = await postTransform(definition, request, resolvedHeaders, {
+    signal: ctx.signal,
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+    attempts: 1,
+    skipLimits: true,
+  });
+  validateBindingResponse(binding, binding.mode, result.body, [payload], definition);
+  const responseItem =
+    binding.mode === "batch" ? (result.body as JsonObject[])[0]! : (result.body as JsonObject);
+  return {
+    skipped: false,
+    payload: request,
+    response: result.body as JsonValue,
+    data: writeBackData(data, responseItem, payloadShape, definition.attributes, binding.mapping),
+    statusCode: result.statusCode,
+    durationMs: result.durationMs,
+  };
 }
 
 export async function testTransformPayload(

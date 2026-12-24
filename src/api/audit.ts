@@ -39,6 +39,8 @@ const ROUTE_ACTIONS: Record<string, string> = {
   "PATCH /api/transformations/:id": "transformation.update",
   "DELETE /api/transformations/:id": "transformation.delete",
   "POST /api/transformations/:id/test": "transformation.test",
+  "POST /api/connections/:id/streams/:namespace/:stream/transformation/preview": "transformation.preview",
+  "POST /api/sources/:id/streams/:namespace/:stream/transformation/preview": "transformation.preview",
   "GET /api/triggers": "trigger.list",
   "POST /api/triggers": "trigger.create",
   "GET /api/triggers/:id": "trigger.read",
