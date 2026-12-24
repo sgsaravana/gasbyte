@@ -409,6 +409,7 @@ export interface UsageReport {
 }
 
 export type PayloadTransformMode = "row" | "row_parallel" | "batch";
+export type PayloadTransformShape = "mapped" | "row";
 
 export interface PayloadTransform {
   id: string;
@@ -434,10 +435,23 @@ export interface PayloadTransform {
 export interface StreamTransformationBinding {
   transformId: string;
   mode: PayloadTransformMode;
+  payloadShape: PayloadTransformShape;
   mapping: Record<string, string>;
   batchSize: number;
   maxBytes: number;
   concurrency: number;
+}
+
+export interface TransformationPreviewResult {
+  ok: boolean;
+  skipped?: boolean;
+  source_record?: Record<string, unknown>;
+  request_payload?: unknown;
+  response?: unknown;
+  destination_record?: Record<string, unknown>;
+  status_code?: number | null;
+  duration_ms?: number;
+  error?: string;
 }
 
 export interface TransformTestResult {

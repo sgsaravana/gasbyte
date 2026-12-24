@@ -196,8 +196,8 @@ export function TransformationEditor(props: {
                 onChange={(event) => setAttributes(event.target.value)}
               />
               <span className="field-hint">
-                Payload keys declared by this transformation. Each bound stream maps every attribute to a
-                destination column; responses must return exactly these keys.
+                Payload keys declared by this transformation for mapped-attribute bindings. Entire-row
+                bindings send the selected destination columns directly and ignore these attributes.
               </span>
             </label>
             <label className="config-field sm:col-span-2">

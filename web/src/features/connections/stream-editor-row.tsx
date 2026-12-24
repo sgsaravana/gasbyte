@@ -318,6 +318,17 @@ export default function StreamEditorRow(props: {
         selectedFields={selectedColumns}
         columnRenames={columnRenames}
         transformation={transformation}
+        preview={{
+          connectionId: props.connectionId,
+          read,
+          write,
+          cursor: cursor || null,
+          primaryKeys: splitFields(pk),
+          hashedFields: hashedFields
+            .split(",")
+            .map((field) => field.trim())
+            .filter(Boolean),
+        }}
         requiredFields={requiredFields}
         busy={busy || props.savingAll}
         applyDisabled={settingsErrors.length > 0}

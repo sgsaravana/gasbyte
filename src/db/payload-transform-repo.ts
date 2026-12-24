@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
-import type { TransformMode } from "../core/payload-transforms.ts";
+import type { TransformMode, TransformPayloadShape } from "../core/payload-transforms.ts";
 import {
   DEFAULT_IDEMPOTENCY_HEADER,
   DEFAULT_TRANSFORM_BATCH_SIZE,
@@ -38,6 +38,7 @@ export interface StreamTransformationRow {
   stream: string;
   transform_id: string;
   mode: TransformMode;
+  payload_shape: TransformPayloadShape;
   mapping: Record<string, string>;
   batch_size: number;
   max_bytes: number;
@@ -49,6 +50,7 @@ export interface StreamTransformationRow {
 export interface StreamTransformationView {
   transformId: string;
   mode: TransformMode;
+  payloadShape: TransformPayloadShape;
   mapping: Record<string, string>;
   batchSize: number;
   maxBytes: number;
@@ -59,6 +61,7 @@ export function streamTransformationView(row: StreamTransformationRow): StreamTr
   return {
     transformId: row.transform_id,
     mode: row.mode,
+    payloadShape: row.payload_shape,
     mapping: row.mapping,
     batchSize: row.batch_size,
     maxBytes: row.max_bytes,
@@ -257,6 +260,7 @@ export async function listConnectionStreamTransformations(
 export interface SetStreamTransformationInput {
   transformId: string;
   mode: TransformMode;
+  payloadShape?: TransformPayloadShape;
   mapping: Record<string, string>;
   batchSize?: number;
   maxBytes?: number;
@@ -272,11 +276,12 @@ export async function setStreamTransformation(
 ): Promise<StreamTransformationRow> {
   const row = await db.query<StreamTransformationRow>(
     `insert into stream_transformations
-       (connection_id, namespace, stream, transform_id, mode, mapping, batch_size, max_bytes, concurrency)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       (connection_id, namespace, stream, transform_id, mode, payload_shape, mapping, batch_size, max_bytes, concurrency)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (connection_id, namespace, stream) do update set
        transform_id = excluded.transform_id,
        mode = excluded.mode,
+       payload_shape = excluded.payload_shape,
        mapping = excluded.mapping,
        batch_size = excluded.batch_size,
        max_bytes = excluded.max_bytes,
@@ -289,6 +294,7 @@ export async function setStreamTransformation(
       stream,
       input.transformId,
       input.mode,
+      input.payloadShape ?? "mapped",
       input.mapping,
       input.batchSize ?? DEFAULT_TRANSFORM_BATCH_SIZE,
       input.maxBytes ?? DEFAULT_TRANSFORM_MAX_BYTES,

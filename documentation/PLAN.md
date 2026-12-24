@@ -57,11 +57,14 @@ The core invariants across all phases:
 - Pre-load payload transformations (phase 1, beta): reusable external API definitions under a dedicated
   Transformations page, with declared input attributes, secret-referenced headers, SSRF policy,
   timeouts, retries, process-wide concurrency and optional rate limits, idempotency keys, and a
-  synchronous test endpoint. A stream binds one transformation with a destination-column mapping and
-  one of three modes (per-row sequential, per-row parallel, or per-batch with row/byte chunking).
-  Responses must mirror request keys and row count; the engine rewrites mapped columns before PII
-  hashing and destination writes, fails closed on transform errors, and skips delete markers and
-  empty payloads. Inline TypeScript transform scripts remain deferred to phase 2.
+  synchronous test endpoint. A stream binds one transformation with either mapped destination
+  columns or an entire-row JSON object payload (arrays of row objects for batch), and one of three
+  modes (per-row sequential, per-row parallel, or per-batch with row/byte chunking). Responses must
+  mirror request keys and row count; the engine rewrites mapped columns or replaces the destination
+  row before PII hashing and destination writes, fails closed on transform errors, and skips delete
+  markers and empty mapped payloads. Stream configuration can fetch a random source record, run the
+  transformation once, and show the destination row without writing to the destination. Inline
+  TypeScript transform scripts remain deferred to phase 2.
 
 - Event triggers: durable event outbox, connection-scoped bindings, lifecycle and post-load events,
   filters, signed/retried HTTP and chat/incident delivery, object-storage JSONL archives, delivery

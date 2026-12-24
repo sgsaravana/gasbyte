@@ -3,6 +3,9 @@ import { ConnectorError } from "./errors.ts";
 export const TRANSFORM_MODES = ["row", "row_parallel", "batch"] as const;
 export type TransformMode = (typeof TRANSFORM_MODES)[number];
 
+export const TRANSFORM_PAYLOAD_SHAPES = ["mapped", "row"] as const;
+export type TransformPayloadShape = (typeof TRANSFORM_PAYLOAD_SHAPES)[number];
+
 export const DEFAULT_TRANSFORM_BATCH_SIZE = 100;
 export const DEFAULT_TRANSFORM_MAX_BYTES = 1024 * 1024;
 export const DEFAULT_TRANSFORM_CONCURRENCY = 4;
@@ -84,12 +87,25 @@ export function destinationColumnNames(stream: {
   return selected.map((field) => renames[field] ?? field);
 }
 
-/** A stream binding must map every declared attribute to a unique selected destination column. */
+/**
+ * A mapped binding must map every declared attribute to a unique selected destination column.
+ * An entire-row binding sends the row object directly and takes no attribute mapping.
+ */
 export function validateTransformMapping(
   attributes: string[],
   mapping: Record<string, string>,
   destinationColumns: string[],
+  payloadShape: TransformPayloadShape = "mapped",
 ): void {
+  if (payloadShape === "row") {
+    if (Object.keys(mapping).length > 0) {
+      throw new ConnectorError(
+        "config",
+        "an entire-row transformation payload does not use attribute mapping",
+      );
+    }
+    return;
+  }
   const attributeSet = new Set(attributes);
   for (const key of Object.keys(mapping)) {
     if (!attributeSet.has(key)) {
@@ -215,4 +231,44 @@ export function validateTransformResponseShape(
     throw new ConnectorError("config", `${prefix}expected a JSON object response`, { retryable: false });
   }
   assertExactKeys(response, attributes, "response", transformName);
+}
+
+/**
+ * Entire-row responses mirror the request rows: same keys as the sent row (and row count in batch
+ * mode), while values may be transformed.
+ */
+export function validateTransformRowResponseShape(
+  mode: TransformMode,
+  response: unknown,
+  requestItems: Record<string, unknown>[],
+  transformName?: string,
+): void {
+  const prefix = transformName ? `transformation "${transformName}": ` : "";
+  if (mode === "batch") {
+    if (!Array.isArray(response)) {
+      throw new ConnectorError("config", `${prefix}expected a JSON array response for batch mode`, {
+        retryable: false,
+      });
+    }
+    if (response.length !== requestItems.length) {
+      throw new ConnectorError(
+        "config",
+        `${prefix}response had ${response.length} rows for ${requestItems.length} request rows`,
+        { retryable: false },
+      );
+    }
+    response.forEach((item, index) => {
+      if (!isPlainObject(item)) {
+        throw new ConnectorError("config", `${prefix}response rows must be JSON objects`, {
+          retryable: false,
+        });
+      }
+      assertExactKeys(item, Object.keys(requestItems[index] ?? {}), `response row ${index + 1}`, transformName);
+    });
+    return;
+  }
+  if (!isPlainObject(response)) {
+    throw new ConnectorError("config", `${prefix}expected a JSON object response`, { retryable: false });
+  }
+  assertExactKeys(response, Object.keys(requestItems[0] ?? {}), "response", transformName);
 }

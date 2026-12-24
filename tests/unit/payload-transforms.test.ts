@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it } from "bun:test";
 import {
   destinationColumnNames,
@@ -7,16 +8,26 @@ import {
   validateTransformMapping,
   validateTransformRequestShape,
   validateTransformResponseShape,
+  validateTransformRowResponseShape,
 } from "../../src/core/payload-transforms.ts";
 import type { PayloadTransformRow, StreamTransformationRow } from "../../src/db/payload-transform-repo.ts";
 import {
   applyRecordTransformation,
+  previewTransformRecord,
   resetTransformLimits,
   testTransformPayload,
   type TransformRuntime,
 } from "../../src/runtime/payload-transforms.ts";
+import {
+  previewStreamTransformation,
+  sampleSourceRecord,
+} from "../../src/runtime/payload-transform-preview.ts";
 import { ConnectorError, CancelledError } from "../../src/core/errors.ts";
-import type { RecordMessage } from "../../src/core/types.ts";
+import type {
+  ConfiguredStream,
+  RecordMessage,
+  SourceConnector,
+} from "../../src/core/types.ts";
 
 function definition(overrides: Partial<PayloadTransformRow> = {}): PayloadTransformRow {
   return {
@@ -48,6 +59,7 @@ function binding(overrides: Partial<StreamTransformationRow> = {}): StreamTransf
     stream: "users",
     transform_id: "11111111-1111-4111-8111-111111111111",
     mode: "batch",
+    payload_shape: "mapped",
     mapping: { email: "email", phone: "phone_number" },
     batch_size: 100,
     max_bytes: 1_048_576,
@@ -76,6 +88,40 @@ function jsonResponse(body: unknown, status = 200, headers: Record<string, strin
 }
 
 const lookup = (name: string): string | null => (name === "api-token" ? "top-secret-token" : null);
+
+function configuredStream(overrides: Partial<ConfiguredStream> = {}): ConfiguredStream {
+  return {
+    name: "users",
+    namespace: "src",
+    jsonSchema: {
+      type: "object",
+      properties: { id: { type: "integer" }, name: { type: "string" } },
+    },
+    primaryKey: [],
+    cursor: null,
+    selectedFields: ["id", "name"],
+    columnRenames: {},
+    isResumable: false,
+    syncMode: { read: "full_refresh", write: "append" },
+    ...overrides,
+  };
+}
+
+function sourceConnector(read: SourceConnector["read"], readModes = ["full_refresh"]): SourceConnector {
+  return {
+    spec: {
+      name: "test-source",
+      actorType: "source",
+      version: "0.1.0",
+      protocolVersion: "0.1",
+      connectionSpecification: {},
+      capabilities: { readModes: readModes as Array<"full_refresh" | "incremental" | "cdc"> },
+    },
+    check: async () => ({ status: "SUCCEEDED", message: "ok" }),
+    discover: async () => ({ streams: [] }),
+    read,
+  };
+}
 
 describe("payload transform validation", () => {
   it("validates attributes, headers, and idempotency header names", () => {
@@ -109,6 +155,10 @@ describe("payload transform validation", () => {
     expect(() => validateTransformMapping(attributes, { email: "email", phone: "phone_number", x: "email" }, columns)).toThrow(/not declared/);
     expect(() => validateTransformMapping(attributes, { email: "missing", phone: "phone_number" }, columns)).toThrow(/not a selected/);
     expect(() => validateTransformMapping(attributes, { email: "email", phone: "email" }, columns)).toThrow(/both map/);
+    expect(() => validateTransformMapping(attributes, {}, columns, "row")).not.toThrow();
+    expect(() =>
+      validateTransformMapping(attributes, { email: "email", phone: "phone_number" }, columns, "row"),
+    ).toThrow(/entire-row/);
   });
 
   it("validates request and response shapes strictly per mode", () => {
@@ -129,6 +179,22 @@ describe("payload transform validation", () => {
     expect(() => validateTransformResponseShape("batch", [{ email: "c", phone: "d" }], rows, attributes)).not.toThrow();
     expect(() => validateTransformResponseShape("batch", [], rows, attributes)).toThrow(/1 rows|0 rows/);
     expect(() => validateTransformResponseShape("batch", { email: "c", phone: "d" }, rows, attributes)).toThrow(/array/);
+  });
+
+  it("requires entire-row responses to mirror the request row keys", () => {
+    const rows = [
+      { id: 1, name: "A" },
+      { id: 2, name: "B" },
+    ];
+    expect(() => validateTransformRowResponseShape("row", { id: 1, name: "X" }, [rows[0]!])).not.toThrow();
+    expect(() => validateTransformRowResponseShape("row", { id: 1 }, [rows[0]!])).toThrow(/missing attribute "name"/);
+    expect(() =>
+      validateTransformRowResponseShape("row", { id: 1, name: "X", extra: 1 }, [rows[0]!]),
+    ).toThrow(/undeclared attribute "extra"/);
+    expect(() =>
+      validateTransformRowResponseShape("batch", [{ id: 1, name: "X" }, { id: 2 }], rows),
+    ).toThrow(/missing attribute "name"/);
+    expect(() => validateTransformRowResponseShape("batch", [{ id: 1, name: "X" }], rows)).toThrow(/rows/);
   });
 });
 
@@ -402,6 +468,146 @@ describe("payload transform executor", () => {
     await expect(
       run(JSON.stringify([{ email: "x", phone: "y" }]), "batch", [record(1, { email: "c", phone_number: "d" })]),
     ).rejects.toThrow(/2 request rows|1 request rows/);
+  });
+
+  it("sends and replaces entire row objects in batch and row modes", async () => {
+    const requests: unknown[] = [];
+    const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as unknown;
+      requests.push(body);
+      const rows = (Array.isArray(body) ? body : [body]) as Array<Record<string, unknown>>;
+      const transformed = rows.map((row) => ({ ...row, name: `REDACTED-${String(row.name)}` }));
+      return jsonResponse(Array.isArray(body) ? transformed : transformed[0]);
+    };
+    const records = [
+      record(0, { id: 1, name: "A", amount: 2 }),
+      record(1, { id: 2, name: "B", amount: 3 }),
+    ];
+    const batchResult = await applyRecordTransformation(
+      runtime({}, { payload_shape: "row", mapping: {}, mode: "batch" }),
+      records,
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(requests[0]).toEqual([
+      { id: 1, name: "A", amount: 2 },
+      { id: 2, name: "B", amount: 3 },
+    ]);
+    expect(batchResult[0]!.data).toEqual({ id: 1, name: "REDACTED-A", amount: 2 });
+    expect(batchResult[1]!.data).toEqual({ id: 2, name: "REDACTED-B", amount: 3 });
+
+    const rowResult = await applyRecordTransformation(
+      runtime({}, { payload_shape: "row", mapping: {}, mode: "row" }),
+      [records[0]!],
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(requests[1]).toEqual({ id: 1, name: "A", amount: 2 });
+    expect(rowResult[0]!.data).toEqual({ id: 1, name: "REDACTED-A", amount: 2 });
+  });
+
+  it("fails entire-row transformations when response keys or row count do not match", async () => {
+    const records = [record(0, { id: 1, name: "A" }), record(1, { id: 2, name: "B" })];
+    const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as unknown;
+      if (Array.isArray(body)) return jsonResponse([{ id: 1, name: "X" }]);
+      return jsonResponse({ id: 1 });
+    };
+    await expect(
+      applyRecordTransformation(
+        runtime({ max_attempts: 1 }, { payload_shape: "row", mapping: {}, mode: "batch" }),
+        records,
+        { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+      ),
+    ).rejects.toThrow(/rows/);
+    await expect(
+      applyRecordTransformation(
+        runtime({ max_attempts: 1 }, { payload_shape: "row", mapping: {}, mode: "row" }),
+        [records[0]!],
+        { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+      ),
+    ).rejects.toThrow(/missing attribute "name"/);
+  });
+
+  it("previews one record once and reports skipped empty mapped rows", async () => {
+    let calls = 0;
+    const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      calls += 1;
+      const body = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
+      return jsonResponse(body.map((row) => ({ ...row, name: "REDACTED" })));
+    };
+    const preview = await previewTransformRecord(
+      runtime({}, { payload_shape: "row", mapping: {}, mode: "batch" }),
+      { id: 1, name: "A" },
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(calls).toBe(1);
+    expect(preview.skipped).toBe(false);
+    expect(preview.payload).toEqual([{ id: 1, name: "A" }]);
+    expect(preview.data).toEqual({ id: 1, name: "REDACTED" });
+
+    const skipped = await previewTransformRecord(
+      runtime({}, { mode: "row" }),
+      { email: null, phone_number: null },
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(skipped.skipped).toBe(true);
+    expect(calls).toBe(1);
+  });
+
+  it("samples a source record and produces a renamed, transformed, and hashed destination row", async () => {
+    const read: SourceConnector["read"] = async function* () {
+      yield {
+        records: [
+          {
+            stream: "users",
+            namespace: "src",
+            data: { id: 1, name: "Alice" },
+            emittedAt: new Date(0).toISOString(),
+          },
+          {
+            stream: "users",
+            namespace: "src",
+            data: { id: 2, name: "Bob" },
+            emittedAt: new Date(0).toISOString(),
+          },
+        ],
+        state: null,
+      };
+    };
+    const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
+      return jsonResponse(body.map((row) => ({ ...row, full_name: `REDACTED-${String(row.full_name)}` })));
+    };
+    const result = await previewStreamTransformation({
+      sourceConnector: sourceConnector(read),
+      sourceConfig: {},
+      stream: configuredStream({ columnRenames: { name: "full_name" }, hashedFields: ["name"] }),
+      runtime: runtime({}, { payload_shape: "row", mapping: {}, mode: "batch" }),
+      lookup,
+      hashedFields: ["name"],
+      piiSalt: "salt",
+      signal: new AbortController().signal,
+      fetchImpl: fakeFetch,
+    });
+    expect(result.skipped).toBe(false);
+    expect(result.requestPayload).toHaveLength(1);
+    const sent = (result.requestPayload as Array<Record<string, unknown>>)[0]!;
+    expect(Object.keys(sent)).toEqual(["id", "full_name"]);
+    expect(["Alice", "Bob"]).toContain(String(sent.full_name));
+    const sourceName = String(sent.full_name);
+    expect(result.sourceRecord.name).toBe(sourceName);
+    const expectedHash = createHmac("sha256", "salt")
+      .update(`REDACTED-${sourceName}`)
+      .digest("hex");
+    expect(result.destinationRecord).toEqual({ id: sent.id as string, full_name: expectedHash });
+
+    await expect(
+      sampleSourceRecord(
+        sourceConnector(read, ["cdc"]),
+        {},
+        configuredStream(),
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/full_refresh/);
   });
 
   it("skips empty payload rows and delete markers", async () => {

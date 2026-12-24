@@ -248,6 +248,18 @@ export const openApiDocument = {
     "/transformations/{id}/test": {
       post: { summary: "Send a sample row or batch synchronously and return the transformed response", responses: { "200": { description: "test result" } } },
     },
+    "/connections/{id}/streams/{namespace}/{stream}/transformation/preview": {
+      post: {
+        summary: "Fetch a random source record, run the configured transformation once, and show the destination row without writing",
+        responses: { "200": { description: "preview result" } },
+      },
+    },
+    "/sources/{id}/streams/{namespace}/{stream}/transformation/preview": {
+      post: {
+        summary: "Preview a draft transformation using a random record from a source stream without writing to a destination",
+        responses: { "200": { description: "preview result" } },
+      },
+    },
     "/triggers": {
       get: { summary: "List reusable event trigger definitions with usage and delivery counts", responses: { "200": { description: "triggers" } } },
       post: { summary: "Create an event trigger definition", responses: { "201": { description: "created" } } },

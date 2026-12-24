@@ -252,6 +252,7 @@ async function validateSelectionTransformation(
       columnRenames: config.columnRenames,
       schema: config.schema,
     }),
+    input.payloadShape ?? "mapped",
   );
 }
 
