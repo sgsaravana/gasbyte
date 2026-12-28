@@ -18,6 +18,8 @@ interface TransformResponse {
     enabled: boolean;
     headers: Record<string, string>;
     attributes: string[];
+    attribute_types: Record<string, string>;
+    payload_format: string;
     used_by?: number;
   };
 }
@@ -27,10 +29,10 @@ interface StreamResponse {
   transformation?: {
     transformId: string;
     mode: string;
-    payloadShape: string;
-    payloadAttribute?: string | null;
-    attributeValues?: Record<string, unknown>;
-    mapping: Record<string, string>;
+    attributeValues: Record<string, unknown>;
+    batchSize: number;
+    maxBytes: number;
+    concurrency: number;
   } | null;
   error?: string;
 }
@@ -78,6 +80,15 @@ let mockRequests: Array<{ body: unknown; headers: Record<string, string> }> = []
 
 function json<T>(response: { body: string }): T {
   return JSON.parse(response.body) as T;
+}
+
+function columnBindings(mapping: Record<string, string>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(mapping).map(([attribute, column]) => [
+      attribute,
+      { source: "column", column },
+    ]),
+  );
 }
 
 function authHeaders(): Record<string, string> {
@@ -199,6 +210,16 @@ describe("payload transformations", () => {
           }
           return Response.json(transformWrappedRow(body as Record<string, unknown>));
         }
+        if (new URL(request.url).pathname === "/batch-object-transform") {
+          const payload = body as {
+            items: Array<Record<string, unknown>>;
+            keys: string;
+          };
+          return Response.json({
+            items: payload.items.map((row) => transformFullRow(row)),
+            keys: payload.keys,
+          });
+        }
         if (Array.isArray(body)) {
           return Response.json(body.map((row) => transformRow(row as Record<string, unknown>)));
         }
@@ -303,6 +324,19 @@ describe("payload transformations", () => {
       payload: { name: "dup", url: "https://example.test/x", attributes: ["email", "email"] },
     });
     expect(duplicateAttributes.statusCode).toBe(400);
+
+    const invalidType = await api.inject({
+      method: "POST",
+      url: "/api/transformations",
+      headers: authHeaders(),
+      payload: {
+        name: "bad-type",
+        url: "https://example.test/x",
+        attributes: ["email"],
+        attribute_types: { email: "date" },
+      },
+    });
+    expect(invalidType.statusCode).toBe(400);
 
     const created = await createTransform({
       name: "pii-redact",
@@ -443,7 +477,7 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        mapping: { display_name: "full_name" },
+        attributeValues: columnBindings({ display_name: "full_name" }),
       },
     });
     expect(missingAttribute.statusCode).toBe(400);
@@ -453,7 +487,7 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        mapping: { display_name: "full_name", amount: "nope" },
+        attributeValues: columnBindings({ display_name: "full_name", amount: "nope" }),
       },
     });
     expect(unknownColumn.statusCode).toBe(400);
@@ -462,16 +496,19 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        mapping: { display_name: "full_name", amount: "full_name" },
+        attributeValues: columnBindings({ display_name: "full_name", amount: "full_name" }),
       },
     });
-    expect(duplicateColumn.statusCode).toBe(400);
+    expect(duplicateColumn.statusCode).toBe(200);
+    expect(duplicateColumn.body.transformation?.attributeValues).toEqual(
+      columnBindings({ display_name: "full_name", amount: "full_name" }),
+    );
 
     const bound = await bindStream({
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        mapping: { display_name: "full_name", amount: "amount" },
+        attributeValues: columnBindings({ display_name: "full_name", amount: "amount" }),
         batchSize: 2,
       },
     });
@@ -479,7 +516,7 @@ describe("payload transformations", () => {
     expect(bound.body.transformation).toMatchObject({
       transformId: transform.id,
       mode: "batch",
-      mapping: { display_name: "full_name", amount: "amount" },
+      attributeValues: columnBindings({ display_name: "full_name", amount: "amount" }),
     });
 
     const brokenRename = await bindStream({ columnRenames: {} });
@@ -498,10 +535,9 @@ describe("payload transformations", () => {
     });
     expect(connection.statusCode).toBe(200);
     const connectionBody = json<{ streams: Array<{ transformation?: StreamResponse["transformation"] }> }>(connection);
-    expect(connectionBody.streams[0]?.transformation?.mapping).toEqual({
-      display_name: "full_name",
-      amount: "amount",
-    });
+    expect(connectionBody.streams[0]?.transformation?.attributeValues).toEqual(
+      columnBindings({ display_name: "full_name", amount: "amount" }),
+    );
 
     const usage = await api.inject({
       method: "GET",
@@ -519,6 +555,24 @@ describe("payload transformations", () => {
       payload: { enabled: false },
     });
     expect(disable.statusCode).toBe(409);
+
+    const changeFormat = await api.inject({
+      method: "PATCH",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+      payload: { payload_format: "object" },
+    });
+    expect(changeFormat.statusCode).toBe(409);
+    expect(changeFormat.body).toContain("payload format");
+
+    const changeTypes = await api.inject({
+      method: "PATCH",
+      url: `/api/transformations/${transform.id}`,
+      headers: authHeaders(),
+      payload: { attribute_types: { display_name: "object", amount: "number" } },
+    });
+    expect(changeTypes.statusCode).toBe(409);
+    expect(changeTypes.body).toContain("types");
 
     const deleteBound = await api.inject({
       method: "DELETE",
@@ -545,7 +599,7 @@ describe("payload transformations", () => {
             transformation: {
               transformId: transform.id,
               mode: "row_parallel",
-              mapping: { display_name: "name", amount: "amount" },
+              attributeValues: columnBindings({ display_name: "name", amount: "amount" }),
               concurrency: 2,
             },
           },
@@ -575,7 +629,7 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        mapping: { display_name: "name", amount: "amount" },
+        attributeValues: columnBindings({ display_name: "name", amount: "amount" }),
       },
     });
     expect(bound.statusCode).toBe(200);
@@ -616,7 +670,7 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        mapping: { display_name: "full_name", amount: "amount" },
+        attributeValues: columnBindings({ display_name: "full_name", amount: "amount" }),
         batchSize: 2,
       },
     });
@@ -662,7 +716,7 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "row_parallel",
-        mapping: { display_name: "name", amount: "amount" },
+        attributeValues: columnBindings({ display_name: "name", amount: "amount" }),
         concurrency: 2,
       },
     });
@@ -690,7 +744,7 @@ describe("payload transformations", () => {
     expect(Number(rows.rows[0]!.amount)).toBe(3);
   });
 
-  it("supports entire-row batch payloads and rejects attribute mapping for them", async () => {
+  it("supports entire-row batch payloads with row source bindings", async () => {
     const transform = await createTransform({
       name: "row-transform",
       url: `http://127.0.0.1:${mockPort}/row-transform`,
@@ -701,12 +755,11 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        payloadShape: "row",
-        mapping: { row: "name" },
+        attributeValues: { row: { source: "column", column: "missing" } },
       },
     });
     expect(invalid.statusCode).toBe(400);
-    expect(invalid.body.error).toContain("entire-row");
+    expect(invalid.body.error).toContain("not a selected");
 
     const bound = await bindStream({
       write: "overwrite",
@@ -714,13 +767,12 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        payloadShape: "row",
-        mapping: {},
+        attributeValues: { row: { source: "row" } },
         batchSize: 2,
       },
     });
     expect(bound.statusCode).toBe(200);
-    expect(bound.body.transformation?.payloadShape).toBe("row");
+    expect(bound.body.transformation?.attributeValues).toEqual({ row: { source: "row" } });
 
     await seedItems(env, 3);
     const result = await runSync(
@@ -768,13 +820,11 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        payloadShape: "row",
-        payloadAttribute: "payload",
         attributeValues: {
+          payload: { source: "row" },
           tenant: { source: "static", value: "acme" },
           environment: { source: "static", value: { name: "prod" } },
         },
-        mapping: {},
       },
     });
     expect(missingValue.statusCode).toBe(400);
@@ -785,14 +835,12 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        payloadShape: "row",
-        payloadAttribute: "payload",
         attributeValues: {
+          payload: { source: "row" },
           tenant: { source: "static", value: "acme" },
           environment: { source: "static", value: { name: "prod" } },
           source_amount: { source: "column", column: "missing" },
         },
-        mapping: {},
       },
     });
     expect(badColumn.statusCode).toBe(400);
@@ -804,20 +852,18 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        payloadShape: "row",
-        payloadAttribute: "payload",
         attributeValues: {
+          payload: { source: "row" },
           tenant: { source: "static", value: "acme" },
           environment: { source: "static", value: { name: "prod" } },
           source_amount: { source: "column", column: "amount" },
         },
-        mapping: {},
         batchSize: 2,
       },
     });
     expect(bound.statusCode).toBe(200);
-    expect(bound.body.transformation?.payloadAttribute).toBe("payload");
     expect(bound.body.transformation?.attributeValues).toEqual({
+      payload: { source: "row" },
       tenant: { source: "static", value: "acme" },
       environment: { source: "static", value: { name: "prod" } },
       source_amount: { source: "column", column: "amount" },
@@ -852,14 +898,12 @@ describe("payload transformations", () => {
         transformation: {
           transformId: transform.id,
           mode: "batch",
-          payloadShape: "row",
-          payloadAttribute: "payload",
           attributeValues: {
+            payload: { source: "row" },
             tenant: { source: "static", value: "acme" },
             environment: { source: "static", value: { name: "prod" } },
             source_amount: { source: "column", column: "amount" },
           },
-          mapping: {},
         },
       },
     });
@@ -869,6 +913,95 @@ describe("payload transformations", () => {
     const previewItem = (previewBody.request_payload as Array<Record<string, unknown>>)[0]!;
     expect(previewItem.tenant).toBe("acme");
     expect(previewItem.environment).toEqual({ name: "prod" });
+    expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
+  });
+
+  it("sends an entire batch under one attribute with typed manual values in object batch mode", async () => {
+    const transform = await createTransform({
+      name: "object-batch-transform",
+      url: `http://127.0.0.1:${mockPort}/batch-object-transform`,
+      attributes: ["items", "keys"],
+      attribute_types: { items: "array", keys: "string" },
+      payload_format: "object",
+    });
+    const invalid = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        attributeValues: {
+          items: { source: "batch" },
+          keys: { source: "static", value: 42 },
+        },
+      },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body.error).toContain("must be of type string");
+
+    const bound = await bindStream({
+      write: "overwrite",
+      columnRenames: { name: "full_name" },
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        attributeValues: {
+          items: { source: "batch" },
+          keys: { source: "static", value: "pii" },
+        },
+        batchSize: 100,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    expect(bound.body.transformation?.attributeValues).toEqual({
+      items: { source: "batch" },
+      keys: { source: "static", value: "pii" },
+    });
+
+    await seedItems(env, 2);
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(mockRequests).toHaveLength(1);
+    const sent = mockRequests[0]!.body as {
+      items: Array<Record<string, unknown>>;
+      keys: string;
+    };
+    expect(Object.keys(sent).sort()).toEqual(["items", "keys"]);
+    expect(sent.keys).toBe("pii");
+    expect(sent.items).toHaveLength(2);
+    expect(sent.items[0]!.full_name).toBe("item-1-0");
+
+    const rows = await env.db.query<{ full_name: string }>(
+      "select full_name from dest.items order by id",
+    );
+    expect(rows.rows.map((row) => row.full_name)).toEqual(["ROW-item-1-0", "ROW-item-2-0"]);
+
+    await seedItems(env, 1);
+    const preview = await api.inject({
+      method: "POST",
+      url: `/api/connections/${connectionId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        transformation: {
+          transformId: transform.id,
+          mode: "batch",
+          attributeValues: {
+            items: { source: "batch" },
+            keys: { source: "static", value: "pii" },
+          },
+        },
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    const previewBody = json<PreviewResponse>(preview);
+    expect(previewBody.ok).toBe(true);
+    expect(previewBody.request_payload).toEqual({
+      items: [{ id: expect.anything(), full_name: expect.anything(), amount: expect.anything() }],
+      keys: "pii",
+    });
     expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
   });
 
@@ -895,8 +1028,7 @@ describe("payload transformations", () => {
         transformation: {
           transformId: transform.id,
           mode: "batch",
-          payloadShape: "row",
-          mapping: {},
+          attributeValues: { row: { source: "row" } },
         },
       },
     });
@@ -925,8 +1057,7 @@ describe("payload transformations", () => {
         transformation: {
           transformId: transform.id,
           mode: "batch",
-          payloadShape: "row",
-          mapping: { row: "name" },
+          attributeValues: { row: { source: "column", column: "missing" } },
         },
       },
     });
@@ -949,8 +1080,7 @@ describe("payload transformations", () => {
         transformation: {
           transformId: mappedTransform.id,
           mode: "batch",
-          payloadShape: "mapped",
-          mapping: { display_name: "full_name", amount: "amount" },
+          attributeValues: columnBindings({ display_name: "full_name", amount: "amount" }),
         },
       },
     });
@@ -975,8 +1105,7 @@ describe("payload transformations", () => {
         transformation: {
           transformId: transform.id,
           mode: "batch",
-          payloadShape: "row",
-          mapping: {},
+          attributeValues: { row: { source: "row" } },
         },
       },
     });
@@ -1001,7 +1130,7 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        mapping: { display_name: "name", amount: "amount" },
+        attributeValues: columnBindings({ display_name: "name", amount: "amount" }),
       },
     });
     expect(bound.statusCode).toBe(200);

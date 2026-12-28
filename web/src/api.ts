@@ -409,7 +409,14 @@ export interface UsageReport {
 }
 
 export type PayloadTransformMode = "row" | "row_parallel" | "batch";
-export type PayloadTransformShape = "mapped" | "row";
+export type PayloadTransformFormat = "auto" | "object" | "array";
+export type PayloadTransformAttributeType =
+  | "any"
+  | "string"
+  | "number"
+  | "boolean"
+  | "object"
+  | "array";
 
 export interface PayloadTransform {
   id: string;
@@ -419,6 +426,8 @@ export interface PayloadTransform {
   url: string;
   headers: Record<string, string>;
   attributes: string[];
+  attribute_types: Record<string, PayloadTransformAttributeType>;
+  payload_format: PayloadTransformFormat;
   timeout_ms: number;
   max_attempts: number;
   max_concurrency: number;
@@ -432,6 +441,12 @@ export interface PayloadTransform {
   used_by?: number;
 }
 
+export interface TransformRowAttributeValue {
+  source: "row";
+}
+export interface TransformBatchAttributeValue {
+  source: "batch";
+}
 export interface TransformColumnAttributeValue {
   source: "column";
   column: string;
@@ -441,16 +456,15 @@ export interface TransformStaticAttributeValue {
   value: unknown;
 }
 export type TransformAttributeValue =
+  | TransformRowAttributeValue
+  | TransformBatchAttributeValue
   | TransformColumnAttributeValue
   | TransformStaticAttributeValue;
 
 export interface StreamTransformationBinding {
   transformId: string;
   mode: PayloadTransformMode;
-  payloadShape: PayloadTransformShape;
-  payloadAttribute?: string | null;
-  attributeValues?: Record<string, TransformAttributeValue>;
-  mapping: Record<string, string>;
+  attributeValues: Record<string, TransformAttributeValue>;
   batchSize: number;
   maxBytes: number;
   concurrency: number;

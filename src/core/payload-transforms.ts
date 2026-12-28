@@ -4,9 +4,26 @@ import type { JsonValue } from "./types.ts";
 export const TRANSFORM_MODES = ["row", "row_parallel", "batch"] as const;
 export type TransformMode = (typeof TRANSFORM_MODES)[number];
 
-export const TRANSFORM_PAYLOAD_SHAPES = ["mapped", "row"] as const;
-export type TransformPayloadShape = (typeof TRANSFORM_PAYLOAD_SHAPES)[number];
+export const TRANSFORM_PAYLOAD_FORMATS = ["auto", "object", "array"] as const;
+export type TransformPayloadFormat = (typeof TRANSFORM_PAYLOAD_FORMATS)[number];
+export type EffectiveTransformPayloadFormat = "object" | "array";
 
+export const TRANSFORM_ATTRIBUTE_TYPES = [
+  "any",
+  "string",
+  "number",
+  "boolean",
+  "object",
+  "array",
+] as const;
+export type TransformAttributeType = (typeof TRANSFORM_ATTRIBUTE_TYPES)[number];
+
+export interface TransformRowAttributeValue {
+  source: "row";
+}
+export interface TransformBatchAttributeValue {
+  source: "batch";
+}
 export interface TransformColumnAttributeValue {
   source: "column";
   column: string;
@@ -16,6 +33,8 @@ export interface TransformStaticAttributeValue {
   value: JsonValue;
 }
 export type TransformAttributeValue =
+  | TransformRowAttributeValue
+  | TransformBatchAttributeValue
   | TransformColumnAttributeValue
   | TransformStaticAttributeValue;
 
@@ -38,7 +57,10 @@ const RESERVED_HEADERS: Record<string, true> = {
   connection: true,
 };
 
-export function validateTransformAttributes(attributes: string[]): void {
+export function validateTransformAttributes(
+  attributes: string[],
+  attributeTypes: Record<string, TransformAttributeType> = {},
+): void {
   if (attributes.length === 0) {
     throw new ConnectorError("config", "a transformation needs at least one input attribute");
   }
@@ -58,6 +80,20 @@ export function validateTransformAttributes(attributes: string[]): void {
       throw new ConnectorError("config", `duplicate transformation attribute "${name}"`);
     }
     seen.add(name);
+  }
+  for (const [attribute, type] of Object.entries(attributeTypes)) {
+    if (!seen.has(attribute)) {
+      throw new ConnectorError(
+        "config",
+        `attribute type "${attribute}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
+      );
+    }
+    if (!(TRANSFORM_ATTRIBUTE_TYPES as readonly string[]).includes(type)) {
+      throw new ConnectorError(
+        "config",
+        `invalid type "${String(type)}" for transformation attribute "${attribute}"`,
+      );
+    }
   }
 }
 
@@ -100,154 +136,154 @@ export function destinationColumnNames(stream: {
   return selected.map((field) => renames[field] ?? field);
 }
 
-function isJsonValue(value: unknown): value is JsonValue {
+export function effectiveTransformPayloadFormat(
+  payloadFormat: TransformPayloadFormat | null | undefined,
+  mode: TransformMode,
+): EffectiveTransformPayloadFormat {
+  if (!payloadFormat || payloadFormat === "auto") return mode === "batch" ? "array" : "object";
+  return payloadFormat;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function isJsonValue(value: unknown): value is JsonValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
   if (Array.isArray(value)) return value.every(isJsonValue);
-  if (value !== null && typeof value === "object") {
-    return Object.values(value as Record<string, unknown>).every(isJsonValue);
-  }
+  if (isPlainObject(value)) return Object.values(value).every(isJsonValue);
   return false;
 }
 
-/** Resolve the declared attribute that carries the whole row in entire-row payload mode. */
-export function resolveRowPayloadAttribute(
-  attributes: string[],
-  configured: string | null | undefined,
-): string {
-  if (configured !== undefined && configured !== null && configured !== "") {
-    if (!attributes.includes(configured)) {
-      throw new ConnectorError(
-        "config",
-        `payload attribute "${configured}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
-      );
-    }
-    return configured;
+export function transformValueMatchesType(
+  value: unknown,
+  type: TransformAttributeType,
+): boolean {
+  if (value === null || type === "any") return true;
+  switch (type) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "object":
+      return isPlainObject(value);
+    case "array":
+      return Array.isArray(value);
   }
-  if (attributes.length === 1) return attributes[0]!;
-  throw new ConnectorError(
-    "config",
-    `select which transformation attribute should hold the payload object (declared: ${attributes.join(", ") || "none"})`,
-  );
 }
 
-export interface TransformBindingAttributeOptions {
-  payloadAttribute?: string | null;
-  attributeValues?: Record<string, TransformAttributeValue>;
+export function validateTransformAttributeTypeValue(
+  value: unknown,
+  type: TransformAttributeType | undefined,
+  label: string,
+  transformName?: string,
+): void {
+  if (!type || type === "any") return;
+  if (!transformValueMatchesType(value, type)) {
+    const prefix = transformName ? `transformation "${transformName}": ` : "";
+    throw new ConnectorError(
+      "config",
+      `${prefix}${label} must be of type ${type}`,
+      { retryable: false },
+    );
+  }
+}
+
+export interface TransformBindingValidationInput {
+  mode: TransformMode;
+  attributeValues: Record<string, TransformAttributeValue>;
+  destinationColumns: string[];
+  payloadFormat: TransformPayloadFormat;
+  attributeTypes?: Record<string, TransformAttributeType>;
 }
 
 /**
- * A mapped binding must map every declared attribute to a unique selected destination column.
- * An entire-row binding puts the row object in one chosen attribute and fills every other
- * attribute with a selected destination column or a fixed JSON value.
+ * Every declared attribute must have a value source: the row object, the entire batch (in
+ * object-format batch mode), a selected destination column, or a fixed JSON value.
  */
-export function validateTransformMapping(
+export function validateTransformBinding(
   attributes: string[],
-  mapping: Record<string, string>,
-  destinationColumns: string[],
-  payloadShape: TransformPayloadShape = "mapped",
-  options: TransformBindingAttributeOptions = {},
+  input: TransformBindingValidationInput,
 ): void {
-  const attributeValues = options.attributeValues ?? {};
-  if (payloadShape === "row") {
-    if (Object.keys(mapping).length > 0) {
+  const attributeValues = input.attributeValues ?? {};
+  const attributeSet = new Set(attributes);
+  for (const key of Object.keys(attributeValues)) {
+    if (!attributeSet.has(key)) {
       throw new ConnectorError(
         "config",
-        "an entire-row transformation payload does not use attribute mapping",
+        `attribute value "${key}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
       );
     }
-    const payloadAttribute = resolveRowPayloadAttribute(attributes, options.payloadAttribute);
-    const attributeSet = new Set(attributes);
-    const available = new Set(destinationColumns);
-    for (const key of Object.keys(attributeValues)) {
-      if (!attributeSet.has(key)) {
-        throw new ConnectorError(
-          "config",
-          `attribute value "${key}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
-        );
-      }
-      if (key === payloadAttribute) {
-        throw new ConnectorError(
-          "config",
-          `attribute "${key}" holds the payload row and cannot also have a bound value`,
-        );
-      }
+  }
+  const available = new Set(input.destinationColumns);
+  const effectiveFormat = effectiveTransformPayloadFormat(input.payloadFormat, input.mode);
+  const batchObject = input.mode === "batch" && effectiveFormat === "object";
+  const rowSourceType: TransformAttributeType = batchObject ? "array" : "object";
+  const attributeTypes = input.attributeTypes ?? {};
+  for (const attribute of attributes) {
+    const spec = attributeValues[attribute];
+    if (!spec) {
+      throw new ConnectorError(
+        "config",
+        `binding is missing a value for transformation attribute "${attribute}"`,
+      );
     }
-    for (const attribute of attributes) {
-      if (attribute === payloadAttribute) continue;
-      const spec = attributeValues[attribute];
-      if (!spec) {
-        throw new ConnectorError(
-          "config",
-          `binding is missing a value for transformation attribute "${attribute}"`,
-        );
+    const type = attributeTypes[attribute];
+    switch (spec.source) {
+      case "row": {
+        if (type && type !== "any" && type !== rowSourceType) {
+          throw new ConnectorError(
+            "config",
+            `attribute "${attribute}" is bound to the row payload and must be type ${rowSourceType} (declared ${type})`,
+          );
+        }
+        break;
       }
-      if (spec.source === "column") {
+      case "batch": {
+        if (!batchObject) {
+          throw new ConnectorError(
+            "config",
+            `attribute "${attribute}" can only receive the entire batch when the payload format is JSON object and mode is per batch`,
+          );
+        }
+        if (type && type !== "any" && type !== "array") {
+          throw new ConnectorError(
+            "config",
+            `attribute "${attribute}" is bound to the batch payload and must be type array (declared ${type})`,
+          );
+        }
+        break;
+      }
+      case "column": {
         if (!spec.column || !available.has(spec.column)) {
           throw new ConnectorError(
             "config",
             `value for attribute "${attribute}" references column "${spec.column ?? ""}", which is not a selected destination column`,
           );
         }
-        continue;
+        break;
       }
-      if (spec.source === "static") {
+      case "static": {
         if (!isJsonValue(spec.value)) {
           throw new ConnectorError(
             "config",
             `fixed value for attribute "${attribute}" must be valid JSON`,
           );
         }
-        continue;
+        validateTransformAttributeTypeValue(spec.value, type, `fixed value for attribute "${attribute}"`);
+        break;
       }
-      throw new ConnectorError(
-        "config",
-        `value for attribute "${attribute}" must be a bound column or a fixed JSON value`,
-      );
-    }
-    return;
-  }
-  if (options.payloadAttribute) {
-    throw new ConnectorError("config", "a mapped transformation payload does not use payload_attribute");
-  }
-  if (Object.keys(attributeValues).length > 0) {
-    throw new ConnectorError("config", "a mapped transformation payload does not use attribute_values");
-  }
-  const attributeSet = new Set(attributes);
-  for (const key of Object.keys(mapping)) {
-    if (!attributeSet.has(key)) {
-      throw new ConnectorError(
-        "config",
-        `mapping attribute "${key}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
-      );
+      default: {
+        throw new ConnectorError(
+          "config",
+          `value for attribute "${attribute}" must be a row object, entire batch, bound column, or fixed JSON value`,
+        );
+      }
     }
   }
-  const available = new Set(destinationColumns);
-  const usedColumns = new Map<string, string>();
-  for (const attribute of attributes) {
-    const column = mapping[attribute];
-    if (column === undefined || column === "") {
-      throw new ConnectorError("config", `mapping is missing transformation attribute "${attribute}"`);
-    }
-    if (!available.has(column)) {
-      throw new ConnectorError(
-        "config",
-        `mapping for attribute "${attribute}" references column "${column}", which is not a selected destination column`,
-      );
-    }
-    const previous = usedColumns.get(column);
-    if (previous !== undefined) {
-      throw new ConnectorError(
-        "config",
-        `transformation attributes "${previous}" and "${attribute}" both map to column "${column}"`,
-      );
-    }
-    usedColumns.set(column, attribute);
-  }
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function assertExactKeys(
@@ -277,137 +313,81 @@ function assertExactKeys(
   }
 }
 
-/** Validate a request payload against the attribute contract (used by the test endpoint). */
+/** Validate a request payload against the configuration contract (used by the test endpoint). */
 export function validateTransformRequestShape(
+  payloadFormat: TransformPayloadFormat,
   mode: TransformMode,
   payload: unknown,
   attributes: string[],
+  attributeTypes: Record<string, TransformAttributeType> = {},
   transformName?: string,
 ): void {
-  if (mode === "batch") {
+  const effectiveFormat = effectiveTransformPayloadFormat(payloadFormat, mode);
+  const validateItem = (item: unknown, label: string): void => {
+    if (!isPlainObject(item)) {
+      throw new ConnectorError("config", `${label} must be a JSON object`);
+    }
+    assertExactKeys(item, attributes, label, transformName);
+    for (const attribute of attributes) {
+      validateTransformAttributeTypeValue(
+        item[attribute],
+        attributeTypes[attribute],
+        `${label} attribute "${attribute}"`,
+        transformName,
+      );
+    }
+  };
+  if (effectiveFormat === "array") {
     if (!Array.isArray(payload) || payload.length === 0) {
-      throw new ConnectorError("config", "a batch transformation payload must be a non-empty array of objects");
-    }
-    for (const item of payload) {
-      if (!isPlainObject(item)) {
-        throw new ConnectorError("config", "a batch transformation payload must contain only JSON objects");
-      }
-      assertExactKeys(item, attributes, "request item", transformName);
-    }
-    return;
-  }
-  if (!isPlainObject(payload)) {
-    throw new ConnectorError("config", "a row transformation payload must be a JSON object");
-  }
-  assertExactKeys(payload, attributes, "request", transformName);
-}
-
-/** The response must mirror the request: same keys (and same row count in batch mode). */
-export function validateTransformResponseShape(
-  mode: TransformMode,
-  response: unknown,
-  requestItems: Record<string, unknown>[],
-  attributes: string[],
-  transformName?: string,
-): void {
-  const prefix = transformName ? `transformation "${transformName}": ` : "";
-  if (mode === "batch") {
-    if (!Array.isArray(response)) {
-      throw new ConnectorError("config", `${prefix}expected a JSON array response for batch mode`, {
-        retryable: false,
-      });
-    }
-    if (response.length !== requestItems.length) {
       throw new ConnectorError(
         "config",
-        `${prefix}response had ${response.length} rows for ${requestItems.length} request rows`,
-        { retryable: false },
+        "an array transformation payload must be a non-empty JSON array of objects",
       );
     }
-    for (const item of response) {
-      if (!isPlainObject(item)) {
-        throw new ConnectorError("config", `${prefix}response rows must be JSON objects`, {
-          retryable: false,
-        });
-      }
-      assertExactKeys(item, attributes, "response", transformName);
-    }
+    payload.forEach((item, index) => validateItem(item, `request row ${index + 1}`));
     return;
   }
-  if (!isPlainObject(response)) {
-    throw new ConnectorError("config", `${prefix}expected a JSON object response`, { retryable: false });
-  }
-  assertExactKeys(response, attributes, "response", transformName);
-}
-
-function assertRowResponseItem(
-  item: Record<string, unknown>,
-  requestItem: Record<string, unknown>,
-  label: string,
-  transformName?: string,
-): void {
-  const prefix = transformName ? `transformation "${transformName}": ` : "";
-  assertExactKeys(item, Object.keys(requestItem), label, transformName);
-  for (const [attribute, requestValue] of Object.entries(requestItem)) {
-    if (!isPlainObject(requestValue)) continue;
-    const responseValue = item[attribute];
-    if (!isPlainObject(responseValue)) {
-      throw new ConnectorError(
-        "config",
-        `${prefix}${label} attribute "${attribute}" must be a JSON object`,
-        { retryable: false },
-      );
-    }
-    assertExactKeys(
-      responseValue,
-      Object.keys(requestValue),
-      `${label} attribute "${attribute}"`,
-      transformName,
-    );
-  }
+  validateItem(payload, "request");
 }
 
 /**
- * Entire-row responses mirror the request wrappers and nested row keys (and row count in batch
- * mode), while values may be transformed.
+ * Responses must mirror the request JSON structure: same object keys, array lengths, and nested
+ * row-object keys, while values may be transformed.
  */
-export function validateTransformRowResponseShape(
-  mode: TransformMode,
+export function validateTransformResponseShape(
   response: unknown,
-  requestItems: Record<string, unknown>[],
+  request: unknown,
   transformName?: string,
 ): void {
   const prefix = transformName ? `transformation "${transformName}": ` : "";
-  if (mode === "batch") {
-    if (!Array.isArray(response)) {
-      throw new ConnectorError("config", `${prefix}expected a JSON array response for batch mode`, {
-        retryable: false,
-      });
-    }
-    if (response.length !== requestItems.length) {
-      throw new ConnectorError(
-        "config",
-        `${prefix}response had ${response.length} rows for ${requestItems.length} request rows`,
-        { retryable: false },
-      );
-    }
-    response.forEach((item, index) => {
-      if (!isPlainObject(item)) {
-        throw new ConnectorError("config", `${prefix}response rows must be JSON objects`, {
+  const walk = (expected: unknown, actual: unknown, label: string): void => {
+    if (Array.isArray(expected)) {
+      if (!Array.isArray(actual)) {
+        throw new ConnectorError("config", `${prefix}${label} must be a JSON array`, {
           retryable: false,
         });
       }
-      assertRowResponseItem(
-        item,
-        requestItems[index] ?? {},
-        `response row ${index + 1}`,
-        transformName,
-      );
-    });
-    return;
-  }
-  if (!isPlainObject(response)) {
-    throw new ConnectorError("config", `${prefix}expected a JSON object response`, { retryable: false });
-  }
-  assertRowResponseItem(response, requestItems[0] ?? {}, "response", transformName);
+      if (actual.length !== expected.length) {
+        throw new ConnectorError(
+          "config",
+          `${prefix}response had ${actual.length} rows for ${expected.length} request rows`,
+          { retryable: false },
+        );
+      }
+      actual.forEach((item, index) => walk(expected[index], item, `${label}[${index}]`));
+      return;
+    }
+    if (isPlainObject(expected)) {
+      if (!isPlainObject(actual)) {
+        throw new ConnectorError("config", `${prefix}${label} must be a JSON object`, {
+          retryable: false,
+        });
+      }
+      assertExactKeys(actual, Object.keys(expected), label, transformName);
+      for (const key of Object.keys(expected)) {
+        walk(expected[key], actual[key], `${label} attribute "${key}"`);
+      }
+    }
+  };
+  walk(request, response, "response");
 }

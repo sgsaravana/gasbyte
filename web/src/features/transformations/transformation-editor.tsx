@@ -3,6 +3,8 @@ import { Play, X } from "lucide-react";
 import {
   api,
   type PayloadTransform,
+  type PayloadTransformAttributeType,
+  type PayloadTransformFormat,
   type PayloadTransformMode,
   type TransformTestResult,
 } from "../../api.ts";
@@ -14,9 +16,45 @@ import { Textarea } from "../../components/ui/textarea.tsx";
 import { parseObjectField } from "../shared/json-fields.ts";
 import { TransformationDiagnosticsPanel } from "../shared/transformation-diagnostics.tsx";
 
-function samplePayload(attributes: string[], mode: "row" | "batch"): string {
-  const row = Object.fromEntries(attributes.map((attribute) => [attribute, ""]));
-  return JSON.stringify(mode === "batch" ? [row] : row, null, 2);
+const ATTRIBUTE_TYPE_OPTIONS: PayloadTransformAttributeType[] = [
+  "any",
+  "string",
+  "number",
+  "boolean",
+  "object",
+  "array",
+];
+
+function sampleValueForType(type: PayloadTransformAttributeType): unknown {
+  switch (type) {
+    case "number":
+      return 0;
+    case "boolean":
+      return false;
+    case "object":
+      return {};
+    case "array":
+      return [];
+    default:
+      return "";
+  }
+}
+
+function effectiveFormat(format: PayloadTransformFormat, mode: "row" | "batch"): "object" | "array" {
+  if (format === "auto") return mode === "batch" ? "array" : "object";
+  return format;
+}
+
+function samplePayload(
+  attributes: string[],
+  attributeTypes: Record<string, PayloadTransformAttributeType>,
+  format: PayloadTransformFormat,
+  mode: "row" | "batch",
+): string {
+  const row = Object.fromEntries(
+    attributes.map((attribute) => [attribute, sampleValueForType(attributeTypes[attribute] ?? "any")]),
+  );
+  return JSON.stringify(effectiveFormat(format, mode) === "array" ? [row] : row, null, 2);
 }
 
 export function TransformationEditor(props: {
@@ -34,6 +72,12 @@ export function TransformationEditor(props: {
     transformation ? JSON.stringify(transformation.headers ?? {}, null, 2) : "{}",
   );
   const [attributes, setAttributes] = useState((transformation?.attributes ?? []).join(", "));
+  const [attributeTypes, setAttributeTypes] = useState<Record<string, PayloadTransformAttributeType>>(
+    transformation?.attribute_types ?? {},
+  );
+  const [payloadFormat, setPayloadFormat] = useState<PayloadTransformFormat>(
+    transformation?.payload_format ?? "auto",
+  );
   const [timeoutMs, setTimeoutMs] = useState(String(transformation?.timeout_ms ?? 10_000));
   const [maxAttempts, setMaxAttempts] = useState(String(transformation?.max_attempts ?? 3));
   const [maxConcurrency, setMaxConcurrency] = useState(String(transformation?.max_concurrency ?? 4));
@@ -48,7 +92,12 @@ export function TransformationEditor(props: {
   const [busy, setBusy] = useState(false);
   const [testMode, setTestMode] = useState<"row" | "batch">("row");
   const [testPayload, setTestPayload] = useState(() =>
-    samplePayload(transformation?.attributes ?? [], "row"),
+    samplePayload(
+      transformation?.attributes ?? [],
+      transformation?.attribute_types ?? {},
+      transformation?.payload_format ?? "auto",
+      "row",
+    ),
   );
   const [testBusy, setTestBusy] = useState(false);
   const [testResult, setTestResult] = useState<TransformTestResult | null>(null);
@@ -95,6 +144,10 @@ export function TransformationEditor(props: {
         url: url.trim(),
         headers: parsedHeaders,
         attributes: attributeList,
+        attribute_types: Object.fromEntries(
+          attributeList.map((attribute) => [attribute, attributeTypes[attribute] ?? "any"]),
+        ),
+        payload_format: payloadFormat,
         timeout_ms: timeout,
         max_attempts: attempts,
         max_concurrency: concurrency,
@@ -137,7 +190,7 @@ export function TransformationEditor(props: {
   const changeTestMode = (mode: PayloadTransformMode): void => {
     const nextMode = mode === "batch" ? "batch" : "row";
     setTestMode(nextMode);
-    setTestPayload(samplePayload(attributeList, nextMode));
+    setTestPayload(samplePayload(attributeList, attributeTypes, payloadFormat, nextMode));
     setTestResult(null);
   };
 
@@ -193,14 +246,61 @@ export function TransformationEditor(props: {
               <span className="field-label">Input attributes</span>
               <Input
                 value={attributes}
-                placeholder="email, phone, full_name"
+                placeholder="items, keys"
                 onChange={(event) => setAttributes(event.target.value)}
               />
               <span className="field-hint">
-                Payload keys this transformation accepts. In mapped mode every attribute maps to a
-                destination column. In entire-row mode you choose one attribute to hold the row object
-                and fill the remaining attributes with dynamic row columns or fixed JSON values on the
-                connection.
+                Comma-separated payload keys this transformation accepts. Each attribute is assigned a
+                value when the transformation is bound to a stream.
+              </span>
+            </label>
+            {attributeList.length > 0 ? (
+              <div className="config-field sm:col-span-2">
+                <span className="field-label">Attribute types</span>
+                <div className="space-y-2">
+                  {attributeList.map((attribute) => (
+                    <div
+                      key={attribute}
+                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-center gap-2"
+                    >
+                      <span className="truncate font-mono text-sm">{attribute}</span>
+                      <SelectField
+                        value={attributeTypes[attribute] ?? "any"}
+                        onValueChange={(value) =>
+                          setAttributeTypes((previous) => ({
+                            ...previous,
+                            [attribute]: value as PayloadTransformAttributeType,
+                          }))
+                        }
+                        options={ATTRIBUTE_TYPE_OPTIONS.map((type) => ({
+                          value: type,
+                          label: type === "any" ? "Any JSON type" : type,
+                        }))}
+                      />
+                    </div>
+                  ))}
+                </div>
+                <span className="field-hint">
+                  Types describe the JSON value sent for each attribute. Static values, test payloads,
+                  and outgoing payloads are validated against them.
+                </span>
+              </div>
+            ) : null}
+            <label className="config-field sm:col-span-2">
+              <span className="field-label">Payload format</span>
+              <SelectField
+                value={payloadFormat}
+                onValueChange={(value) => setPayloadFormat(value as PayloadTransformFormat)}
+                options={[
+                  { value: "object", label: "JSON object" },
+                  { value: "array", label: "JSON array of objects" },
+                  { value: "auto", label: "Auto (row = object, batch = array)" },
+                ]}
+              />
+              <span className="field-hint">
+                Top-level request body shape expected by this endpoint. JSON object sends one object;
+                JSON array sends an array of attribute objects. Auto preserves row/object and
+                batch/array behavior per binding mode.
               </span>
             </label>
             <label className="config-field sm:col-span-2">

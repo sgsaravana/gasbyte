@@ -15,7 +15,7 @@ import {
   setStreamTransformation,
   type SetStreamTransformationInput,
 } from "../db/payload-transform-repo.ts";
-import { destinationColumnNames, validateTransformMapping } from "../core/payload-transforms.ts";
+import { destinationColumnNames, validateTransformBinding } from "../core/payload-transforms.ts";
 import type {
   Catalog,
   ConfiguredStream,
@@ -244,20 +244,17 @@ async function validateSelectionTransformation(
   if (!definition.enabled) {
     throw new ConnectorError("config", `transformation "${definition.name}" is disabled`);
   }
-  validateTransformMapping(
-    definition.attributes,
-    input.mapping,
-    destinationColumnNames({
+  validateTransformBinding(definition.attributes, {
+    mode: input.mode,
+    attributeValues: input.attributeValues ?? {},
+    destinationColumns: destinationColumnNames({
       selectedFields: config.selectedFields,
       columnRenames: config.columnRenames,
       schema: config.schema,
     }),
-    input.payloadShape ?? "mapped",
-    {
-      payloadAttribute: input.payloadAttribute ?? null,
-      attributeValues: input.attributeValues ?? {},
-    },
-  );
+    payloadFormat: definition.payload_format ?? "auto",
+    attributeTypes: definition.attribute_types ?? {},
+  });
 }
 
 async function persistSelectionTransformations(
