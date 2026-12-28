@@ -442,6 +442,22 @@ export interface StreamTransformationBinding {
   concurrency: number;
 }
 
+export interface TransformationDiagnostics {
+  failure_kind: "http" | "timeout" | "network" | "invalid_response" | "blocked";
+  endpoint: string;
+  status_code: number | null;
+  status_text: string | null;
+  content_type: string | null;
+  response_body: string | null;
+  response_body_truncated: boolean;
+  request_id: string | null;
+  retry_after: string | null;
+  retryable: boolean;
+  attempts: number;
+  duration_ms: number;
+  cause: string | null;
+}
+
 export interface TransformationPreviewResult {
   ok: boolean;
   skipped?: boolean;
@@ -452,6 +468,7 @@ export interface TransformationPreviewResult {
   status_code?: number | null;
   duration_ms?: number;
   error?: string;
+  diagnostics?: TransformationDiagnostics;
 }
 
 export interface TransformTestResult {
@@ -460,6 +477,7 @@ export interface TransformTestResult {
   duration_ms: number;
   response?: unknown;
   error?: string;
+  diagnostics?: TransformationDiagnostics;
 }
 
 export interface TriggerSummary {

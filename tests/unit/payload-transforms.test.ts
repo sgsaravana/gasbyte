@@ -12,6 +12,7 @@ import {
 } from "../../src/core/payload-transforms.ts";
 import type { PayloadTransformRow, StreamTransformationRow } from "../../src/db/payload-transform-repo.ts";
 import {
+  TransformRequestError,
   applyRecordTransformation,
   previewTransformRecord,
   resetTransformLimits,
@@ -435,11 +436,14 @@ describe("payload transform executor", () => {
     expect(result[0]!.data.email).toBe("ok");
   });
 
-  it("exhausts retries and reports a transient failure", async () => {
+  it("exhausts retries and reports a transient failure with diagnostics", async () => {
     let attempts = 0;
     const failing = (async () => {
       attempts += 1;
-      return jsonResponse({ error: "down" }, 500, { "retry-after": "0" });
+      return jsonResponse({ error: "down" }, 500, {
+        "retry-after": "0",
+        "x-request-id": "req-down",
+      });
     });
     const error = await applyRecordTransformation(
       runtime({ max_attempts: 2 }, { mode: "row" }),
@@ -449,6 +453,15 @@ describe("payload transform executor", () => {
     expect(error).toBeInstanceOf(ConnectorError);
     expect((error as ConnectorError).errorClass).toBe("transient");
     expect(attempts).toBe(2);
+    expect(error).toBeInstanceOf(TransformRequestError);
+    const diagnostics = (error as TransformRequestError).diagnostics;
+    expect(diagnostics.failureKind).toBe("http");
+    expect(diagnostics.endpoint).toBe("https://api.example.test/transform");
+    expect(diagnostics.statusCode).toBe(500);
+    expect(diagnostics.responseBody).toBe(JSON.stringify({ error: "down" }));
+    expect(diagnostics.requestId).toBe("req-down");
+    expect(diagnostics.retryable).toBe(true);
+    expect(diagnostics.attempts).toBe(2);
   });
 
   it("fails strictly on malformed JSON and shape violations", async () => {
@@ -461,7 +474,11 @@ describe("payload transform executor", () => {
         { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
       );
     };
-    await expect(run("not json")).rejects.toThrow(/non-JSON/);
+    const nonJson = await run("not json").catch((caught: unknown) => caught);
+    expect(nonJson).toBeInstanceOf(TransformRequestError);
+    expect((nonJson as Error).message).toContain("non-JSON");
+    expect((nonJson as TransformRequestError).diagnostics.failureKind).toBe("invalid_response");
+    expect((nonJson as TransformRequestError).diagnostics.responseBody).toBe("not json");
     await expect(run(JSON.stringify({ email: "x" }))).rejects.toThrow(/missing attribute "phone"/);
     await expect(run(JSON.stringify({ email: "x", phone: "y", extra: 1 }))).rejects.toThrow(/undeclared/);
     await expect(run(JSON.stringify({ email: "x", phone: "y" }), "batch")).rejects.toThrow(/array/);
@@ -675,9 +692,39 @@ describe("payload transform executor", () => {
     ).rejects.toThrow(/missing/);
     expect(calls).toBe(1);
 
-    const failing = async () => jsonResponse({ err: true }, 500);
-    await expect(
-      testTransformPayload(definition(), "row", { email: "a", phone: "b" }, { lookup, fetchImpl: failing }),
-    ).rejects.toThrow(/HTTP 500/);
+    const failing = async () =>
+      jsonResponse(
+        { error: "upstream failure", echoed: "a@example.test" },
+        500,
+        { "x-request-id": "req-test-500", "retry-after": "12" },
+      );
+    const failure = await testTransformPayload(
+      definition(),
+      "row",
+      { email: "a", phone: "b" },
+      { lookup, fetchImpl: failing },
+    ).catch((caught: unknown) => caught);
+    expect(failure).toBeInstanceOf(TransformRequestError);
+    expect((failure as Error).message).toContain("HTTP 500");
+    const diagnostics = (failure as TransformRequestError).diagnostics;
+    expect(diagnostics.failureKind).toBe("http");
+    expect(diagnostics.statusCode).toBe(500);
+    expect(diagnostics.contentType).toBe("application/json");
+    expect(diagnostics.responseBody).toContain("upstream failure");
+    expect(diagnostics.responseBodyTruncated).toBe(false);
+    expect(diagnostics.requestId).toBe("req-test-500");
+    expect(diagnostics.retryAfter).toBe("12");
+    expect(diagnostics.retryable).toBe(true);
+    expect(diagnostics.attempts).toBe(1);
+
+    const hugeBody = await testTransformPayload(
+      definition(),
+      "row",
+      { email: "a", phone: "b" },
+      { lookup, fetchImpl: async () => new Response("x".repeat(5000), { status: 500 }) },
+    ).catch((caught: unknown) => caught);
+    const hugeDiagnostics = (hugeBody as TransformRequestError).diagnostics;
+    expect(hugeDiagnostics.responseBodyTruncated).toBe(true);
+    expect(new TextEncoder().encode(hugeDiagnostics.responseBody ?? "").byteLength).toBeLessThanOrEqual(4096);
   });
 });
