@@ -61,6 +61,8 @@ function binding(overrides: Partial<StreamTransformationRow> = {}): StreamTransf
     transform_id: "11111111-1111-4111-8111-111111111111",
     mode: "batch",
     payload_shape: "mapped",
+    payload_attribute: null,
+    attribute_values: {},
     mapping: { email: "email", phone: "phone_number" },
     batch_size: 100,
     max_bytes: 1_048_576,
@@ -157,10 +159,93 @@ describe("payload transform validation", () => {
     expect(() => validateTransformMapping(attributes, { email: "missing", phone: "phone_number" }, columns)).toThrow(/not a selected/);
     expect(() => validateTransformMapping(attributes, { email: "email", phone: "email" }, columns)).toThrow(/both map/);
     expect(() => validateTransformMapping(["payload"], {}, columns, "row")).not.toThrow();
-    expect(() => validateTransformMapping(attributes, {}, columns, "row")).toThrow(/exactly one input attribute/);
+    expect(() => validateTransformMapping(attributes, {}, columns, "row")).toThrow(/select which/);
     expect(() =>
       validateTransformMapping(["payload"], { payload: "email" }, columns, "row"),
     ).toThrow(/entire-row/);
+
+    const rowAttributes = ["payload", "tenant", "environment", "source_column"];
+    expect(() =>
+      validateTransformMapping(rowAttributes, {}, columns, "row", {
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: { name: "prod" } },
+          source_column: { source: "column", column: "email" },
+        },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateTransformMapping(rowAttributes, {}, columns, "row", {
+        payloadAttribute: "missing",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: null },
+          source_column: { source: "column", column: "email" },
+        },
+      }),
+    ).toThrow(/not declared/);
+    expect(() =>
+      validateTransformMapping(rowAttributes, {}, columns, "row", {
+        payloadAttribute: "payload",
+        attributeValues: {
+          payload: { source: "static", value: "x" },
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: "prod" },
+          source_column: { source: "column", column: "email" },
+        },
+      }),
+    ).toThrow(/holds the payload row/);
+    expect(() =>
+      validateTransformMapping(rowAttributes, {}, columns, "row", {
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: "prod" },
+        },
+      }),
+    ).toThrow(/missing a value/);
+    expect(() =>
+      validateTransformMapping(rowAttributes, {}, columns, "row", {
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: "prod" },
+          source_column: { source: "column", column: "missing" },
+        },
+      }),
+    ).toThrow(/not a selected/);
+    expect(() =>
+      validateTransformMapping(rowAttributes, {}, columns, "row", {
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: undefined as never },
+          environment: { source: "static", value: "prod" },
+          source_column: { source: "column", column: "email" },
+        },
+      }),
+    ).toThrow(/valid JSON/);
+    expect(() =>
+      validateTransformMapping(rowAttributes, {}, columns, "row", {
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: "prod" },
+          source_column: { source: "column", column: "email" },
+          extra: { source: "static", value: 1 },
+        },
+      }),
+    ).toThrow(/not declared/);
+    expect(() =>
+      validateTransformMapping(attributes, { email: "email", phone: "phone_number" }, columns, "mapped", {
+        payloadAttribute: "email",
+      }),
+    ).toThrow(/mapped.*payload_attribute/);
+    expect(() =>
+      validateTransformMapping(attributes, { email: "email", phone: "phone_number" }, columns, "mapped", {
+        attributeValues: { email: { source: "static", value: "x" } },
+      }),
+    ).toThrow(/mapped.*attribute_values/);
   });
 
   it("validates request and response shapes strictly per mode", () => {
@@ -472,6 +557,8 @@ describe("payload transform executor", () => {
     expect(diagnostics.endpoint).toBe("https://api.example.test/transform");
     expect(diagnostics.statusCode).toBe(500);
     expect(diagnostics.responseBody).toBe(JSON.stringify({ error: "down" }));
+    expect(diagnostics.requestBody).toBe(JSON.stringify({ email: "a", phone: "b" }));
+    expect(diagnostics.requestBodyTruncated).toBe(false);
     expect(diagnostics.requestId).toBe("req-down");
     expect(diagnostics.retryable).toBe(true);
     expect(diagnostics.attempts).toBe(2);
@@ -492,7 +579,16 @@ describe("payload transform executor", () => {
     expect((nonJson as Error).message).toContain("non-JSON");
     expect((nonJson as TransformRequestError).diagnostics.failureKind).toBe("invalid_response");
     expect((nonJson as TransformRequestError).diagnostics.responseBody).toBe("not json");
-    await expect(run(JSON.stringify({ email: "x" }))).rejects.toThrow(/missing attribute "phone"/);
+    const shapeError = await run(JSON.stringify({ email: "x" })).catch((caught: unknown) => caught);
+    expect(shapeError).toBeInstanceOf(TransformRequestError);
+    expect((shapeError as Error).message).toContain('missing attribute "phone"');
+    expect((shapeError as TransformRequestError).diagnostics.failureKind).toBe("invalid_shape");
+    expect((shapeError as TransformRequestError).diagnostics.requestBody).toBe(
+      JSON.stringify({ email: "a", phone: "b" }),
+    );
+    expect((shapeError as TransformRequestError).diagnostics.responseBody).toBe(
+      JSON.stringify({ email: "x" }),
+    );
     await expect(run(JSON.stringify({ email: "x", phone: "y", extra: 1 }))).rejects.toThrow(/undeclared/);
     await expect(run(JSON.stringify({ email: "x", phone: "y" }), "batch")).rejects.toThrow(/array/);
     await expect(
@@ -534,6 +630,61 @@ describe("payload transform executor", () => {
     );
     expect(requests[1]).toEqual({ row: { id: 1, name: "A", amount: 2 } });
     expect(rowResult[0]!.data).toEqual({ id: 1, name: "REDACTED-A", amount: 2 });
+  });
+
+  it("sends additional row attributes from selected columns and fixed JSON values", async () => {
+    const requests: unknown[] = [];
+    const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as unknown;
+      requests.push(body);
+      const items = (Array.isArray(body) ? body : [body]) as Array<Record<string, unknown>>;
+      const transformed = items.map((item) => ({
+        ...item,
+        payload: {
+          ...(item.payload as Record<string, unknown>),
+          name: `REDACTED-${String((item.payload as Record<string, unknown>).name)}`,
+        },
+      }));
+      return jsonResponse(Array.isArray(body) ? transformed : transformed[0]);
+    };
+    const records = [
+      record(0, { id: 1, name: "A", amount: 2 }),
+      record(1, { id: 2, name: "B", amount: 3 }),
+    ];
+    const result = await applyRecordTransformation(
+      runtime(
+        { attributes: ["payload", "tenant", "environment", "source_column"] },
+        {
+          payload_shape: "row",
+          payload_attribute: "payload",
+          attribute_values: {
+            tenant: { source: "static", value: "acme" },
+            environment: { source: "static", value: { name: "prod" } },
+            source_column: { source: "column", column: "amount" },
+          },
+          mapping: {},
+          mode: "batch",
+        },
+      ),
+      records,
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(requests[0]).toEqual([
+      {
+        payload: { id: 1, name: "A", amount: 2 },
+        tenant: "acme",
+        environment: { name: "prod" },
+        source_column: 2,
+      },
+      {
+        payload: { id: 2, name: "B", amount: 3 },
+        tenant: "acme",
+        environment: { name: "prod" },
+        source_column: 3,
+      },
+    ]);
+    expect(result[0]!.data).toEqual({ id: 1, name: "REDACTED-A", amount: 2 });
+    expect(result[1]!.data).toEqual({ id: 2, name: "REDACTED-B", amount: 3 });
   });
 
   it("fails entire-row transformations when response wrappers, row keys, or row count do not match", async () => {
@@ -748,6 +899,8 @@ describe("payload transform executor", () => {
     expect(diagnostics.failureKind).toBe("http");
     expect(diagnostics.statusCode).toBe(500);
     expect(diagnostics.contentType).toBe("application/json");
+    expect(diagnostics.requestBody).toBe(JSON.stringify({ email: "a", phone: "b" }));
+    expect(diagnostics.requestBodyTruncated).toBe(false);
     expect(diagnostics.responseBody).toContain("upstream failure");
     expect(diagnostics.responseBodyTruncated).toBe(false);
     expect(diagnostics.requestId).toBe("req-test-500");

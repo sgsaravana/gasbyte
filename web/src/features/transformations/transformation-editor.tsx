@@ -197,9 +197,10 @@ export function TransformationEditor(props: {
                 onChange={(event) => setAttributes(event.target.value)}
               />
               <span className="field-hint">
-                Payload keys declared by this transformation for mapped-attribute bindings. Entire-row
-                bindings require exactly one input attribute and send the full row object under that
-                attribute name.
+                Payload keys this transformation accepts. In mapped mode every attribute maps to a
+                destination column. In entire-row mode you choose one attribute to hold the row object
+                and fill the remaining attributes with dynamic row columns or fixed JSON values on the
+                connection.
               </span>
             </label>
             <label className="config-field sm:col-span-2">

@@ -253,6 +253,10 @@ async function validateSelectionTransformation(
       schema: config.schema,
     }),
     input.payloadShape ?? "mapped",
+    {
+      payloadAttribute: input.payloadAttribute ?? null,
+      attributeValues: input.attributeValues ?? {},
+    },
   );
 }
 

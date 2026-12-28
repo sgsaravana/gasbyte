@@ -129,6 +129,7 @@ import {
   validateTransformAttributes,
   validateTransformHeaders,
   validateTransformMapping,
+  type TransformAttributeValue,
   type TransformPayloadShape,
 } from "../core/payload-transforms.ts";
 import { TransformRequestError, testTransformPayload } from "../runtime/payload-transforms.ts";
@@ -275,10 +276,28 @@ async function endpointCheck(
   }
 }
 
+const jsonValueSchema = z.custom<JsonValue>(
+  (value) => value !== undefined,
+  "must be a JSON value",
+);
+
+const transformAttributeValueBody = z.union([
+  z.object({
+    source: z.literal("column"),
+    column: z.string().min(1).max(128),
+  }),
+  z.object({
+    source: z.literal("static"),
+    value: jsonValueSchema,
+  }),
+]);
+
 const streamTransformationBody = z.object({
   transformId: z.string().uuid(),
   mode: z.enum(TRANSFORM_MODES),
   payloadShape: z.enum(TRANSFORM_PAYLOAD_SHAPES).default("mapped"),
+  payloadAttribute: z.string().min(1).max(128).nullable().optional(),
+  attributeValues: z.record(z.string().min(1).max(128), transformAttributeValueBody).optional(),
   mapping: z.record(z.string().min(1).max(128), z.string().min(1).max(128)).default({}),
   batchSize: z.number().int().min(1).max(MAX_TRANSFORM_BATCH_SIZE).optional(),
   maxBytes: z.number().int().min(256).max(MAX_TRANSFORM_BODY_BYTES).optional(),
@@ -680,6 +699,8 @@ async function validateStreamTransformationBinding(
     transformId: string;
     mapping: Record<string, string>;
     payloadShape?: TransformPayloadShape;
+    payloadAttribute?: string | null;
+    attributeValues?: Record<string, TransformAttributeValue>;
   },
   stream: {
     selectedFields?: string[] | null;
@@ -697,6 +718,10 @@ async function validateStreamTransformationBinding(
     input.mapping,
     destinationColumnNames(stream),
     input.payloadShape ?? "mapped",
+    {
+      payloadAttribute: input.payloadAttribute ?? null,
+      attributeValues: input.attributeValues ?? {},
+    },
   );
 }
 
@@ -772,6 +797,8 @@ async function resolvePreviewSource(
 interface TransformDiagnosticsWire {
   failure_kind: string;
   endpoint: string;
+  request_body: string | null;
+  request_body_truncated: boolean;
   status_code: number | null;
   status_text: string | null;
   content_type: string | null;
@@ -798,6 +825,8 @@ function serializeTransformDiagnostics(
   return {
     failure_kind: d.failureKind,
     endpoint: redact(d.endpoint, secretValues),
+    request_body: redactNullable(d.requestBody, secretValues),
+    request_body_truncated: d.requestBodyTruncated,
     status_code: d.statusCode,
     status_text: redactNullable(d.statusText, secretValues),
     content_type: redactNullable(d.contentType, secretValues),
@@ -847,6 +876,10 @@ async function runStreamTransformationPreview(
       schema: input.stream.jsonSchema,
     }),
     payloadShape,
+    {
+      payloadAttribute: draft.payloadAttribute ?? null,
+      attributeValues: draft.attributeValues ?? {},
+    },
   );
   const runtime = {
     definition,
@@ -854,6 +887,8 @@ async function runStreamTransformationPreview(
       transform_id: definition.id,
       mode: draft.mode,
       payload_shape: payloadShape,
+      payload_attribute: draft.payloadAttribute ?? null,
+      attribute_values: draft.attributeValues ?? {},
       mapping: draft.mapping,
       batch_size: draft.batchSize ?? DEFAULT_TRANSFORM_BATCH_SIZE,
       max_bytes: draft.maxBytes ?? DEFAULT_TRANSFORM_MAX_BYTES,
@@ -1770,6 +1805,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
             transformId: existingBinding.transform_id,
             mapping: existingBinding.mapping,
             payloadShape: existingBinding.payload_shape,
+            payloadAttribute: existingBinding.payload_attribute,
+            attributeValues: existingBinding.attribute_values,
           },
           mergedForBinding,
         );

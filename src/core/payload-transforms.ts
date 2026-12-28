@@ -1,10 +1,23 @@
 import { ConnectorError } from "./errors.ts";
+import type { JsonValue } from "./types.ts";
 
 export const TRANSFORM_MODES = ["row", "row_parallel", "batch"] as const;
 export type TransformMode = (typeof TRANSFORM_MODES)[number];
 
 export const TRANSFORM_PAYLOAD_SHAPES = ["mapped", "row"] as const;
 export type TransformPayloadShape = (typeof TRANSFORM_PAYLOAD_SHAPES)[number];
+
+export interface TransformColumnAttributeValue {
+  source: "column";
+  column: string;
+}
+export interface TransformStaticAttributeValue {
+  source: "static";
+  value: JsonValue;
+}
+export type TransformAttributeValue =
+  | TransformColumnAttributeValue
+  | TransformStaticAttributeValue;
 
 export const DEFAULT_TRANSFORM_BATCH_SIZE = 100;
 export const DEFAULT_TRANSFORM_MAX_BYTES = 1024 * 1024;
@@ -87,27 +100,55 @@ export function destinationColumnNames(stream: {
   return selected.map((field) => renames[field] ?? field);
 }
 
-/** The single input attribute that receives the full row object in entire-row payload mode. */
-export function rowPayloadAttribute(attributes: string[]): string {
-  if (attributes.length !== 1) {
-    throw new ConnectorError(
-      "config",
-      `an entire-row transformation payload requires the transformation to define exactly one input attribute (declared: ${attributes.join(", ") || "none"})`,
-    );
+function isJsonValue(value: unknown): value is JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(isJsonValue);
+  if (value !== null && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).every(isJsonValue);
   }
-  return attributes[0]!;
+  return false;
+}
+
+/** Resolve the declared attribute that carries the whole row in entire-row payload mode. */
+export function resolveRowPayloadAttribute(
+  attributes: string[],
+  configured: string | null | undefined,
+): string {
+  if (configured !== undefined && configured !== null && configured !== "") {
+    if (!attributes.includes(configured)) {
+      throw new ConnectorError(
+        "config",
+        `payload attribute "${configured}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
+      );
+    }
+    return configured;
+  }
+  if (attributes.length === 1) return attributes[0]!;
+  throw new ConnectorError(
+    "config",
+    `select which transformation attribute should hold the payload object (declared: ${attributes.join(", ") || "none"})`,
+  );
+}
+
+export interface TransformBindingAttributeOptions {
+  payloadAttribute?: string | null;
+  attributeValues?: Record<string, TransformAttributeValue>;
 }
 
 /**
  * A mapped binding must map every declared attribute to a unique selected destination column.
- * An entire-row binding sends the row object under the transformation's single input attribute.
+ * An entire-row binding puts the row object in one chosen attribute and fills every other
+ * attribute with a selected destination column or a fixed JSON value.
  */
 export function validateTransformMapping(
   attributes: string[],
   mapping: Record<string, string>,
   destinationColumns: string[],
   payloadShape: TransformPayloadShape = "mapped",
+  options: TransformBindingAttributeOptions = {},
 ): void {
+  const attributeValues = options.attributeValues ?? {};
   if (payloadShape === "row") {
     if (Object.keys(mapping).length > 0) {
       throw new ConnectorError(
@@ -115,8 +156,62 @@ export function validateTransformMapping(
         "an entire-row transformation payload does not use attribute mapping",
       );
     }
-    rowPayloadAttribute(attributes);
+    const payloadAttribute = resolveRowPayloadAttribute(attributes, options.payloadAttribute);
+    const attributeSet = new Set(attributes);
+    const available = new Set(destinationColumns);
+    for (const key of Object.keys(attributeValues)) {
+      if (!attributeSet.has(key)) {
+        throw new ConnectorError(
+          "config",
+          `attribute value "${key}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
+        );
+      }
+      if (key === payloadAttribute) {
+        throw new ConnectorError(
+          "config",
+          `attribute "${key}" holds the payload row and cannot also have a bound value`,
+        );
+      }
+    }
+    for (const attribute of attributes) {
+      if (attribute === payloadAttribute) continue;
+      const spec = attributeValues[attribute];
+      if (!spec) {
+        throw new ConnectorError(
+          "config",
+          `binding is missing a value for transformation attribute "${attribute}"`,
+        );
+      }
+      if (spec.source === "column") {
+        if (!spec.column || !available.has(spec.column)) {
+          throw new ConnectorError(
+            "config",
+            `value for attribute "${attribute}" references column "${spec.column ?? ""}", which is not a selected destination column`,
+          );
+        }
+        continue;
+      }
+      if (spec.source === "static") {
+        if (!isJsonValue(spec.value)) {
+          throw new ConnectorError(
+            "config",
+            `fixed value for attribute "${attribute}" must be valid JSON`,
+          );
+        }
+        continue;
+      }
+      throw new ConnectorError(
+        "config",
+        `value for attribute "${attribute}" must be a bound column or a fixed JSON value`,
+      );
+    }
     return;
+  }
+  if (options.payloadAttribute) {
+    throw new ConnectorError("config", "a mapped transformation payload does not use payload_attribute");
+  }
+  if (Object.keys(attributeValues).length > 0) {
+    throw new ConnectorError("config", "a mapped transformation payload does not use attribute_values");
   }
   const attributeSet = new Set(attributes);
   for (const key of Object.keys(mapping)) {

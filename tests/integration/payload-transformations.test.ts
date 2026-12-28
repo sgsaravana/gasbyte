@@ -28,6 +28,8 @@ interface StreamResponse {
     transformId: string;
     mode: string;
     payloadShape: string;
+    payloadAttribute?: string | null;
+    attributeValues?: Record<string, unknown>;
     mapping: Record<string, string>;
   } | null;
   error?: string;
@@ -36,6 +38,8 @@ interface StreamResponse {
 interface DiagnosticsResponse {
   failure_kind: string;
   endpoint: string;
+  request_body: string | null;
+  request_body_truncated: boolean;
   status_code: number | null;
   status_text: string | null;
   content_type: string | null;
@@ -69,7 +73,7 @@ let destinationId: string;
 let connectionId: string;
 let mockServer: ReturnType<typeof Bun.serve>;
 let mockPort: number;
-let mockMode: "ok" | "reject" | "error" = "ok";
+let mockMode: "ok" | "reject" | "error" | "bad_shape" = "ok";
 let mockRequests: Array<{ body: unknown; headers: Record<string, string> }> = [];
 
 function json<T>(response: { body: string }): T {
@@ -140,9 +144,23 @@ function transformFullRow(row: Record<string, unknown>): Record<string, unknown>
 }
 
 function transformWrappedRow(item: Record<string, unknown>): Record<string, unknown> {
-  const attribute = Object.keys(item)[0];
-  if (!attribute) return item;
-  return { [attribute]: transformFullRow(item[attribute] as Record<string, unknown>) };
+  const payloadAttribute = Object.keys(item).find((attribute) => {
+    const value = item[attribute];
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      ("id" in value || "name" in value || "full_name" in value)
+    );
+  });
+  const result: Record<string, unknown> = {};
+  for (const [attribute, value] of Object.entries(item)) {
+    result[attribute] =
+      attribute === payloadAttribute && value !== null && typeof value === "object"
+        ? transformFullRow(value as Record<string, unknown>)
+        : value;
+  }
+  return result;
 }
 
 describe("payload transformations", () => {
@@ -170,6 +188,9 @@ describe("payload transformations", () => {
           );
         }
         if (mockMode === "reject") return new Response("rejected", { status: 400 });
+        if (mockMode === "bad_shape") {
+          return Response.json({ display_name: "only" });
+        }
         if (new URL(request.url).pathname === "/row-transform") {
           if (Array.isArray(body)) {
             return Response.json(
@@ -365,9 +386,35 @@ describe("payload transformations", () => {
     expect(failedResult.diagnostics?.retry_after).toBe("15");
     expect(failedResult.diagnostics?.retryable).toBe(true);
     expect(failedResult.diagnostics?.attempts).toBe(1);
+    expect(failedResult.diagnostics?.request_body).toBe(
+      JSON.stringify({ display_name: "Alice", amount: 5 }),
+    );
+    expect(failedResult.diagnostics?.request_body_truncated).toBe(false);
     expect(failedResult.diagnostics?.response_body).toContain("upstream failure");
     expect(failedResult.diagnostics?.response_body).not.toContain("s3cr3t-token");
     expect(failedResult.diagnostics?.response_body).toContain("[REDACTED]");
+
+    mockMode = "bad_shape";
+    const badResponseTest = await api.inject({
+      method: "POST",
+      url: `/api/transformations/${created.id}/test`,
+      headers: authHeaders(),
+      payload: { mode: "row", payload: { display_name: "Alice", amount: 5 } },
+    });
+    const badResponseResult = json<{
+      ok: boolean;
+      error: string;
+      diagnostics?: DiagnosticsResponse;
+    }>(badResponseTest);
+    expect(badResponseResult.ok).toBe(false);
+    expect(badResponseResult.error).toContain('missing attribute "amount"');
+    expect(badResponseResult.diagnostics?.failure_kind).toBe("invalid_shape");
+    expect(badResponseResult.diagnostics?.request_body).toBe(
+      JSON.stringify({ display_name: "Alice", amount: 5 }),
+    );
+    expect(badResponseResult.diagnostics?.response_body).toBe(
+      JSON.stringify({ display_name: "only" }),
+    );
     mockMode = "ok";
 
     const patched = await api.inject({
@@ -710,6 +757,121 @@ describe("payload transformations", () => {
     expect(Number(rows.rows[0]!.amount)).toBe(3);
   });
 
+  it("supports multiple row-payload attributes with column and fixed values", async () => {
+    const transform = await createTransform({
+      name: "row-metadata-transform",
+      url: `http://127.0.0.1:${mockPort}/row-transform`,
+      attributes: ["payload", "tenant", "environment", "source_amount"],
+    });
+    const missingValue = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        payloadShape: "row",
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: { name: "prod" } },
+        },
+        mapping: {},
+      },
+    });
+    expect(missingValue.statusCode).toBe(400);
+    expect(missingValue.body.error).toContain("source_amount");
+
+    const badColumn = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        payloadShape: "row",
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: { name: "prod" } },
+          source_amount: { source: "column", column: "missing" },
+        },
+        mapping: {},
+      },
+    });
+    expect(badColumn.statusCode).toBe(400);
+    expect(badColumn.body.error).toContain("not a selected");
+
+    const bound = await bindStream({
+      write: "overwrite",
+      columnRenames: { name: "full_name" },
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        payloadShape: "row",
+        payloadAttribute: "payload",
+        attributeValues: {
+          tenant: { source: "static", value: "acme" },
+          environment: { source: "static", value: { name: "prod" } },
+          source_amount: { source: "column", column: "amount" },
+        },
+        mapping: {},
+        batchSize: 2,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    expect(bound.body.transformation?.payloadAttribute).toBe("payload");
+    expect(bound.body.transformation?.attributeValues).toEqual({
+      tenant: { source: "static", value: "acme" },
+      environment: { source: "static", value: { name: "prod" } },
+      source_amount: { source: "column", column: "amount" },
+    });
+
+    await seedItems(env, 2);
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(mockRequests).toHaveLength(1);
+    const sent = mockRequests[0]!.body as Array<Record<string, unknown>>;
+    expect(sent).toHaveLength(2);
+    expect(Object.keys(sent[0]!)).toEqual(["payload", "tenant", "environment", "source_amount"]);
+    const payloadRow = sent[0]!.payload as Record<string, unknown>;
+    expect(payloadRow.full_name).toBe("item-1-0");
+    expect(sent[0]!.tenant).toBe("acme");
+    expect(sent[0]!.environment).toEqual({ name: "prod" });
+    expect(Number(sent[0]!.source_amount)).toBe(1.5);
+    const rows = await env.db.query<{ full_name: string }>(
+      "select full_name from dest.items order by id",
+    );
+    expect(rows.rows.map((row) => row.full_name)).toEqual(["ROW-item-1-0", "ROW-item-2-0"]);
+
+    const preview = await api.inject({
+      method: "POST",
+      url: `/api/connections/${connectionId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        transformation: {
+          transformId: transform.id,
+          mode: "batch",
+          payloadShape: "row",
+          payloadAttribute: "payload",
+          attributeValues: {
+            tenant: { source: "static", value: "acme" },
+            environment: { source: "static", value: { name: "prod" } },
+            source_amount: { source: "column", column: "amount" },
+          },
+          mapping: {},
+        },
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    const previewBody = json<PreviewResponse>(preview);
+    expect(previewBody.ok).toBe(true);
+    const previewItem = (previewBody.request_payload as Array<Record<string, unknown>>)[0]!;
+    expect(previewItem.tenant).toBe("acme");
+    expect(previewItem.environment).toEqual({ name: "prod" });
+    expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
+  });
+
   it("previews a transformation using a random source record without writing to destination", async () => {
     const transform = await createTransform({
       name: "row-preview",
@@ -825,6 +987,8 @@ describe("payload transformations", () => {
     expect(failedPreviewBody.status_code).toBe(500);
     expect(failedPreviewBody.diagnostics?.status_code).toBe(500);
     expect(failedPreviewBody.diagnostics?.request_id).toBe("req-test-500");
+    expect(failedPreviewBody.diagnostics?.request_body).toContain('"row"');
+    expect(failedPreviewBody.diagnostics?.request_body_truncated).toBe(false);
     expect(failedPreviewBody.diagnostics?.response_body).toContain("upstream failure");
     expect(failedPreviewBody.diagnostics?.response_body).not.toContain("s3cr3t-token");
     mockMode = "ok";

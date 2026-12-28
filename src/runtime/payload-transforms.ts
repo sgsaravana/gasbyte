@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import type { PayloadTransformRow, StreamTransformationRow } from "../db/payload-transform-repo.ts";
 import {
-  rowPayloadAttribute,
+  resolveRowPayloadAttribute,
   validateTransformRequestShape,
   validateTransformResponseShape,
   validateTransformRowResponseShape,
+  type TransformAttributeValue,
   type TransformMode,
   type TransformPayloadShape,
 } from "../core/payload-transforms.ts";
@@ -16,7 +17,15 @@ import { mapLimit } from "./concurrency.ts";
 
 export type TransformBindingConfig = Pick<
   StreamTransformationRow,
-  "transform_id" | "mode" | "payload_shape" | "mapping" | "batch_size" | "max_bytes" | "concurrency"
+  | "transform_id"
+  | "mode"
+  | "payload_shape"
+  | "payload_attribute"
+  | "attribute_values"
+  | "mapping"
+  | "batch_size"
+  | "max_bytes"
+  | "concurrency"
 >;
 
 export interface TransformRuntime {
@@ -51,11 +60,14 @@ export type TransformFailureKind =
   | "timeout"
   | "network"
   | "invalid_response"
+  | "invalid_shape"
   | "blocked";
 
 export interface TransformFailureDiagnostics {
   failureKind: TransformFailureKind;
   endpoint: string;
+  requestBody: string | null;
+  requestBodyTruncated: boolean;
   statusCode: number | null;
   statusText: string | null;
   contentType: string | null;
@@ -207,11 +219,11 @@ export function resolveTransformHeaders(
   return out;
 }
 
-function idempotencyKey(transformId: string, payload: JsonObject | JsonObject[]): string {
+function idempotencyKey(transformId: string, serializedPayload: string): string {
   return createHash("sha256")
     .update(transformId)
     .update("\n")
-    .update(JSON.stringify(payload))
+    .update(serializedPayload)
     .digest("hex");
 }
 
@@ -318,6 +330,8 @@ function attemptDiagnostics(
   return {
     failureKind: "http",
     endpoint,
+    requestBody: null,
+    requestBodyTruncated: false,
     statusCode: null,
     statusText: null,
     contentType: null,
@@ -360,6 +374,8 @@ async function attemptTransform(
     };
   }
   const endpoint = transformEndpoint(url);
+  const serializedPayload = JSON.stringify(payload);
+  const boundedRequest = truncateText(serializedPayload);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(resolvedHeaders)) {
     const lower = name.toLowerCase();
@@ -368,7 +384,7 @@ async function attemptTransform(
   headers["content-type"] = "application/json";
   headers.accept = "application/json";
   if (definition.idempotency_header) {
-    headers[definition.idempotency_header] = idempotencyKey(definition.id, payload);
+    headers[definition.idempotency_header] = idempotencyKey(definition.id, serializedPayload);
   }
   const timeout = AbortSignal.timeout(definition.timeout_ms);
   const signal = AbortSignal.any([options.signal, timeout]);
@@ -376,7 +392,7 @@ async function attemptTransform(
     const response = await fetchImpl(url.toString(), {
       method: "POST",
       headers,
-      body: JSON.stringify(payload),
+      body: serializedPayload,
       redirect: "manual",
       signal,
     });
@@ -394,6 +410,8 @@ async function attemptTransform(
             `transformation "${definition.name}" returned a non-JSON response`,
             attemptDiagnostics(endpoint, started, {
               failureKind: "invalid_response",
+              requestBody: boundedRequest.text,
+              requestBodyTruncated: boundedRequest.truncated,
               statusCode: response.status,
               statusText: response.statusText || null,
               contentType: response.headers.get("content-type"),
@@ -417,6 +435,8 @@ async function attemptTransform(
     const retryable = isRetryableStatus(response.status);
     const diagnostics = attemptDiagnostics(endpoint, started, {
       failureKind: "http",
+      requestBody: boundedRequest.text,
+      requestBodyTruncated: boundedRequest.truncated,
       statusCode: response.status,
       statusText: response.statusText || null,
       contentType: response.headers.get("content-type"),
@@ -452,6 +472,8 @@ async function attemptTransform(
       message: failureMessage(error),
       diagnostics: attemptDiagnostics(endpoint, started, {
         failureKind: timedOut ? "timeout" : "network",
+        requestBody: boundedRequest.text,
+        requestBodyTruncated: boundedRequest.truncated,
         retryable: true,
         cause: failureMessage(error),
       }),
@@ -511,9 +533,35 @@ function buildPayload(
   attributes: string[],
   mapping: Record<string, string>,
   payloadShape: TransformPayloadShape,
+  payloadAttribute: string | null | undefined,
+  attributeValues: Record<string, TransformAttributeValue>,
 ): JsonObject | null {
   if (payloadShape === "row") {
-    return Object.keys(data).length > 0 ? { [rowPayloadAttribute(attributes)]: data } : null;
+    if (Object.keys(data).length === 0) return null;
+    const rowAttribute = resolveRowPayloadAttribute(attributes, payloadAttribute);
+    const payload: JsonObject = { [rowAttribute]: data };
+    for (const attribute of attributes) {
+      if (attribute === rowAttribute) continue;
+      const spec = attributeValues[attribute];
+      if (!spec) {
+        throw new ConnectorError(
+          "config",
+          `binding is missing a value for transformation attribute "${attribute}"`,
+        );
+      }
+      if (spec.source === "column") {
+        const value = data[spec.column];
+        payload[attribute] = (value === undefined ? null : value) as JsonValue;
+      } else if (spec.source === "static") {
+        payload[attribute] = spec.value as JsonValue;
+      } else {
+        throw new ConnectorError(
+          "config",
+          `value for attribute "${attribute}" must be a bound column or a fixed JSON value`,
+        );
+      }
+    }
+    return payload;
   }
   const payload: JsonObject = {};
   let hasValue = false;
@@ -549,9 +597,11 @@ function writeBackData(
   payloadShape: TransformPayloadShape,
   attributes: string[],
   mapping: Record<string, string>,
+  payloadAttribute: string | null | undefined,
 ): JsonObject {
   if (payloadShape === "row") {
-    return { ...(response[rowPayloadAttribute(attributes)] as JsonObject) };
+    const rowAttribute = resolveRowPayloadAttribute(attributes, payloadAttribute);
+    return { ...(response[rowAttribute] as JsonObject) };
   }
   const next: JsonObject = { ...data };
   for (const attribute of attributes) {
@@ -564,6 +614,38 @@ function writeBackData(
 interface PayloadSlot {
   index: number;
   payload: JsonObject;
+}
+
+function responseShapeError(
+  definition: PayloadTransformRow,
+  request: JsonObject | JsonObject[],
+  result: { statusCode: number; body: unknown; durationMs: number },
+  error: unknown,
+): TransformRequestError {
+  const boundedRequest = truncateText(JSON.stringify(request) ?? "");
+  const boundedResponse = truncateText(JSON.stringify(result.body) ?? "");
+  return new TransformRequestError(
+    "config",
+    error instanceof Error ? error.message : String(error),
+    {
+      failureKind: "invalid_shape",
+      endpoint: transformEndpoint(definition.url),
+      requestBody: boundedRequest.text,
+      requestBodyTruncated: boundedRequest.truncated,
+      statusCode: result.statusCode,
+      statusText: null,
+      contentType: null,
+      responseBody: boundedResponse.text.length > 0 ? boundedResponse.text : null,
+      responseBodyTruncated: boundedResponse.truncated,
+      requestId: null,
+      retryAfter: null,
+      retryable: false,
+      attempts: 1,
+      durationMs: result.durationMs,
+      cause: null,
+    },
+    { retryable: false },
+  );
 }
 
 function chunkPayloads(
@@ -613,10 +695,18 @@ export async function applyRecordTransformation(
   const payloadShape = binding.payload_shape ?? "mapped";
   const resolvedHeaders = ctx.resolvedHeaders ?? resolveTransformHeaders(definition, ctx.lookup);
   const slots: PayloadSlot[] = [];
+  const attributeValues = binding.attribute_values ?? {};
   records.forEach((record, index) => {
     // Delete markers carry only key metadata and must not be sent to the external API.
     if (record.meta?.deleted === true) return;
-    const payload = buildPayload(record.data, definition.attributes, binding.mapping, payloadShape);
+    const payload = buildPayload(
+      record.data,
+      definition.attributes,
+      binding.mapping,
+      payloadShape,
+      binding.payload_attribute,
+      attributeValues,
+    );
     if (payload) slots.push({ index, payload });
   });
   if (slots.length === 0) return records;
@@ -632,6 +722,7 @@ export async function applyRecordTransformation(
         payloadShape,
         definition.attributes,
         binding.mapping,
+        binding.payload_attribute,
       ),
     };
   };
@@ -644,7 +735,11 @@ export async function applyRecordTransformation(
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
-      validateBindingResponse(binding, "batch", result.body, payloads, definition);
+      try {
+        validateBindingResponse(binding, "batch", result.body, payloads, definition);
+      } catch (error) {
+        throw responseShapeError(definition, payloads, result, error);
+      }
       const rows = result.body as JsonObject[];
       chunk.forEach((slot, index) => writeBack(slot, rows[index]!));
     }
@@ -658,7 +753,11 @@ export async function applyRecordTransformation(
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
-      validateBindingResponse(binding, "row", result.body, [slot.payload], definition);
+      try {
+        validateBindingResponse(binding, "row", result.body, [slot.payload], definition);
+      } catch (error) {
+        throw responseShapeError(definition, slot.payload, result, error);
+      }
       writeBack(slot, result.body as JsonObject);
     });
   }
@@ -692,7 +791,14 @@ export async function previewTransformRecord(
     );
   }
   const payloadShape = binding.payload_shape ?? "mapped";
-  const payload = buildPayload(data, definition.attributes, binding.mapping, payloadShape);
+  const payload = buildPayload(
+    data,
+    definition.attributes,
+    binding.mapping,
+    payloadShape,
+    binding.payload_attribute,
+    binding.attribute_values ?? {},
+  );
   if (!payload) {
     return {
       skipped: true,
@@ -711,14 +817,25 @@ export async function previewTransformRecord(
     attempts: 1,
     skipLimits: true,
   });
-  validateBindingResponse(binding, binding.mode, result.body, [payload], definition);
+  try {
+    validateBindingResponse(binding, binding.mode, result.body, [payload], definition);
+  } catch (error) {
+    throw responseShapeError(definition, request, result, error);
+  }
   const responseItem =
     binding.mode === "batch" ? (result.body as JsonObject[])[0]! : (result.body as JsonObject);
   return {
     skipped: false,
     payload: request,
     response: result.body as JsonValue,
-    data: writeBackData(data, responseItem, payloadShape, definition.attributes, binding.mapping),
+    data: writeBackData(
+      data,
+      responseItem,
+      payloadShape,
+      definition.attributes,
+      binding.mapping,
+      binding.payload_attribute,
+    ),
     statusCode: result.statusCode,
     durationMs: result.durationMs,
   };
@@ -734,13 +851,18 @@ export async function testTransformPayload(
   const resolvedHeaders = resolveTransformHeaders(definition, ctx.lookup);
   const signal = ctx.signal ?? new AbortController().signal;
   const items = mode === "batch" ? (payload as JsonObject[]) : [payload as JsonObject];
-  const result = await postTransform(definition, mode === "batch" ? items : items[0]!, resolvedHeaders, {
+  const request = mode === "batch" ? items : items[0]!;
+  const result = await postTransform(definition, request, resolvedHeaders, {
     signal,
     ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
     attempts: 1,
     skipLimits: true,
   });
-  validateTransformResponseShape(mode, result.body, items, definition.attributes, definition.name);
+  try {
+    validateTransformResponseShape(mode, result.body, items, definition.attributes, definition.name);
+  } catch (error) {
+    throw responseShapeError(definition, request, result, error);
+  }
   return {
     statusCode: result.statusCode,
     response: JSON.parse(JSON.stringify(result.body)) as JsonValue,

@@ -172,8 +172,9 @@ semantics, and first-class operator controls.
   per-minute rate limit, idempotency header, and private-network policy.
 - Bind at most one transformation per stream from the column configuration. Payloads are either a
   mapped-attributes JSON object (each declared attribute mapped to a selected destination column) or
-  the entire destination row as a JSON object assigned to the transformation's single input
-  attribute; choose per-row sequential, per-row parallel, or per-batch execution with configurable
+  the entire destination row assigned to one selected input attribute while every other declared
+  attribute is configured as a dynamic destination column or a fixed manual JSON value; choose
+  per-row sequential, per-row parallel, or per-batch execution with configurable
   row and byte chunk limits.
 - Send the configured payload as a JSON object (per row) or a JSON array of objects (per batch)
   and require responses with the same wrapper keys, row keys, and row count; write returned values
@@ -186,7 +187,8 @@ semantics, and first-class operator controls.
 - Retry retryable HTTP statuses and timeouts with backoff and `Retry-After`, fail fast on
   non-retryable errors, send deterministic idempotency keys, and never log request or response bodies.
 - Provide a synchronous test endpoint with sample payloads and a dedicated web navigation section;
-  inline TypeScript script transformations are deferred to phase 2.
+  failures include redacted outgoing request and incoming response diagnostics in the UI. Inline
+  TypeScript script transformations are deferred to phase 2.
 
 ## 7. Non-functional requirements
 
