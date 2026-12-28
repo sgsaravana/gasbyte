@@ -198,7 +198,8 @@ export function TransformationEditor(props: {
               />
               <span className="field-hint">
                 Payload keys declared by this transformation for mapped-attribute bindings. Entire-row
-                bindings send the selected destination columns directly and ignore these attributes.
+                bindings require exactly one input attribute and send the full row object under that
+                attribute name.
               </span>
             </label>
             <label className="config-field sm:col-span-2">

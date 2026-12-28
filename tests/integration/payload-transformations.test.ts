@@ -139,6 +139,12 @@ function transformFullRow(row: Record<string, unknown>): Record<string, unknown>
   };
 }
 
+function transformWrappedRow(item: Record<string, unknown>): Record<string, unknown> {
+  const attribute = Object.keys(item)[0];
+  if (!attribute) return item;
+  return { [attribute]: transformFullRow(item[attribute] as Record<string, unknown>) };
+}
+
 describe("payload transformations", () => {
   beforeAll(async () => {
     mockServer = Bun.serve({
@@ -166,9 +172,11 @@ describe("payload transformations", () => {
         if (mockMode === "reject") return new Response("rejected", { status: 400 });
         if (new URL(request.url).pathname === "/row-transform") {
           if (Array.isArray(body)) {
-            return Response.json(body.map((row) => transformFullRow(row as Record<string, unknown>)));
+            return Response.json(
+              body.map((item) => transformWrappedRow(item as Record<string, unknown>)),
+            );
           }
-          return Response.json(transformFullRow(body as Record<string, unknown>));
+          return Response.json(transformWrappedRow(body as Record<string, unknown>));
         }
         if (Array.isArray(body)) {
           return Response.json(body.map((row) => transformRow(row as Record<string, unknown>)));
@@ -675,13 +683,20 @@ describe("payload transformations", () => {
     );
     expect(result.status).toBe("succeeded");
     expect(mockRequests).toHaveLength(2);
-    const firstBatch = mockRequests[0]!.body as Array<Record<string, unknown>>;
-    const secondBatch = mockRequests[1]!.body as Array<Record<string, unknown>>;
+    const firstBatch = mockRequests[0]!.body as Array<{
+      row: Record<string, unknown>;
+    }>;
+    const secondBatch = mockRequests[1]!.body as Array<{
+      row: Record<string, unknown>;
+    }>;
     expect(firstBatch).toHaveLength(2);
     expect(secondBatch).toHaveLength(1);
-    expect(firstBatch.map((row) => row.full_name)).toEqual(["item-1-0", "item-2-0"]);
-    expect(Object.keys(firstBatch[0]!).sort()).toEqual(["amount", "full_name", "id"]);
-    expect(Number(firstBatch[0]!.amount)).toBe(1.5);
+    expect(Object.keys(firstBatch[0]!)).toEqual(["row"]);
+    expect(Object.keys(secondBatch[0]!)).toEqual(["row"]);
+    const firstRow = firstBatch[0]!.row;
+    expect(firstBatch.map((item) => item.row.full_name)).toEqual(["item-1-0", "item-2-0"]);
+    expect(Object.keys(firstRow).sort()).toEqual(["amount", "full_name", "id"]);
+    expect(Number(firstRow.amount)).toBe(1.5);
 
     const rows = await env.db.query<{ id: string; full_name: string; amount: string }>(
       "select id::text as id, full_name, amount::text as amount from dest.items order by id",
@@ -730,7 +745,9 @@ describe("payload transformations", () => {
     expect(body.status_code).toBe(200);
     expect(body.source_record?.name).toMatch(/^item-\d+-0$/);
     expect(Array.isArray(body.request_payload)).toBe(true);
-    const sentRow = (body.request_payload as Array<Record<string, unknown>>)[0]!;
+    const wrapped = (body.request_payload as Array<{ row: Record<string, unknown> }>)[0]!;
+    expect(Object.keys(wrapped)).toEqual(["row"]);
+    const sentRow = wrapped.row;
     expect(Object.keys(sentRow).sort()).toEqual(["amount", "full_name", "id"]);
     expect(String(sentRow.full_name)).toMatch(/^item-\d+-0$/);
     expect(body.destination_record?.full_name).toBe(`ROW-${String(sentRow.full_name)}`);

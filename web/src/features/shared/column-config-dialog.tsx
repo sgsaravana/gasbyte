@@ -126,6 +126,8 @@ export function ColumnConfigDialog(props: {
       if (new Set(columns).size !== columns.length) {
         return "Two attributes map to the same destination column";
       }
+    } else if (selectedTransform.attributes.length !== 1) {
+      return "Entire-row payloads require a transformation with exactly one input attribute";
     }
     if (transformMode === "batch") {
       const rows = Number(batchSize);
@@ -473,13 +475,20 @@ export function ColumnConfigDialog(props: {
                     </div>
                   ) : (
                     <div className="rounded-md border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground sm:col-span-2">
-                      The payload uses the whole destination row:{" "}
+                      The whole destination row{" "}
                       <span className="font-mono text-foreground">
-                        {destinationColumns.join(", ") || "(no columns)"}
+                        [{destinationColumns.join(", ") || "(no columns)"}]
+                      </span>{" "}
+                      is sent under the transformation input attribute{" "}
+                      <span className="font-mono text-foreground">
+                        {selectedTransform.attributes[0] ?? "(none)"}
                       </span>
-                      . Per-row modes send one JSON object; per-batch sends an array of row objects covering
-                      the batch. Returned values must have the same keys and row count and become the
-                      destination row.
+                      . Per-row modes send one{" "}
+                      <span className="font-mono text-foreground">
+                        {"{"} {selectedTransform.attributes[0] ?? "attribute"}: {"{"}...row {"}"} {"}"}
+                      </span>{" "}
+                      object; per-batch sends an array of those objects. The response must mirror the same
+                      wrappers and row keys and becomes the destination row.
                     </div>
                   )}
                 </>

@@ -335,7 +335,7 @@
   }
 
   .config-field {
-    @apply grid gap-1.5;
+    @apply grid content-start gap-1.5;
   }
 
   .field-label {
