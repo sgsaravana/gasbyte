@@ -1,10 +1,20 @@
 import type { TransformationDiagnostics } from "../../api.ts";
 
+function formatDiagnosticBody(text: string | null): string {
+  if (!text) return "";
+  try {
+    return JSON.stringify(JSON.parse(text), null, 2);
+  } catch {
+    return text;
+  }
+}
+
 const FAILURE_LABELS: Record<string, string> = {
   http: "HTTP error response",
   timeout: "Request timed out",
   network: "Network request failed",
   invalid_response: "Response was not JSON",
+  invalid_shape: "Response shape did not match the request",
   blocked: "Blocked outbound target",
 };
 
@@ -59,13 +69,23 @@ export function TransformationDiagnosticsPanel(props: { diagnostics: Transformat
           </>
         ) : null}
       </dl>
+      {d.request_body !== null && d.request_body !== "" ? (
+        <div>
+          <div className="mb-1 font-medium">
+            Outgoing request body{d.request_body_truncated ? " (truncated)" : ""}
+          </div>
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-background p-2 font-mono">
+            {formatDiagnosticBody(d.request_body)}
+          </pre>
+        </div>
+      ) : null}
       {d.response_body !== null && d.response_body !== "" ? (
         <div>
           <div className="mb-1 font-medium">
             Response body{d.response_body_truncated ? " (truncated)" : ""}
           </div>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-background p-2 font-mono">
-            {d.response_body}
+            {formatDiagnosticBody(d.response_body)}
           </pre>
         </div>
       ) : null}

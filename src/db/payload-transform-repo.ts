@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
-import type { TransformMode, TransformPayloadShape } from "../core/payload-transforms.ts";
+import type {
+  TransformAttributeValue,
+  TransformMode,
+  TransformPayloadShape,
+} from "../core/payload-transforms.ts";
 import {
   DEFAULT_IDEMPOTENCY_HEADER,
   DEFAULT_TRANSFORM_BATCH_SIZE,
@@ -39,6 +43,8 @@ export interface StreamTransformationRow {
   transform_id: string;
   mode: TransformMode;
   payload_shape: TransformPayloadShape;
+  payload_attribute: string | null;
+  attribute_values: Record<string, TransformAttributeValue>;
   mapping: Record<string, string>;
   batch_size: number;
   max_bytes: number;
@@ -51,6 +57,8 @@ export interface StreamTransformationView {
   transformId: string;
   mode: TransformMode;
   payloadShape: TransformPayloadShape;
+  payloadAttribute: string | null;
+  attributeValues: Record<string, TransformAttributeValue>;
   mapping: Record<string, string>;
   batchSize: number;
   maxBytes: number;
@@ -62,6 +70,8 @@ export function streamTransformationView(row: StreamTransformationRow): StreamTr
     transformId: row.transform_id,
     mode: row.mode,
     payloadShape: row.payload_shape,
+    payloadAttribute: row.payload_attribute ?? null,
+    attributeValues: row.attribute_values ?? {},
     mapping: row.mapping,
     batchSize: row.batch_size,
     maxBytes: row.max_bytes,
@@ -261,6 +271,8 @@ export interface SetStreamTransformationInput {
   transformId: string;
   mode: TransformMode;
   payloadShape?: TransformPayloadShape;
+  payloadAttribute?: string | null;
+  attributeValues?: Record<string, TransformAttributeValue>;
   mapping: Record<string, string>;
   batchSize?: number;
   maxBytes?: number;
@@ -276,12 +288,15 @@ export async function setStreamTransformation(
 ): Promise<StreamTransformationRow> {
   const row = await db.query<StreamTransformationRow>(
     `insert into stream_transformations
-       (connection_id, namespace, stream, transform_id, mode, payload_shape, mapping, batch_size, max_bytes, concurrency)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       (connection_id, namespace, stream, transform_id, mode, payload_shape, payload_attribute,
+        attribute_values, mapping, batch_size, max_bytes, concurrency)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      on conflict (connection_id, namespace, stream) do update set
        transform_id = excluded.transform_id,
        mode = excluded.mode,
        payload_shape = excluded.payload_shape,
+       payload_attribute = excluded.payload_attribute,
+       attribute_values = excluded.attribute_values,
        mapping = excluded.mapping,
        batch_size = excluded.batch_size,
        max_bytes = excluded.max_bytes,
@@ -295,6 +310,8 @@ export async function setStreamTransformation(
       input.transformId,
       input.mode,
       input.payloadShape ?? "mapped",
+      input.payloadAttribute ?? null,
+      JSON.stringify(input.attributeValues ?? {}),
       input.mapping,
       input.batchSize ?? DEFAULT_TRANSFORM_BATCH_SIZE,
       input.maxBytes ?? DEFAULT_TRANSFORM_MAX_BYTES,

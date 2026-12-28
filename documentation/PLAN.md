@@ -58,8 +58,9 @@ The core invariants across all phases:
   Transformations page, with declared input attributes, secret-referenced headers, SSRF policy,
   timeouts, retries, process-wide concurrency and optional rate limits, idempotency keys, and a
   synchronous test endpoint. A stream binds one transformation with either mapped destination
-  columns or an entire-row JSON object payload wrapped under the transformation's single input
-  attribute (arrays of those objects for batch), and one of three modes (per-row sequential,
+  columns or an entire-row JSON object payload wrapped under one selected input attribute while
+  other declared attributes receive dynamic destination-column values or fixed JSON values (arrays
+  of those objects for batch), and one of three modes (per-row sequential,
   per-row parallel, or per-batch with row/byte chunking). Responses must
   mirror request keys and row count; the engine rewrites mapped columns or replaces the destination
   row before PII hashing and destination writes, fails closed on transform errors, and skips delete

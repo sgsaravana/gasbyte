@@ -9,6 +9,7 @@ import {
   type StreamConfigRow,
   type StreamTransformationBinding,
   type TransformationPreviewResult,
+  type TransformAttributeValue,
 } from "../../api.ts";
 import { SelectField } from "../../components/select-field.tsx";
 import { Button } from "../../components/ui/button.tsx";
@@ -17,6 +18,58 @@ import { Input } from "../../components/ui/input.tsx";
 import { columnRenamesForSelection, validateColumnMapping } from "../../stream-validation.ts";
 import type { ColumnSelection } from "./stream-selection.ts";
 import { TransformationDiagnosticsPanel } from "./transformation-diagnostics.tsx";
+
+interface AttributeValueDraft {
+  source: "column" | "static";
+  column: string;
+  staticText: string;
+}
+
+function attributeDraftFromValue(
+  attribute: string,
+  value: TransformAttributeValue | undefined,
+  destinationColumns: string[],
+): AttributeValueDraft {
+  if (value?.source === "static") {
+    return { source: "static", column: "", staticText: JSON.stringify(value.value) };
+  }
+  if (value?.source === "column") {
+    return { source: "column", column: value.column, staticText: "" };
+  }
+  return {
+    source: "column",
+    column: destinationColumns.includes(attribute) ? attribute : "",
+    staticText: "",
+  };
+}
+
+function parseAttributeValueDrafts(
+  attributes: string[],
+  payloadAttribute: string,
+  drafts: Record<string, AttributeValueDraft>,
+): Record<string, TransformAttributeValue> | null {
+  const values: Record<string, TransformAttributeValue> = {};
+  for (const attribute of attributes) {
+    if (attribute === payloadAttribute) continue;
+    const draft = drafts[attribute];
+    if (!draft) return null;
+    if (draft.source === "column") {
+      if (!draft.column) return null;
+      values[attribute] = { source: "column", column: draft.column };
+      continue;
+    }
+    const text = draft.staticText.trim();
+    if (!text) return null;
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed === undefined) return null;
+      values[attribute] = { source: "static", value: parsed };
+    } catch {
+      return null;
+    }
+  }
+  return values;
+}
 
 export function ColumnConfigDialog(props: {
   namespace: string;
@@ -55,6 +108,18 @@ export function ColumnConfigDialog(props: {
   );
   const [payloadShape, setPayloadShape] = useState<PayloadTransformShape>(
     props.transformation?.payloadShape ?? "mapped",
+  );
+  const [payloadAttribute, setPayloadAttribute] = useState(
+    props.transformation?.payloadAttribute ?? "",
+  );
+  const [attributeValueDrafts, setAttributeValueDrafts] = useState<Record<string, AttributeValueDraft>>(
+    () =>
+      Object.fromEntries(
+        Object.entries(props.transformation?.attributeValues ?? {}).map(([attribute, value]) => [
+          attribute,
+          attributeDraftFromValue(attribute, value, []),
+        ]),
+      ),
   );
   const [attributeMapping, setAttributeMapping] = useState<Record<string, string>>(
     props.transformation?.mapping ?? {},
@@ -110,6 +175,33 @@ export function ColumnConfigDialog(props: {
     [selectedColumnsForSync, columnNames],
   );
   const selectedTransform = transformations.find((entry) => entry.id === transformId);
+  useEffect(() => {
+    if (!selectedTransform) return;
+    const attributes = selectedTransform.attributes;
+    setPayloadAttribute((current) => {
+      if (current && attributes.includes(current)) return current;
+      return attributes.length === 1 ? attributes[0]! : "";
+    });
+    setAttributeValueDrafts((previous) => {
+      const next: Record<string, AttributeValueDraft> = {};
+      let changed = false;
+      let attributesChanged = false;
+      for (const attribute of attributes) {
+        const existing = previous[attribute];
+        if (existing) {
+          next[attribute] = existing;
+        } else {
+          next[attribute] = attributeDraftFromValue(attribute, undefined, destinationColumns);
+          changed = true;
+        }
+      }
+      if (Object.keys(previous).some((attribute) => !attributes.includes(attribute))) {
+        attributesChanged = true;
+      }
+      if (!changed && !attributesChanged) return previous;
+      return next;
+    });
+  }, [selectedTransform?.id]);
   const transformationError = useMemo(() => {
     if (transformLoadError) return transformLoadError;
     if (!transformId) return null;
@@ -126,8 +218,34 @@ export function ColumnConfigDialog(props: {
       if (new Set(columns).size !== columns.length) {
         return "Two attributes map to the same destination column";
       }
-    } else if (selectedTransform.attributes.length !== 1) {
-      return "Entire-row payloads require a transformation with exactly one input attribute";
+    } else {
+      const resolvedPayloadAttribute =
+        payloadAttribute || (selectedTransform.attributes.length === 1 ? selectedTransform.attributes[0]! : "");
+      if (!resolvedPayloadAttribute) {
+        return "Select which input attribute should hold the payload row object";
+      }
+      if (!selectedTransform.attributes.includes(resolvedPayloadAttribute)) {
+        return `Payload attribute "${resolvedPayloadAttribute}" is not declared on the transformation`;
+      }
+      for (const attribute of selectedTransform.attributes) {
+        if (attribute === resolvedPayloadAttribute) continue;
+        const draft = attributeValueDrafts[attribute];
+        if (!draft) return `Configure a value for input attribute "${attribute}"`;
+        if (draft.source === "column") {
+          if (!draft.column) return `Choose a dynamic column for attribute "${attribute}"`;
+          if (!destinationColumns.includes(draft.column)) {
+            return `Column "${draft.column}" for "${attribute}" is not selected or was renamed`;
+          }
+        } else {
+          const text = draft.staticText.trim();
+          if (!text) return `Enter a JSON value for attribute "${attribute}"`;
+          try {
+            JSON.parse(text);
+          } catch {
+            return `Value for attribute "${attribute}" must be valid JSON (quote strings, e.g. "prod")`;
+          }
+        }
+      }
     }
     if (transformMode === "batch") {
       const rows = Number(batchSize);
@@ -144,10 +262,12 @@ export function ColumnConfigDialog(props: {
     return null;
   }, [
     attributeMapping,
+    attributeValueDrafts,
     batchSize,
     concurrency,
     destinationColumns,
     maxBytes,
+    payloadAttribute,
     payloadShape,
     selectedTransform,
     transformId,
@@ -186,10 +306,22 @@ export function ColumnConfigDialog(props: {
   };
   const currentTransformation = (): StreamTransformationBinding | null => {
     if (!transformId || !selectedTransform) return null;
+    const resolvedPayloadAttribute =
+      payloadAttribute || (selectedTransform.attributes.length === 1 ? selectedTransform.attributes[0]! : "");
+    const attributeValues =
+      payloadShape === "row" && resolvedPayloadAttribute
+        ? parseAttributeValueDrafts(
+            selectedTransform.attributes,
+            resolvedPayloadAttribute,
+            attributeValueDrafts,
+          )
+        : {};
     return {
       transformId,
       mode: transformMode,
       payloadShape,
+      payloadAttribute: payloadShape === "row" ? resolvedPayloadAttribute || null : null,
+      attributeValues: attributeValues ?? {},
       mapping:
         payloadShape === "row"
           ? {}
@@ -372,8 +504,9 @@ export function ColumnConfigDialog(props: {
             <div className="mb-1 text-sm font-medium">Transformation (optional)</div>
             <p className="mb-3 text-xs leading-5 text-muted-foreground">
               POST data to an external API before writing to the destination. Use mapped attributes for
-              a JSON object with the declared payload keys, or the entire row as a JSON object (an
-              array of row objects in batch mode). Responses must mirror the request keys and row count.
+              a JSON object with the declared payload keys, or assign the entire row to one declared
+              attribute and fill other attributes from dynamic columns or fixed values (arrays use one
+              object per row in batch mode). Responses must mirror the request keys and row count.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="config-field sm:col-span-2">
@@ -474,21 +607,122 @@ export function ColumnConfigDialog(props: {
                       </div>
                     </div>
                   ) : (
-                    <div className="rounded-md border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground sm:col-span-2">
-                      The whole destination row{" "}
-                      <span className="font-mono text-foreground">
-                        [{destinationColumns.join(", ") || "(no columns)"}]
-                      </span>{" "}
-                      is sent under the transformation input attribute{" "}
-                      <span className="font-mono text-foreground">
-                        {selectedTransform.attributes[0] ?? "(none)"}
-                      </span>
-                      . Per-row modes send one{" "}
-                      <span className="font-mono text-foreground">
-                        {"{"} {selectedTransform.attributes[0] ?? "attribute"}: {"{"}...row {"}"} {"}"}
-                      </span>{" "}
-                      object; per-batch sends an array of those objects. The response must mirror the same
-                      wrappers and row keys and becomes the destination row.
+                    <div className="space-y-3 sm:col-span-2">
+                      <div className="rounded-md border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
+                        The whole destination row{" "}
+                        <span className="font-mono text-foreground">
+                          [{destinationColumns.join(", ") || "(no columns)"}]
+                        </span>{" "}
+                        is assigned to one declared input attribute. Other input attributes are sent
+                        alongside it from a dynamic row column or a fixed manual JSON value. Responses
+                        must mirror the same keys.
+                      </div>
+                      <label className="config-field">
+                        <span className="field-label">Payload row attribute</span>
+                        <SelectField
+                          value={payloadAttribute}
+                          onValueChange={setPayloadAttribute}
+                          disabled={props.busy}
+                          placeholder="Select input attribute"
+                          options={selectedTransform.attributes.map((attribute) => ({
+                            value: attribute,
+                            label: attribute,
+                          }))}
+                        />
+                      </label>
+                      {selectedTransform.attributes.some(
+                        (attribute) =>
+                          attribute !==
+                          (payloadAttribute ||
+                            (selectedTransform.attributes.length === 1
+                              ? selectedTransform.attributes[0]
+                              : "")),
+                      ) ? (
+                        <div>
+                          <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                            Other input attributes
+                          </div>
+                          <div className="space-y-2">
+                            {selectedTransform.attributes
+                              .filter(
+                                (attribute) =>
+                                  attribute !==
+                                  (payloadAttribute ||
+                                    (selectedTransform.attributes.length === 1
+                                      ? selectedTransform.attributes[0]
+                                      : "")),
+                              )
+                              .map((attribute) => {
+                                const draft =
+                                  attributeValueDrafts[attribute] ??
+                                  attributeDraftFromValue(attribute, undefined, destinationColumns);
+                                return (
+                                  <div
+                                    key={attribute}
+                                    className="grid items-start gap-2 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,0.9fr)_minmax(0,1.3fr)]"
+                                  >
+                                    <span className="truncate pt-2 font-mono text-sm">{attribute}</span>
+                                    <SelectField
+                                      value={draft.source}
+                                      disabled={props.busy}
+                                      onValueChange={(value) =>
+                                        setAttributeValueDrafts((previous) => ({
+                                          ...previous,
+                                          [attribute]: {
+                                            ...draft,
+                                            source: value as AttributeValueDraft["source"],
+                                          },
+                                        }))
+                                      }
+                                      options={[
+                                        { value: "column", label: "Dynamic from row column" },
+                                        { value: "static", label: "Manual fixed value" },
+                                      ]}
+                                    />
+                                    {draft.source === "column" ? (
+                                      <SelectField
+                                        value={draft.column}
+                                        disabled={props.busy}
+                                        placeholder="Select column"
+                                        onValueChange={(value) =>
+                                          setAttributeValueDrafts((previous) => ({
+                                            ...previous,
+                                            [attribute]: { ...draft, column: value },
+                                          }))
+                                        }
+                                        options={destinationColumns.map((column) => ({
+                                          value: column,
+                                          label: column,
+                                        }))}
+                                      />
+                                    ) : (
+                                      <Input
+                                        value={draft.staticText}
+                                        disabled={props.busy}
+                                        className="font-mono text-sm"
+                                        placeholder={'"constant" or {"key":"value"}'}
+                                        aria-label={`Fixed JSON value for ${attribute}`}
+                                        onChange={(event) =>
+                                          setAttributeValueDrafts((previous) => ({
+                                            ...previous,
+                                            [attribute]: {
+                                              ...draft,
+                                              staticText: event.target.value,
+                                            },
+                                          }))
+                                        }
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })}
+                          </div>
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Dynamic sends the selected column value per record. Manual sends a fixed JSON
+                            value (strings must be quoted, e.g. <code>"prod"</code>).
+                          </p>
+                        </div>
+                      ) : null}
                     </div>
                   )}
                 </>

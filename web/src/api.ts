@@ -432,10 +432,24 @@ export interface PayloadTransform {
   used_by?: number;
 }
 
+export interface TransformColumnAttributeValue {
+  source: "column";
+  column: string;
+}
+export interface TransformStaticAttributeValue {
+  source: "static";
+  value: unknown;
+}
+export type TransformAttributeValue =
+  | TransformColumnAttributeValue
+  | TransformStaticAttributeValue;
+
 export interface StreamTransformationBinding {
   transformId: string;
   mode: PayloadTransformMode;
   payloadShape: PayloadTransformShape;
+  payloadAttribute?: string | null;
+  attributeValues?: Record<string, TransformAttributeValue>;
   mapping: Record<string, string>;
   batchSize: number;
   maxBytes: number;
@@ -443,8 +457,10 @@ export interface StreamTransformationBinding {
 }
 
 export interface TransformationDiagnostics {
-  failure_kind: "http" | "timeout" | "network" | "invalid_response" | "blocked";
+  failure_kind: "http" | "timeout" | "network" | "invalid_response" | "invalid_shape" | "blocked";
   endpoint: string;
+  request_body: string | null;
+  request_body_truncated: boolean;
   status_code: number | null;
   status_text: string | null;
   content_type: string | null;
