@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { PayloadTransformRow, StreamTransformationRow } from "../db/payload-transform-repo.ts";
 import {
+  rowPayloadAttribute,
   validateTransformRequestShape,
   validateTransformResponseShape,
   validateTransformRowResponseShape,
@@ -512,7 +513,7 @@ function buildPayload(
   payloadShape: TransformPayloadShape,
 ): JsonObject | null {
   if (payloadShape === "row") {
-    return Object.keys(data).length > 0 ? data : null;
+    return Object.keys(data).length > 0 ? { [rowPayloadAttribute(attributes)]: data } : null;
   }
   const payload: JsonObject = {};
   let hasValue = false;
@@ -549,7 +550,9 @@ function writeBackData(
   attributes: string[],
   mapping: Record<string, string>,
 ): JsonObject {
-  if (payloadShape === "row") return { ...response };
+  if (payloadShape === "row") {
+    return { ...(response[rowPayloadAttribute(attributes)] as JsonObject) };
+  }
   const next: JsonObject = { ...data };
   for (const attribute of attributes) {
     const column = mapping[attribute]!;

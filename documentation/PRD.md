@@ -172,11 +172,13 @@ semantics, and first-class operator controls.
   per-minute rate limit, idempotency header, and private-network policy.
 - Bind at most one transformation per stream from the column configuration. Payloads are either a
   mapped-attributes JSON object (each declared attribute mapped to a selected destination column) or
-  the entire destination row as a JSON object; choose per-row sequential, per-row parallel, or
-  per-batch execution with configurable row and byte chunk limits.
-- Send the configured payload as a JSON object (per row) or a JSON array of row objects (per batch)
-  and require responses with the same keys and row count; write returned values back to the mapped
-  destination columns or replace the destination row before PII hashing and destination writes.
+  the entire destination row as a JSON object assigned to the transformation's single input
+  attribute; choose per-row sequential, per-row parallel, or per-batch execution with configurable
+  row and byte chunk limits.
+- Send the configured payload as a JSON object (per row) or a JSON array of objects (per batch)
+  and require responses with the same wrapper keys, row keys, and row count; write returned values
+  back to the mapped destination columns or replace the destination row before PII hashing and
+  destination writes.
 - Provide a draft transformation preview that reads one random source record, runs the external API
   once, and shows the request payload and destination row without writing to the destination.
 - Fail closed on transform errors, never falling back to untransformed row data; skip delete markers

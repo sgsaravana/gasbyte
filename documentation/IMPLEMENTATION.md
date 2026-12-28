@@ -174,13 +174,15 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   retry count, process-wide concurrency, optional per-minute rate limit, idempotency header, and
   admin-gated private-network access; one binding per stream (`stream_transformations`) stores the
   mode (`row`, `row_parallel`, `batch`), payload shape (`mapped` for mapped attributes or `row` for
-  the entire destination row), payload-key-to-destination-column mapping for mapped shape, and batch
+  the entire destination row wrapped under the transformation's single input attribute),
+  payload-key-to-destination-column mapping for mapped shape, and batch
   row / byte / concurrency limits. Bindings are validated against selected destination columns in
   the stream column dialog, connection creation, and stream PATCH; column or attribute changes that
   would invalidate a binding are rejected. During sync the engine calls the endpoint after key
   renaming and before PII hashing and `writeBatch`, sends a JSON object per row or a JSON array per
-  chunk (mapped attributes or full row objects), requires identical keys and row count in the
-  response, and rewrites mapped columns or replaces the destination row. Transient HTTP errors and
+  chunk (mapped attributes or `{ "<inputAttribute>": { ...row } }` wrappers), requires identical
+  wrapper keys, nested row keys, and row count in the response, and rewrites mapped columns or
+  replaces the destination row. Transient HTTP errors and
   timeouts retry with backoff/`Retry-After`; non-retryable errors fail the batch closed so
   untransformed data is never written; delete markers and rows whose mapped values are all null are
   skipped. Request and response bodies are never logged, calls share a per-process semaphore and

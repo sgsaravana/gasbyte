@@ -156,9 +156,10 @@ describe("payload transform validation", () => {
     expect(() => validateTransformMapping(attributes, { email: "email", phone: "phone_number", x: "email" }, columns)).toThrow(/not declared/);
     expect(() => validateTransformMapping(attributes, { email: "missing", phone: "phone_number" }, columns)).toThrow(/not a selected/);
     expect(() => validateTransformMapping(attributes, { email: "email", phone: "email" }, columns)).toThrow(/both map/);
-    expect(() => validateTransformMapping(attributes, {}, columns, "row")).not.toThrow();
+    expect(() => validateTransformMapping(["payload"], {}, columns, "row")).not.toThrow();
+    expect(() => validateTransformMapping(attributes, {}, columns, "row")).toThrow(/exactly one input attribute/);
     expect(() =>
-      validateTransformMapping(attributes, { email: "email", phone: "phone_number" }, columns, "row"),
+      validateTransformMapping(["payload"], { payload: "email" }, columns, "row"),
     ).toThrow(/entire-row/);
   });
 
@@ -182,20 +183,32 @@ describe("payload transform validation", () => {
     expect(() => validateTransformResponseShape("batch", { email: "c", phone: "d" }, rows, attributes)).toThrow(/array/);
   });
 
-  it("requires entire-row responses to mirror the request row keys", () => {
+  it("requires entire-row responses to mirror the request wrapper and row keys", () => {
     const rows = [
-      { id: 1, name: "A" },
-      { id: 2, name: "B" },
+      { row: { id: 1, name: "A" } },
+      { row: { id: 2, name: "B" } },
     ];
-    expect(() => validateTransformRowResponseShape("row", { id: 1, name: "X" }, [rows[0]!])).not.toThrow();
-    expect(() => validateTransformRowResponseShape("row", { id: 1 }, [rows[0]!])).toThrow(/missing attribute "name"/);
     expect(() =>
-      validateTransformRowResponseShape("row", { id: 1, name: "X", extra: 1 }, [rows[0]!]),
+      validateTransformRowResponseShape("row", { row: { id: 1, name: "X" } }, [rows[0]!]),
+    ).not.toThrow();
+    expect(() =>
+      validateTransformRowResponseShape("row", { row: { id: 1 } }, [rows[0]!]),
+    ).toThrow(/missing attribute "name"/);
+    expect(() =>
+      validateTransformRowResponseShape("row", { row: { id: 1, name: "X", extra: 1 } }, [rows[0]!]),
     ).toThrow(/undeclared attribute "extra"/);
     expect(() =>
-      validateTransformRowResponseShape("batch", [{ id: 1, name: "X" }, { id: 2 }], rows),
+      validateTransformRowResponseShape("row", { id: 1, name: "X" }, [rows[0]!]),
+    ).toThrow(/undeclared attribute "id"/);
+    expect(() => validateTransformRowResponseShape("row", {}, [rows[0]!])).toThrow(
+      /missing attribute "row"/,
+    );
+    expect(() =>
+      validateTransformRowResponseShape("batch", [{ row: { id: 1, name: "X" } }, { row: { id: 2 } }], rows),
     ).toThrow(/missing attribute "name"/);
-    expect(() => validateTransformRowResponseShape("batch", [{ id: 1, name: "X" }], rows)).toThrow(/rows/);
+    expect(() =>
+      validateTransformRowResponseShape("batch", [{ row: { id: 1, name: "X" } }], rows),
+    ).toThrow(/rows/);
   });
 });
 
@@ -487,13 +500,15 @@ describe("payload transform executor", () => {
     ).rejects.toThrow(/2 request rows|1 request rows/);
   });
 
-  it("sends and replaces entire row objects in batch and row modes", async () => {
+  it("wraps entire row objects under the input attribute in batch and row modes", async () => {
     const requests: unknown[] = [];
     const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as unknown;
       requests.push(body);
-      const rows = (Array.isArray(body) ? body : [body]) as Array<Record<string, unknown>>;
-      const transformed = rows.map((row) => ({ ...row, name: `REDACTED-${String(row.name)}` }));
+      const items = (Array.isArray(body) ? body : [body]) as Array<{ row: Record<string, unknown> }>;
+      const transformed = items.map((item) => ({
+        row: { ...item.row, name: `REDACTED-${String(item.row.name)}` },
+      }));
       return jsonResponse(Array.isArray(body) ? transformed : transformed[0]);
     };
     const records = [
@@ -501,64 +516,82 @@ describe("payload transform executor", () => {
       record(1, { id: 2, name: "B", amount: 3 }),
     ];
     const batchResult = await applyRecordTransformation(
-      runtime({}, { payload_shape: "row", mapping: {}, mode: "batch" }),
+      runtime({ attributes: ["row"] }, { payload_shape: "row", mapping: {}, mode: "batch" }),
       records,
       { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
     );
     expect(requests[0]).toEqual([
-      { id: 1, name: "A", amount: 2 },
-      { id: 2, name: "B", amount: 3 },
+      { row: { id: 1, name: "A", amount: 2 } },
+      { row: { id: 2, name: "B", amount: 3 } },
     ]);
     expect(batchResult[0]!.data).toEqual({ id: 1, name: "REDACTED-A", amount: 2 });
     expect(batchResult[1]!.data).toEqual({ id: 2, name: "REDACTED-B", amount: 3 });
 
     const rowResult = await applyRecordTransformation(
-      runtime({}, { payload_shape: "row", mapping: {}, mode: "row" }),
+      runtime({ attributes: ["row"] }, { payload_shape: "row", mapping: {}, mode: "row" }),
       [records[0]!],
       { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
     );
-    expect(requests[1]).toEqual({ id: 1, name: "A", amount: 2 });
+    expect(requests[1]).toEqual({ row: { id: 1, name: "A", amount: 2 } });
     expect(rowResult[0]!.data).toEqual({ id: 1, name: "REDACTED-A", amount: 2 });
   });
 
-  it("fails entire-row transformations when response keys or row count do not match", async () => {
+  it("fails entire-row transformations when response wrappers, row keys, or row count do not match", async () => {
     const records = [record(0, { id: 1, name: "A" }), record(1, { id: 2, name: "B" })];
     const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as unknown;
-      if (Array.isArray(body)) return jsonResponse([{ id: 1, name: "X" }]);
-      return jsonResponse({ id: 1 });
+      if (Array.isArray(body)) return jsonResponse([{ row: { id: 1, name: "X" } }]);
+      return jsonResponse({ row: { id: 1 } });
     };
     await expect(
       applyRecordTransformation(
-        runtime({ max_attempts: 1 }, { payload_shape: "row", mapping: {}, mode: "batch" }),
+        runtime(
+          { attributes: ["row"], max_attempts: 1 },
+          { payload_shape: "row", mapping: {}, mode: "batch" },
+        ),
         records,
         { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
       ),
     ).rejects.toThrow(/rows/);
     await expect(
       applyRecordTransformation(
-        runtime({ max_attempts: 1 }, { payload_shape: "row", mapping: {}, mode: "row" }),
+        runtime(
+          { attributes: ["row"], max_attempts: 1 },
+          { payload_shape: "row", mapping: {}, mode: "row" },
+        ),
         [records[0]!],
         { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
       ),
     ).rejects.toThrow(/missing attribute "name"/);
+
+    const wrongWrapper = async () => jsonResponse({});
+    await expect(
+      applyRecordTransformation(
+        runtime(
+          { attributes: ["row"], max_attempts: 1 },
+          { payload_shape: "row", mapping: {}, mode: "row" },
+        ),
+        [records[0]!],
+        { signal: new AbortController().signal, lookup, fetchImpl: wrongWrapper },
+      ),
+    ).rejects.toThrow(/missing attribute "row"/);
   });
 
   it("previews one record once and reports skipped empty mapped rows", async () => {
     let calls = 0;
     const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
       calls += 1;
-      const body = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
-      return jsonResponse(body.map((row) => ({ ...row, name: "REDACTED" })));
+      const body = JSON.parse(String(init?.body)) as Array<{ row: Record<string, unknown> }>;
+      return jsonResponse(body.map((item) => ({ row: { ...item.row, name: "REDACTED" } })));
     };
     const preview = await previewTransformRecord(
-      runtime({}, { payload_shape: "row", mapping: {}, mode: "batch" }),
+      runtime({ attributes: ["row"] }, { payload_shape: "row", mapping: {}, mode: "batch" }),
       { id: 1, name: "A" },
       { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
     );
     expect(calls).toBe(1);
     expect(preview.skipped).toBe(false);
-    expect(preview.payload).toEqual([{ id: 1, name: "A" }]);
+    expect(preview.payload).toEqual([{ row: { id: 1, name: "A" } }]);
     expect(preview.data).toEqual({ id: 1, name: "REDACTED" });
 
     const skipped = await previewTransformRecord(
@@ -591,14 +624,18 @@ describe("payload transform executor", () => {
       };
     };
     const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body)) as Array<Record<string, unknown>>;
-      return jsonResponse(body.map((row) => ({ ...row, full_name: `REDACTED-${String(row.full_name)}` })));
+      const body = JSON.parse(String(init?.body)) as Array<{ row: Record<string, unknown> }>;
+      return jsonResponse(
+        body.map((item) => ({
+          row: { ...item.row, full_name: `REDACTED-${String(item.row.full_name)}` },
+        })),
+      );
     };
     const result = await previewStreamTransformation({
       sourceConnector: sourceConnector(read),
       sourceConfig: {},
       stream: configuredStream({ columnRenames: { name: "full_name" }, hashedFields: ["name"] }),
-      runtime: runtime({}, { payload_shape: "row", mapping: {}, mode: "batch" }),
+      runtime: runtime({ attributes: ["row"] }, { payload_shape: "row", mapping: {}, mode: "batch" }),
       lookup,
       hashedFields: ["name"],
       piiSalt: "salt",
@@ -607,7 +644,8 @@ describe("payload transform executor", () => {
     });
     expect(result.skipped).toBe(false);
     expect(result.requestPayload).toHaveLength(1);
-    const sent = (result.requestPayload as Array<Record<string, unknown>>)[0]!;
+    const wrapped = (result.requestPayload as Array<{ row: Record<string, unknown> }>)[0]!;
+    const sent = wrapped.row;
     expect(Object.keys(sent)).toEqual(["id", "full_name"]);
     expect(["Alice", "Bob"]).toContain(String(sent.full_name));
     const sourceName = String(sent.full_name);

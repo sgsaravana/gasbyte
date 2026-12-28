@@ -87,9 +87,20 @@ export function destinationColumnNames(stream: {
   return selected.map((field) => renames[field] ?? field);
 }
 
+/** The single input attribute that receives the full row object in entire-row payload mode. */
+export function rowPayloadAttribute(attributes: string[]): string {
+  if (attributes.length !== 1) {
+    throw new ConnectorError(
+      "config",
+      `an entire-row transformation payload requires the transformation to define exactly one input attribute (declared: ${attributes.join(", ") || "none"})`,
+    );
+  }
+  return attributes[0]!;
+}
+
 /**
  * A mapped binding must map every declared attribute to a unique selected destination column.
- * An entire-row binding sends the row object directly and takes no attribute mapping.
+ * An entire-row binding sends the row object under the transformation's single input attribute.
  */
 export function validateTransformMapping(
   attributes: string[],
@@ -104,6 +115,7 @@ export function validateTransformMapping(
         "an entire-row transformation payload does not use attribute mapping",
       );
     }
+    rowPayloadAttribute(attributes);
     return;
   }
   const attributeSet = new Set(attributes);
@@ -233,8 +245,35 @@ export function validateTransformResponseShape(
   assertExactKeys(response, attributes, "response", transformName);
 }
 
+function assertRowResponseItem(
+  item: Record<string, unknown>,
+  requestItem: Record<string, unknown>,
+  label: string,
+  transformName?: string,
+): void {
+  const prefix = transformName ? `transformation "${transformName}": ` : "";
+  assertExactKeys(item, Object.keys(requestItem), label, transformName);
+  for (const [attribute, requestValue] of Object.entries(requestItem)) {
+    if (!isPlainObject(requestValue)) continue;
+    const responseValue = item[attribute];
+    if (!isPlainObject(responseValue)) {
+      throw new ConnectorError(
+        "config",
+        `${prefix}${label} attribute "${attribute}" must be a JSON object`,
+        { retryable: false },
+      );
+    }
+    assertExactKeys(
+      responseValue,
+      Object.keys(requestValue),
+      `${label} attribute "${attribute}"`,
+      transformName,
+    );
+  }
+}
+
 /**
- * Entire-row responses mirror the request rows: same keys as the sent row (and row count in batch
+ * Entire-row responses mirror the request wrappers and nested row keys (and row count in batch
  * mode), while values may be transformed.
  */
 export function validateTransformRowResponseShape(
@@ -263,12 +302,17 @@ export function validateTransformRowResponseShape(
           retryable: false,
         });
       }
-      assertExactKeys(item, Object.keys(requestItems[index] ?? {}), `response row ${index + 1}`, transformName);
+      assertRowResponseItem(
+        item,
+        requestItems[index] ?? {},
+        `response row ${index + 1}`,
+        transformName,
+      );
     });
     return;
   }
   if (!isPlainObject(response)) {
     throw new ConnectorError("config", `${prefix}expected a JSON object response`, { retryable: false });
   }
-  assertExactKeys(response, Object.keys(requestItems[0] ?? {}), "response", transformName);
+  assertRowResponseItem(response, requestItems[0] ?? {}, "response", transformName);
 }
