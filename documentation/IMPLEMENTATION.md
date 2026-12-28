@@ -189,8 +189,11 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   test. Connection stream configuration can also preview a draft binding by reading a random record
   from the first non-empty full-refresh source batch, running the transformation once, and returning
   the request payload and final destination row (including column renames and PII hashing) without
-  touching the destination; CDC-only sources are rejected for preview. Inline TypeScript scripts
-  remain phase 2.
+  touching the destination; CDC-only sources are rejected for preview. Test and preview failures
+  return structured diagnostics to the authenticated UI: endpoint, failure kind, HTTP status,
+  attempts, duration, request ID, Retry-After, content type, and a bounded response body excerpt
+  with resolved secrets redacted; bodies are never written to logs or audit details. Inline
+  TypeScript scripts remain phase 2.
 - **Secret keys and names.** Each secret has an immutable `key` used by `secret://key` references
   and an editable readable `name` label. Existing secrets backfill the label from the key; changing
   the label never changes references. The CLI `secret set <key> --name <label>` sets both, and the

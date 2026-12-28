@@ -12,6 +12,7 @@ import { Checkbox } from "../../components/ui/checkbox.tsx";
 import { Input } from "../../components/ui/input.tsx";
 import { Textarea } from "../../components/ui/textarea.tsx";
 import { parseObjectField } from "../shared/json-fields.ts";
+import { TransformationDiagnosticsPanel } from "../shared/transformation-diagnostics.tsx";
 
 function samplePayload(attributes: string[], mode: "row" | "batch"): string {
   const row = Object.fromEntries(attributes.map((attribute) => [attribute, ""]));
@@ -308,7 +309,12 @@ export function TransformationEditor(props: {
                       </pre>
                     </>
                   ) : (
-                    <div className="text-destructive">{testResult.error ?? "test failed"}</div>
+                    <>
+                      <div className="text-destructive">{testResult.error ?? "test failed"}</div>
+                      {testResult.diagnostics ? (
+                        <TransformationDiagnosticsPanel diagnostics={testResult.diagnostics} />
+                      ) : null}
+                    </>
                   )}
                 </div>
               ) : null}

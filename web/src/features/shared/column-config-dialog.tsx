@@ -16,6 +16,7 @@ import { Checkbox } from "../../components/ui/checkbox.tsx";
 import { Input } from "../../components/ui/input.tsx";
 import { columnRenamesForSelection, validateColumnMapping } from "../../stream-validation.ts";
 import type { ColumnSelection } from "./stream-selection.ts";
+import { TransformationDiagnosticsPanel } from "./transformation-diagnostics.tsx";
 
 export function ColumnConfigDialog(props: {
   namespace: string;
@@ -560,9 +561,14 @@ export function ColumnConfigDialog(props: {
                       ) : null}
                     </div>
                   ) : (
-                    <p className="mt-2 text-xs text-destructive">
-                      {previewResult.error ?? "Preview failed"}
-                    </p>
+                    <>
+                      <p className="mt-2 text-xs text-destructive">
+                        {previewResult.error ?? "Preview failed"}
+                      </p>
+                      {previewResult.diagnostics ? (
+                        <TransformationDiagnosticsPanel diagnostics={previewResult.diagnostics} />
+                      ) : null}
+                    </>
                   )
                 ) : null}
               </div>

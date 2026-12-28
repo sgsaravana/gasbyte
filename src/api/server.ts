@@ -131,7 +131,7 @@ import {
   validateTransformMapping,
   type TransformPayloadShape,
 } from "../core/payload-transforms.ts";
-import { testTransformPayload } from "../runtime/payload-transforms.ts";
+import { TransformRequestError, testTransformPayload } from "../runtime/payload-transforms.ts";
 import { previewStreamTransformation } from "../runtime/payload-transform-preview.ts";
 import { runQualityChecks } from "../runtime/quality.ts";
 import { assertSingleSqlStatement, runTransforms } from "../runtime/transforms.ts";
@@ -769,6 +769,49 @@ async function resolvePreviewSource(
   };
 }
 
+interface TransformDiagnosticsWire {
+  failure_kind: string;
+  endpoint: string;
+  status_code: number | null;
+  status_text: string | null;
+  content_type: string | null;
+  response_body: string | null;
+  response_body_truncated: boolean;
+  request_id: string | null;
+  retry_after: string | null;
+  retryable: boolean;
+  attempts: number;
+  duration_ms: number;
+  cause: string | null;
+}
+
+function redactNullable(value: string | null, secrets: string[]): string | null {
+  return value === null ? null : redact(value, secrets);
+}
+
+function serializeTransformDiagnostics(
+  error: unknown,
+  secretValues: string[],
+): TransformDiagnosticsWire | undefined {
+  if (!(error instanceof TransformRequestError)) return undefined;
+  const d = error.diagnostics;
+  return {
+    failure_kind: d.failureKind,
+    endpoint: redact(d.endpoint, secretValues),
+    status_code: d.statusCode,
+    status_text: redactNullable(d.statusText, secretValues),
+    content_type: redactNullable(d.contentType, secretValues),
+    response_body: redactNullable(d.responseBody, secretValues),
+    response_body_truncated: d.responseBodyTruncated,
+    request_id: redactNullable(d.requestId, secretValues),
+    retry_after: redactNullable(d.retryAfter, secretValues),
+    retryable: d.retryable,
+    attempts: d.attempts,
+    duration_ms: d.durationMs,
+    cause: redactNullable(d.cause, secretValues),
+  };
+}
+
 async function runStreamTransformationPreview(
   options: ServerOptions,
   input: {
@@ -841,7 +884,14 @@ async function runStreamTransformationPreview(
       duration_ms: Date.now() - started,
     };
   } catch (error) {
-    return { ok: false, error: redact(publicError(error), input.secretValues) };
+    const diagnostics = serializeTransformDiagnostics(error, input.secretValues);
+    return {
+      ok: false,
+      error: redact(publicError(error), input.secretValues),
+      status_code: diagnostics?.status_code ?? null,
+      duration_ms: Date.now() - started,
+      ...(diagnostics ? { diagnostics } : {}),
+    };
   }
 }
 
@@ -2774,15 +2824,30 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         response: result.response,
       };
     } catch (error) {
-      const message = redact(publicError(error), [...decrypted.values()]);
+      const secretValues = [...decrypted.values()];
+      const message = redact(publicError(error), secretValues);
+      const diagnostics = serializeTransformDiagnostics(error, secretValues);
       await recordAction(request, {
         workspaceId: options.workspaceId,
         action: "transformation.test",
         objectType: "transformation",
         objectId: id,
-        detail: { ok: false, mode, duration_ms: Date.now() - started },
+        detail: {
+          ok: false,
+          mode,
+          duration_ms: Date.now() - started,
+          ...(diagnostics
+            ? { status_code: diagnostics.status_code, attempts: diagnostics.attempts }
+            : {}),
+        },
       });
-      return { ok: false, status_code: null, duration_ms: Date.now() - started, error: message };
+      return {
+        ok: false,
+        status_code: diagnostics?.status_code ?? null,
+        duration_ms: Date.now() - started,
+        error: message,
+        ...(diagnostics ? { diagnostics } : {}),
+      };
     }
   });
 

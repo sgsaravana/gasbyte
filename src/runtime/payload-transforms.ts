@@ -45,6 +45,56 @@ export interface TransformTestResult {
   durationMs: number;
 }
 
+export type TransformFailureKind =
+  | "http"
+  | "timeout"
+  | "network"
+  | "invalid_response"
+  | "blocked";
+
+export interface TransformFailureDiagnostics {
+  failureKind: TransformFailureKind;
+  endpoint: string;
+  statusCode: number | null;
+  statusText: string | null;
+  contentType: string | null;
+  responseBody: string | null;
+  responseBodyTruncated: boolean;
+  requestId: string | null;
+  retryAfter: string | null;
+  retryable: boolean;
+  attempts: number;
+  durationMs: number;
+  cause: string | null;
+}
+
+export class TransformRequestError extends ConnectorError {
+  readonly diagnostics: TransformFailureDiagnostics;
+
+  constructor(
+    errorClass: "config" | "transient",
+    message: string,
+    diagnostics: TransformFailureDiagnostics,
+    options?: { retryable?: boolean },
+  ) {
+    super(errorClass, message, {
+      ...(options?.retryable === undefined ? {} : { retryable: options.retryable }),
+      details: { diagnostics },
+    });
+    this.name = "TransformRequestError";
+    this.diagnostics = diagnostics;
+  }
+}
+
+const MAX_ERROR_BODY_BYTES = 4096;
+const REQUEST_ID_HEADERS = [
+  "x-request-id",
+  "request-id",
+  "x-correlation-id",
+  "x-amzn-requestid",
+  "traceparent",
+] as const;
+
 // Process-wide limits: parallel streams and jobs in one worker share the same transform budget.
 // Cross-replica coordination has no precedent in the platform, so the cap is per process.
 const activeCalls = new Map<string, number>();
@@ -182,9 +232,74 @@ function failureMessage(error: unknown): string {
   return String(error);
 }
 
+function transformEndpoint(rawUrl: string | URL): string {
+  try {
+    const url = rawUrl instanceof URL ? rawUrl : new URL(rawUrl);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return rawUrl instanceof URL ? rawUrl.toString() : rawUrl.split(/[?#]/)[0] ?? rawUrl;
+  }
+}
+
+function responseRequestId(response: Response): string | null {
+  for (const name of REQUEST_ID_HEADERS) {
+    const value = response.headers.get(name);
+    if (value) return value;
+  }
+  return null;
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes = MAX_ERROR_BODY_BYTES,
+): Promise<{ text: string; truncated: boolean }> {
+  const reader = response.body?.getReader();
+  if (!reader) return { text: "", truncated: false };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - total;
+      if (remaining <= 0) {
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      if (value.byteLength > remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { text: new TextDecoder().decode(bytes), truncated };
+}
+
+function truncateText(text: string, maxBytes = MAX_ERROR_BODY_BYTES): { text: string; truncated: boolean } {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.byteLength <= maxBytes) return { text, truncated: false };
+  return { text: new TextDecoder().decode(bytes.subarray(0, maxBytes)), truncated: true };
+}
+
 type AttemptOutcome =
   | { kind: "ok"; statusCode: number; body: unknown }
-  | { kind: "retry"; message: string; retryAfterMs?: number }
+  | { kind: "retry"; message: string; retryAfterMs?: number; diagnostics: TransformFailureDiagnostics }
   | { kind: "fatal"; error: unknown };
 
 interface PostOptions {
@@ -194,6 +309,29 @@ interface PostOptions {
   skipLimits?: boolean;
 }
 
+function attemptDiagnostics(
+  endpoint: string,
+  started: number,
+  overrides: Partial<TransformFailureDiagnostics>,
+): TransformFailureDiagnostics {
+  return {
+    failureKind: "http",
+    endpoint,
+    statusCode: null,
+    statusText: null,
+    contentType: null,
+    responseBody: null,
+    responseBodyTruncated: false,
+    requestId: null,
+    retryAfter: null,
+    retryable: false,
+    attempts: 1,
+    durationMs: Date.now() - started,
+    cause: null,
+    ...overrides,
+  };
+}
+
 async function attemptTransform(
   definition: PayloadTransformRow,
   payload: JsonObject | JsonObject[],
@@ -201,6 +339,7 @@ async function attemptTransform(
   options: PostOptions,
   fetchImpl: TransformFetch,
 ): Promise<AttemptOutcome> {
+  const started = Date.now();
   let url: URL;
   try {
     url = await assertSafeOutboundUrl(definition.url, {
@@ -209,8 +348,17 @@ async function attemptTransform(
     });
   } catch (error) {
     if (error instanceof BlockedTargetError) return { kind: "fatal", error };
-    return { kind: "retry", message: failureMessage(error) };
+    return {
+      kind: "retry",
+      message: failureMessage(error),
+      diagnostics: attemptDiagnostics(transformEndpoint(definition.url), started, {
+        failureKind: "network",
+        cause: failureMessage(error),
+        retryable: true,
+      }),
+    };
   }
+  const endpoint = transformEndpoint(url);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(resolvedHeaders)) {
     const lower = name.toLowerCase();
@@ -232,33 +380,81 @@ async function attemptTransform(
       signal,
     });
     if (response.status >= 200 && response.status < 300) {
+      let text = "";
       try {
-        return { kind: "ok", statusCode: response.status, body: await response.json() };
+        text = await response.text();
+        return { kind: "ok", statusCode: response.status, body: JSON.parse(text) as unknown };
       } catch {
+        const body = truncateText(text);
         return {
           kind: "fatal",
-          error: new ConnectorError(
+          error: new TransformRequestError(
             "config",
             `transformation "${definition.name}" returned a non-JSON response`,
+            attemptDiagnostics(endpoint, started, {
+              failureKind: "invalid_response",
+              statusCode: response.status,
+              statusText: response.statusText || null,
+              contentType: response.headers.get("content-type"),
+              responseBody: body.text.length > 0 ? body.text : null,
+              responseBodyTruncated: body.truncated,
+              requestId: responseRequestId(response),
+              retryable: false,
+            }),
             { retryable: false },
           ),
         };
       }
     }
-    await response.body?.cancel().catch(() => undefined);
-    const message = `transformation "${definition.name}" returned HTTP ${response.status}`;
-    if (!isRetryableStatus(response.status)) {
-      return { kind: "fatal", error: new ConnectorError("config", message, { retryable: false }) };
+    let body = { text: "", truncated: false };
+    try {
+      body = await readBoundedResponseText(response);
+    } catch {
+      await response.body?.cancel().catch(() => undefined);
     }
-    const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-    return { kind: "retry", message, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) };
+    const retryAfter = response.headers.get("retry-after");
+    const retryable = isRetryableStatus(response.status);
+    const diagnostics = attemptDiagnostics(endpoint, started, {
+      failureKind: "http",
+      statusCode: response.status,
+      statusText: response.statusText || null,
+      contentType: response.headers.get("content-type"),
+      responseBody: body.text.length > 0 ? body.text : null,
+      responseBodyTruncated: body.truncated,
+      requestId: responseRequestId(response),
+      retryAfter,
+      retryable,
+    });
+    const message = `transformation "${definition.name}" returned HTTP ${response.status}`;
+    if (!retryable) {
+      return {
+        kind: "fatal",
+        error: new TransformRequestError("config", message, diagnostics, { retryable: false }),
+      };
+    }
+    const retryAfterMs = parseRetryAfterMs(retryAfter);
+    return {
+      kind: "retry",
+      message,
+      diagnostics,
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    };
   } catch (error) {
     // Only the job signal means cancellation; a per-request AbortSignal.timeout rejects as
     // AbortError/TimeoutError while options.signal is still live and must stay retryable.
     if (options.signal.aborted) {
       return { kind: "fatal", error: new CancelledError() };
     }
-    return { kind: "retry", message: failureMessage(error) };
+    const timedOut = timeout.aborted;
+    return {
+      kind: "retry",
+      message: failureMessage(error),
+      diagnostics: attemptDiagnostics(endpoint, started, {
+        failureKind: timedOut ? "timeout" : "network",
+        retryable: true,
+        cause: failureMessage(error),
+      }),
+    };
   }
 }
 
@@ -288,7 +484,17 @@ async function postTransform(
     }
     if (outcome.kind === "fatal") throw outcome.error;
     if (attempt >= attempts) {
-      throw new ConnectorError("transient", outcome.message, { retryable: true });
+      throw new TransformRequestError(
+        "transient",
+        outcome.message,
+        {
+          ...outcome.diagnostics,
+          attempts: attempt,
+          durationMs: Date.now() - started,
+          retryable: true,
+        },
+        { retryable: true },
+      );
     }
     if (options.signal.aborted) throw new CancelledError();
     const delay = outcome.retryAfterMs ?? Math.min(5000, 500 * 2 ** (attempt - 1));

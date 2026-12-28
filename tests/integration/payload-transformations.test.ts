@@ -33,6 +33,22 @@ interface StreamResponse {
   error?: string;
 }
 
+interface DiagnosticsResponse {
+  failure_kind: string;
+  endpoint: string;
+  status_code: number | null;
+  status_text: string | null;
+  content_type: string | null;
+  response_body: string | null;
+  response_body_truncated: boolean;
+  request_id: string | null;
+  retry_after: string | null;
+  retryable: boolean;
+  attempts: number;
+  duration_ms: number;
+  cause: string | null;
+}
+
 interface PreviewResponse {
   ok: boolean;
   skipped?: boolean;
@@ -43,6 +59,7 @@ interface PreviewResponse {
   status_code?: number | null;
   duration_ms?: number;
   error?: string;
+  diagnostics?: DiagnosticsResponse;
 }
 
 let env: TestEnv;
@@ -52,7 +69,7 @@ let destinationId: string;
 let connectionId: string;
 let mockServer: ReturnType<typeof Bun.serve>;
 let mockPort: number;
-let mockMode: "ok" | "reject" = "ok";
+let mockMode: "ok" | "reject" | "error" = "ok";
 let mockRequests: Array<{ body: unknown; headers: Record<string, string> }> = [];
 
 function json<T>(response: { body: string }): T {
@@ -133,6 +150,19 @@ describe("payload transformations", () => {
           headers[key] = value;
         });
         mockRequests.push({ body, headers });
+        if (mockMode === "error") {
+          return new Response(
+            JSON.stringify({ error: "upstream failure", echoed: headers.authorization }),
+            {
+              status: 500,
+              headers: {
+                "content-type": "application/json",
+                "x-request-id": "req-test-500",
+                "retry-after": "15",
+              },
+            },
+          );
+        }
         if (mockMode === "reject") return new Response("rejected", { status: 400 });
         if (new URL(request.url).pathname === "/row-transform") {
           if (Array.isArray(body)) {
@@ -301,6 +331,36 @@ describe("payload transformations", () => {
     const badShapeResult = json<{ ok: boolean; error: string }>(badShape);
     expect(badShapeResult.ok).toBe(false);
     expect(badShapeResult.error).toContain('missing attribute "amount"');
+
+    mockMode = "error";
+    const failedTest = await api.inject({
+      method: "POST",
+      url: `/api/transformations/${created.id}/test`,
+      headers: authHeaders(),
+      payload: { mode: "row", payload: { display_name: "Alice", amount: 5 } },
+    });
+    expect(failedTest.statusCode).toBe(200);
+    const failedResult = json<{
+      ok: boolean;
+      status_code: number | null;
+      error: string;
+      diagnostics?: DiagnosticsResponse;
+    }>(failedTest);
+    expect(failedResult.ok).toBe(false);
+    expect(failedResult.status_code).toBe(500);
+    expect(failedResult.error).toContain("HTTP 500");
+    expect(failedResult.diagnostics?.failure_kind).toBe("http");
+    expect(failedResult.diagnostics?.endpoint).toBe(`http://127.0.0.1:${mockPort}/transform`);
+    expect(failedResult.diagnostics?.status_code).toBe(500);
+    expect(failedResult.diagnostics?.content_type).toBe("application/json");
+    expect(failedResult.diagnostics?.request_id).toBe("req-test-500");
+    expect(failedResult.diagnostics?.retry_after).toBe("15");
+    expect(failedResult.diagnostics?.retryable).toBe(true);
+    expect(failedResult.diagnostics?.attempts).toBe(1);
+    expect(failedResult.diagnostics?.response_body).toContain("upstream failure");
+    expect(failedResult.diagnostics?.response_body).not.toContain("s3cr3t-token");
+    expect(failedResult.diagnostics?.response_body).toContain("[REDACTED]");
+    mockMode = "ok";
 
     const patched = await api.inject({
       method: "PATCH",
@@ -726,6 +786,31 @@ describe("payload transformations", () => {
     expect(mappedBody.destination_record?.full_name).toBe(expectedHash);
     expect(Number(mappedBody.destination_record?.amount)).toBe(Number(sentMapped.amount) * 2);
     expect(await destinationItemCount()).toBe(beforeCount);
+
+    mockMode = "error";
+    const failedPreview = await api.inject({
+      method: "POST",
+      url: `/api/sources/${sourceId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        transformation: {
+          transformId: transform.id,
+          mode: "batch",
+          payloadShape: "row",
+          mapping: {},
+        },
+      },
+    });
+    expect(failedPreview.statusCode).toBe(200);
+    const failedPreviewBody = json<PreviewResponse>(failedPreview);
+    expect(failedPreviewBody.ok).toBe(false);
+    expect(failedPreviewBody.error).toContain("HTTP 500");
+    expect(failedPreviewBody.status_code).toBe(500);
+    expect(failedPreviewBody.diagnostics?.status_code).toBe(500);
+    expect(failedPreviewBody.diagnostics?.request_id).toBe("req-test-500");
+    expect(failedPreviewBody.diagnostics?.response_body).toContain("upstream failure");
+    expect(failedPreviewBody.diagnostics?.response_body).not.toContain("s3cr3t-token");
+    mockMode = "ok";
   });
 
   it("fails closed when the external API rejects the request", async () => {
