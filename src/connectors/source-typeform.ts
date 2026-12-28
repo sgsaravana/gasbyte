@@ -957,9 +957,13 @@ async function* readStream(
     if (ctx.signal.aborted) throw new CancelledError();
     const url = new URL(endpoint);
     url.searchParams.set("page_size", String(pageSize));
-    url.searchParams.set("sort", "submitted_at,asc");
+    // Typeform rejects `sort` together with `before`/`after` pagination tokens. Tokens
+    // continue the ordering established by the first page, so only sort that first page.
     if (after) url.searchParams.set("after", after);
-    else if (incremental && cursor) url.searchParams.set("since", cursor);
+    else {
+      url.searchParams.set("sort", "submitted_at,asc");
+      if (incremental && cursor) url.searchParams.set("since", cursor);
+    }
 
     const items = responseItems(await requestJson(url, config, ctx, throttle));
     if (items.length === 0) return;
