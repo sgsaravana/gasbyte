@@ -55,14 +55,14 @@ The core invariants across all phases:
   and primary keys.
 
 - Pre-load payload transformations (phase 1, beta): reusable external API definitions under a dedicated
-  Transformations page, with declared input attributes, secret-referenced headers, SSRF policy,
+  Transformations page, with typed input attributes, payload format (object, array, or auto), secret-referenced headers, SSRF policy,
   timeouts, retries, process-wide concurrency and optional rate limits, idempotency keys, and a
-  synchronous test endpoint. A stream binds one transformation with either mapped destination
-  columns or an entire-row JSON object payload wrapped under one selected input attribute while
-  other declared attributes receive dynamic destination-column values or fixed JSON values (arrays
-  of those objects for batch), and one of three modes (per-row sequential,
-  per-row parallel, or per-batch with row/byte chunking). Responses must
-  mirror request keys and row count; the engine rewrites mapped columns or replaces the destination
+  synchronous test endpoint. A stream binds one transformation with one of three modes (per-row
+  sequential, per-row parallel, or per-batch with row/byte chunking) and independently assigns every
+  declared attribute to the destination row, the entire batch, a dynamic destination column, or a
+  typed fixed value. Object-format batch calls can place the whole batch under one attribute
+  alongside manual values. Responses must mirror request keys, nested row keys, and row count; the
+  engine rewrites bound columns or replaces the destination
   row before PII hashing and destination writes, fails closed on transform errors, and skips delete
   markers and empty mapped payloads. Stream configuration can fetch a random source record, run the
   transformation once, and show the destination row without writing to the destination. Inline

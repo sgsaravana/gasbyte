@@ -122,15 +122,17 @@ import {
   DEFAULT_TRANSFORM_MAX_BYTES,
   MAX_TRANSFORM_BATCH_SIZE,
   MAX_TRANSFORM_BODY_BYTES,
+  TRANSFORM_ATTRIBUTE_TYPES,
   TRANSFORM_MODES,
-  TRANSFORM_PAYLOAD_SHAPES,
+  TRANSFORM_PAYLOAD_FORMATS,
   destinationColumnNames,
   validateIdempotencyHeader,
   validateTransformAttributes,
+  validateTransformBinding,
   validateTransformHeaders,
-  validateTransformMapping,
+  type TransformAttributeType,
   type TransformAttributeValue,
-  type TransformPayloadShape,
+  type TransformMode,
 } from "../core/payload-transforms.ts";
 import { TransformRequestError, testTransformPayload } from "../runtime/payload-transforms.ts";
 import { previewStreamTransformation } from "../runtime/payload-transform-preview.ts";
@@ -283,6 +285,12 @@ const jsonValueSchema = z.custom<JsonValue>(
 
 const transformAttributeValueBody = z.union([
   z.object({
+    source: z.literal("row"),
+  }),
+  z.object({
+    source: z.literal("batch"),
+  }),
+  z.object({
     source: z.literal("column"),
     column: z.string().min(1).max(128),
   }),
@@ -295,10 +303,9 @@ const transformAttributeValueBody = z.union([
 const streamTransformationBody = z.object({
   transformId: z.string().uuid(),
   mode: z.enum(TRANSFORM_MODES),
-  payloadShape: z.enum(TRANSFORM_PAYLOAD_SHAPES).default("mapped"),
-  payloadAttribute: z.string().min(1).max(128).nullable().optional(),
-  attributeValues: z.record(z.string().min(1).max(128), transformAttributeValueBody).optional(),
-  mapping: z.record(z.string().min(1).max(128), z.string().min(1).max(128)).default({}),
+  attributeValues: z
+    .record(z.string().min(1).max(128), transformAttributeValueBody)
+    .default({}),
   batchSize: z.number().int().min(1).max(MAX_TRANSFORM_BATCH_SIZE).optional(),
   maxBytes: z.number().int().min(256).max(MAX_TRANSFORM_BODY_BYTES).optional(),
   concurrency: z.number().int().min(1).max(64).optional(),
@@ -474,12 +481,16 @@ const triggerBindingsBody = z.object({
 
 const deliveryStatusSchema = z.enum(["pending", "delivering", "delivered", "failed", "dead"]);
 
+const transformAttributeTypeBody = z.enum(TRANSFORM_ATTRIBUTE_TYPES);
+
 const payloadTransformBody = z.object({
   name: z.string().min(1).max(120),
   description: z.string().max(1000).nullable().optional(),
   url: z.string().min(1).max(2000),
   headers: z.record(z.string().min(1).max(128), z.string().max(4000)).default({}),
   attributes: z.array(z.string().min(1).max(128)).min(1).max(100),
+  attribute_types: z.record(z.string().min(1).max(128), transformAttributeTypeBody).default({}),
+  payload_format: z.enum(TRANSFORM_PAYLOAD_FORMATS).default("auto"),
   timeout_ms: z.number().int().min(1000).max(30_000).default(10_000),
   max_attempts: z.number().int().min(1).max(10).default(3),
   max_concurrency: z.number().int().min(1).max(32).default(4),
@@ -495,6 +506,8 @@ const payloadTransformPatchBody = z.object({
   url: z.string().min(1).max(2000).optional(),
   headers: z.record(z.string().min(1).max(128), z.string().max(4000)).optional(),
   attributes: z.array(z.string().min(1).max(128)).min(1).max(100).optional(),
+  attribute_types: z.record(z.string().min(1).max(128), transformAttributeTypeBody).optional(),
+  payload_format: z.enum(TRANSFORM_PAYLOAD_FORMATS).optional(),
   timeout_ms: z.number().int().min(1000).max(30_000).optional(),
   max_attempts: z.number().int().min(1).max(10).optional(),
   max_concurrency: z.number().int().min(1).max(32).optional(),
@@ -655,6 +668,7 @@ async function validatePayloadTransformInput(
     url: string;
     headers: Record<string, string>;
     attributes: string[];
+    attribute_types?: Record<string, TransformAttributeType>;
     idempotency_header: string;
   },
 ): Promise<void> {
@@ -668,7 +682,7 @@ async function validatePayloadTransformInput(
     throw new ConnectorError("config", "transformation url must be http(s)");
   }
   validateTransformHeaders(input.headers);
-  validateTransformAttributes(input.attributes);
+  validateTransformAttributes(input.attributes, input.attribute_types ?? {});
   validateIdempotencyHeader(input.idempotency_header);
   for (const value of Object.values(input.headers)) {
     if (!value.startsWith("secret://")) continue;
@@ -697,10 +711,8 @@ async function validateStreamTransformationBinding(
   workspaceId: string,
   input: {
     transformId: string;
-    mapping: Record<string, string>;
-    payloadShape?: TransformPayloadShape;
-    payloadAttribute?: string | null;
-    attributeValues?: Record<string, TransformAttributeValue>;
+    mode: TransformMode;
+    attributeValues: Record<string, TransformAttributeValue>;
   },
   stream: {
     selectedFields?: string[] | null;
@@ -713,16 +725,13 @@ async function validateStreamTransformationBinding(
   if (!definition.enabled) {
     throw new ConnectorError("config", `transformation "${definition.name}" is disabled`);
   }
-  validateTransformMapping(
-    definition.attributes,
-    input.mapping,
-    destinationColumnNames(stream),
-    input.payloadShape ?? "mapped",
-    {
-      payloadAttribute: input.payloadAttribute ?? null,
-      attributeValues: input.attributeValues ?? {},
-    },
-  );
+  validateTransformBinding(definition.attributes, {
+    mode: input.mode,
+    attributeValues: input.attributeValues ?? {},
+    destinationColumns: destinationColumnNames(stream),
+    payloadFormat: definition.payload_format ?? "auto",
+    attributeTypes: definition.attribute_types ?? {},
+  });
 }
 
 type TransformationPreviewDraft = z.infer<typeof transformationPreviewBody>;
@@ -866,30 +875,23 @@ async function runStreamTransformationPreview(
   ) {
     throw new HttpError("this transformation requires admin role", 403);
   }
-  const payloadShape = draft.payloadShape ?? "mapped";
-  validateTransformMapping(
-    definition.attributes,
-    draft.mapping,
-    destinationColumnNames({
+  validateTransformBinding(definition.attributes, {
+    mode: draft.mode,
+    attributeValues: draft.attributeValues ?? {},
+    destinationColumns: destinationColumnNames({
       selectedFields: input.stream.selectedFields,
       columnRenames: input.stream.columnRenames,
       schema: input.stream.jsonSchema,
     }),
-    payloadShape,
-    {
-      payloadAttribute: draft.payloadAttribute ?? null,
-      attributeValues: draft.attributeValues ?? {},
-    },
-  );
+    payloadFormat: definition.payload_format ?? "auto",
+    attributeTypes: definition.attribute_types ?? {},
+  });
   const runtime = {
     definition,
     binding: {
       transform_id: definition.id,
       mode: draft.mode,
-      payload_shape: payloadShape,
-      payload_attribute: draft.payloadAttribute ?? null,
       attribute_values: draft.attributeValues ?? {},
-      mapping: draft.mapping,
       batch_size: draft.batchSize ?? DEFAULT_TRANSFORM_BATCH_SIZE,
       max_bytes: draft.maxBytes ?? DEFAULT_TRANSFORM_MAX_BYTES,
       concurrency: draft.concurrency ?? DEFAULT_TRANSFORM_CONCURRENCY,
@@ -1803,9 +1805,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
           options.workspaceId,
           {
             transformId: existingBinding.transform_id,
-            mapping: existingBinding.mapping,
-            payloadShape: existingBinding.payload_shape,
-            payloadAttribute: existingBinding.payload_attribute,
+            mode: existingBinding.mode,
             attributeValues: existingBinding.attribute_values,
           },
           mergedForBinding,
@@ -2687,6 +2687,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       url: body.url,
       headers: body.headers,
       attributes: body.attributes,
+      attribute_types: body.attribute_types,
       idempotency_header: body.idempotency_header,
     });
     const row = await createPayloadTransform(options.db, options.workspaceId, {
@@ -2695,6 +2696,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       url: body.url,
       headers: body.headers,
       attributes: body.attributes,
+      attribute_types: body.attribute_types,
+      payload_format: body.payload_format,
       timeout_ms: body.timeout_ms,
       max_attempts: body.max_attempts,
       max_concurrency: body.max_concurrency,
@@ -2734,6 +2737,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const nextUrl = body.url ?? existing.url;
     const nextHeaders = body.headers ?? existing.headers;
     const nextAttributes = body.attributes ?? existing.attributes;
+    const nextAttributeTypes = body.attribute_types ?? existing.attribute_types ?? {};
+    const nextPayloadFormat = body.payload_format ?? existing.payload_format ?? "auto";
     const nextIdempotencyHeader = body.idempotency_header ?? existing.idempotency_header;
     const nextPrivate = body.allow_private_network ?? existing.allow_private_network;
     if (
@@ -2742,16 +2747,19 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     ) {
       return reply.code(403).send({ error: "this transformation requires admin role" });
     }
-    const attributesChanged =
-      body.attributes !== undefined &&
-      JSON.stringify(body.attributes) !== JSON.stringify(existing.attributes);
-    if (body.enabled === false || attributesChanged) {
+    const schemaChanged =
+      (body.attributes !== undefined &&
+        JSON.stringify(body.attributes) !== JSON.stringify(existing.attributes)) ||
+      (body.attribute_types !== undefined &&
+        JSON.stringify(body.attribute_types) !== JSON.stringify(existing.attribute_types ?? {})) ||
+      (body.payload_format !== undefined && body.payload_format !== existing.payload_format);
+    if (body.enabled === false || schemaChanged) {
       const usage = await listTransformUsage(options.db, options.workspaceId, id);
       if (usage.length > 0) {
         return reply.code(409).send({
           error: body.enabled === false
             ? `transformation is bound to ${usage.length} stream(s); remove those bindings before disabling it`
-            : `transformation is bound to ${usage.length} stream(s); remove those bindings before changing its input attributes`,
+            : `transformation is bound to ${usage.length} stream(s); remove those bindings before changing its input attributes, types, or payload format`,
         });
       }
     }
@@ -2759,12 +2767,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       body.url !== undefined ||
       body.headers !== undefined ||
       body.attributes !== undefined ||
+      body.attribute_types !== undefined ||
       body.idempotency_header !== undefined
     ) {
       await validatePayloadTransformInput(options.db, options.workspaceId, {
         url: nextUrl,
         headers: nextHeaders,
         attributes: nextAttributes,
+        attribute_types: nextAttributeTypes,
         idempotency_header: nextIdempotencyHeader,
       });
     }
@@ -2774,6 +2784,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       ...(body.url === undefined ? {} : { url: body.url }),
       ...(body.headers === undefined ? {} : { headers: body.headers }),
       ...(body.attributes === undefined ? {} : { attributes: body.attributes }),
+      ...(body.attribute_types === undefined ? {} : { attribute_types: body.attribute_types }),
+      ...(body.payload_format === undefined ? {} : { payload_format: nextPayloadFormat }),
       ...(body.timeout_ms === undefined ? {} : { timeout_ms: body.timeout_ms }),
       ...(body.max_attempts === undefined ? {} : { max_attempts: body.max_attempts }),
       ...(body.max_concurrency === undefined ? {} : { max_concurrency: body.max_concurrency }),
