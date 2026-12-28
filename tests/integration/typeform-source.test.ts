@@ -209,8 +209,15 @@ describe("Typeform source", () => {
 
         const responseMatch = /^\/forms\/([^/]+)\/responses$/.exec(url.pathname);
         if (responseMatch) {
-          let items = [...(responses[responseMatch[1]!] ?? [])];
           const after = url.searchParams.get("after");
+          const before = url.searchParams.get("before");
+          if ((after || before) && url.searchParams.get("sort")) {
+            return Response.json(
+              { code: "BAD_REQUEST", description: "can't use before/after param together with sort" },
+              { status: 400 },
+            );
+          }
+          let items = [...(responses[responseMatch[1]!] ?? [])];
           if (after) {
             const index = items.findIndex((item) => item.token === after);
             items = index >= 0 ? items.slice(index + 1) : items;
@@ -479,8 +486,14 @@ describe("Typeform source", () => {
       fld_happy: true,
     });
     expect(batches.at(-1)!.state).toEqual({ cursor: "2026-01-01T10:02:00Z", token: "t3" });
-    expect(requests.some((request) => request.includes("sort=submitted_at%2Casc"))).toBe(true);
-    expect(requests.some((request) => request.includes("after=t2"))).toBe(true);
+    const firstResponseRequest = requests.find((request) =>
+      request.startsWith("GET /forms/form-a/responses"),
+    );
+    expect(firstResponseRequest).toContain("sort=submitted_at%2Casc");
+    expect(firstResponseRequest).not.toContain("after=");
+    const afterRequest = requests.find((request) => request.includes("after=t2"));
+    expect(afterRequest).toBeDefined();
+    expect(afterRequest).not.toContain("sort=");
   });
 
   it("resumes an incremental read after the last response token", async () => {
@@ -496,6 +509,7 @@ describe("Typeform source", () => {
     expect(batches[0]!.state).toEqual({ cursor: "2026-01-01T10:02:00Z", token: "t3" });
     expect(requests.some((request) => request.includes("after=t2"))).toBe(true);
     expect(requests.some((request) => request.includes("since="))).toBe(false);
+    expect(requests.every((request) => !request.includes("sort="))).toBe(true);
   });
 
   it("uses since and skips already-seen responses when only a cursor is stored", async () => {
