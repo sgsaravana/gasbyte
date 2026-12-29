@@ -222,7 +222,9 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   transform models in dependency order, then enabled quality checks for the streams selected in that
   job. A transform or quality failure is recorded and alerted but does not roll back loaded data or
   change the job from successful. Other destination connectors log an explicit warning and skip
-  post-load SQL; transforms are also skipped for partial-stream runs. Both query with statement/job
+  post-load SQL; enabled SQL transform models are also skipped for partial-stream runs, with a
+  warning only when enabled models exist (external payload transformations still run per selected
+  stream). Both query with statement/job
   timeouts and are interrupted on cancellation, canceling active BigQuery jobs.
 - **Transforms.** Models are connection-scoped SQL in the destination dialect executed one statement
   per model under a per-connection advisory lock. BigQuery queries use the destination dataset as
