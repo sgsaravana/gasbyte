@@ -8,6 +8,7 @@ import { Input } from "../../components/ui/input.tsx";
 import { Switch } from "../../components/ui/switch.tsx";
 import { TableCell, TableRow } from "../../components/ui/table.tsx";
 import { DELETE_MODES, READ_MODES, WRITE_MODES, modeLabel } from "../../stream-modes.ts";
+import { stableJson } from "../../lib/stable-json.ts";
 import {
   columnRenamesForSelection,
   normalizeSelectedFields,
@@ -50,6 +51,7 @@ export default function StreamEditorRow(props: {
     row.transformation ?? null,
   );
   const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const appliedSelectionNonce = useRef(props.selectionCommand?.nonce ?? 0);
 
@@ -130,8 +132,8 @@ export default function StreamEditorRow(props: {
     row.selected_fields === null ? fields : fields.filter((field) => row.selected_fields!.includes(field));
   const initialRenames = columnRenamesForSelection(fields, initialSelected, row.column_renames ?? {});
   const dirty =
-    JSON.stringify(body) !==
-    JSON.stringify({
+    stableJson(body) !==
+    stableJson({
       selected: row.selected,
       read: row.read_mode,
       write: row.write_mode,
@@ -162,10 +164,14 @@ export default function StreamEditorRow(props: {
           required: requiredFields,
         })
       : mappingErrors;
-    if (settingsErrors.length > 0 || nextMappingErrors.length > 0) return false;
+    if (settingsErrors.length > 0 || nextMappingErrors.length > 0) {
+      setSaveError([...settingsErrors, ...nextMappingErrors].join(" "));
+      return false;
+    }
+    setSaveError(null);
     setBusy(true);
     try {
-      await api(
+      const result = await api<{ stream: StreamConfigRow; transformation: StreamTransformationBinding | null }>(
         `/connections/${props.connectionId}/streams/${encodeURIComponent(row.namespace)}/${encodeURIComponent(row.stream)}`,
         {
           method: "PATCH",
@@ -177,11 +183,23 @@ export default function StreamEditorRow(props: {
           }),
         },
       );
+      if (selection) {
+        setSelectedColumns(selection.selectedFields);
+        setColumnNames(
+          Object.fromEntries(fields.map((field) => [field, selection.columnRenames[field] ?? field])),
+        );
+        setTransformation(result.transformation ?? selection.transformation ?? null);
+      } else {
+        setTransformation(result.transformation ?? transformation);
+      }
+      setSaveError(null);
       props.onDraftChange(draftKey, null);
       await props.onSaved();
       return true;
     } catch (caught) {
-      props.onError(caught instanceof Error ? caught.message : String(caught));
+      const message = caught instanceof Error ? caught.message : String(caught);
+      setSaveError(message);
+      props.onError(message);
       return false;
     } finally {
       setBusy(false);
@@ -190,7 +208,6 @@ export default function StreamEditorRow(props: {
 
   const saveColumns = async (selection: ColumnSelection): Promise<void> => {
     if (await save(selection)) {
-      setTransformation(selection.transformation ?? null);
       setColumnsOpen(false);
     }
   };
@@ -334,21 +351,24 @@ export default function StreamEditorRow(props: {
         applyDisabled={settingsErrors.length > 0}
         applyLabel="Save columns"
         footerNote="Column changes save with this stream."
+        saveError={saveError}
         onClose={() => setColumnsOpen(false)}
-        onApply={(selection) => {
-          setSelectedColumns(selection.selectedFields);
-          setColumnNames(
-            Object.fromEntries(fields.map((field) => [field, selection.columnRenames[field] ?? field])),
-          );
-          setTransformation(selection.transformation ?? null);
-          void saveColumns(selection);
-        }}
+        onApply={(selection) => void saveColumns(selection)}
       />
     ) : null}
     {errors.length > 0 ? (
       <TableRow>
         <TableCell colSpan={10}>
           <p className="error small">{errors.join(" ")}</p>
+        </TableCell>
+      </TableRow>
+    ) : null}
+    {saveError ? (
+      <TableRow>
+        <TableCell colSpan={10}>
+          <p className="error small" role="alert">
+            Failed to save {row.namespace}.{row.stream}: {saveError}
+          </p>
         </TableCell>
       </TableRow>
     ) : null}
