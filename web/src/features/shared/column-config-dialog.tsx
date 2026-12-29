@@ -889,12 +889,12 @@ export function ColumnConfigDialog(props: {
                 {previewResult ? (
                   previewResult.ok ? (
                     <div className="mt-3 space-y-3 rounded-md border bg-muted/30 p-3 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-medium">Preview result</span>
+                      <div>
+                        <div className="font-medium">Preview result</div>
                         {previewResult.skipped ? null : (
-                          <span className="text-muted-foreground">
+                          <div className="mt-0.5 text-success">
                             HTTP {previewResult.status_code} · {previewResult.duration_ms} ms
-                          </span>
+                          </div>
                         )}
                       </div>
                       {previewResult.skipped ? (

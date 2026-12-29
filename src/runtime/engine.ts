@@ -35,8 +35,9 @@ import { mapLimit, prefetch } from "./concurrency.ts";
 import { assertCdcStreamCount, resolveStreamConcurrency } from "./connection-budget.ts";
 import type { BlobStore } from "./blob-store.ts";
 import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
-import { runTransforms, type TransformRunSummary } from "./transforms.ts";
-import { supportsPostLoad, unsupportedPostLoadMessage } from "./post-load.ts";
+ import { runTransforms, type TransformRunSummary } from "./transforms.ts";
+ import { supportsPostLoad, unsupportedPostLoadMessage } from "./post-load.ts";
+ import { listEnabledTransformModels } from "../db/transform-repo.ts";
 import {
   getPayloadTransform,
   listConnectionStreamTransformations,
@@ -263,6 +264,10 @@ export async function runSync(
       const headers = resolveTransformHeaders(target.transformation.definition, resolved.lookup);
       target.transformHeaders = headers;
       secretValues.push(...Object.values(headers));
+      send(
+        "INFO",
+        `stream ${target.label}: payload transformation "${target.transformation.definition.name}" enabled (${target.transformation.binding.mode})`,
+      );
     }
 
     // Reject two streams that resolve to the same destination before any truncate or write.
@@ -428,6 +433,12 @@ export async function runSync(
                   ...(target.transformHeaders ? { resolvedHeaders: target.transformHeaders } : {}),
                 })
               : destinationRecords;
+            if (target.transformation) {
+              send(
+                "INFO",
+                `stream ${label}: payload transformation "${target.transformation.definition.name}" applied to ${transformedRecords.length} records`,
+              );
+            }
             if (target.destinationHashedFields.length > 0) {
               for (const record of transformedRecords) {
                 hashRecordFields(record.data, target.destinationHashedFields, piiSalt);
@@ -507,7 +518,13 @@ export async function runSync(
     if (!postLoadSupported) {
       send("WARN", unsupportedPostLoadMessage("transforms", bundle.destination.connector));
     } else if (partialStreamRun) {
-      send("WARN", "transforms skipped: partial stream selection");
+      const models = await listEnabledTransformModels(deps.db, bundle.connection.id);
+      if (models.length > 0) {
+        send(
+          "WARN",
+          `post-load SQL transforms skipped: partial stream selection (${models.length} models not run)`,
+        );
+      }
     } else {
       try {
         transformations = await runTransforms(

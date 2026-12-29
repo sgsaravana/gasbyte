@@ -1340,4 +1340,74 @@ describe("payload transformations", () => {
     const rows = await env.db.query<{ n: string }>("select count(*)::text as n from dest.items");
     expect(Number(rows.rows[0]?.n ?? 0)).toBe(0);
   });
+
+  it("runs payload transformations during partial-stream manual syncs", async () => {
+    const transform = await createTransform({ name: "partial-sync-transform" });
+    const bound = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        attributeValues: columnBindings({ display_name: "name", amount: "amount" }),
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    await seedItems(env, 2);
+    await env.db.query("delete from stream_configs where connection_id = $1 and stream = 'other_items'", [
+      connectionId,
+    ]);
+    await env.db.query(
+      `insert into stream_configs (
+         connection_id, namespace, stream, selected, read_mode, write_mode, cursor_field,
+         primary_keys, selected_fields, schema, is_resumable, column_renames, hashed_fields, delete_mode
+       )
+       select connection_id, namespace, 'other_items', true, read_mode, write_mode, cursor_field,
+              primary_keys, selected_fields, schema, is_resumable, column_renames, hashed_fields, delete_mode
+         from stream_configs
+        where connection_id = $1 and namespace = 'src' and stream = 'items'`,
+      [connectionId],
+    );
+    const logs: Array<{ level: string; message: string }> = [];
+    try {
+      const result = await runSync(
+        {
+          db: env.db,
+          secretBox: env.secretBox,
+          batchSize: 1000,
+          piiSalt: env.workspace.id,
+          logger: (level, message) => logs.push({ level, message }),
+        },
+        {
+          ...fakeJob(connectionId, env.workspace.id),
+          streams: [{ namespace: "src", stream: "items" }],
+        },
+        new AbortController().signal,
+      );
+      expect(result.status).toBe("succeeded");
+      expect(result.records).toBe(2);
+      expect(mockRequests).toHaveLength(1);
+      expect(
+        logs.some(
+          (entry) =>
+            entry.level === "INFO" &&
+            entry.message.includes('payload transformation "partial-sync-transform" applied to 2 records'),
+        ),
+      ).toBe(true);
+      expect(
+        logs.some(
+          (entry) =>
+            entry.level === "WARN" && entry.message.includes("post-load SQL transforms skipped"),
+        ),
+      ).toBe(false);
+      const rows = await env.db.query<{ name: string; amount: string }>(
+        "select name, amount::text as amount from dest.items order by id",
+      );
+      expect(rows.rows.map((row) => row.name)).toEqual(["REDACTED-item-1-0", "REDACTED-item-2-0"]);
+      expect(rows.rows.map((row) => Number(row.amount))).toEqual([3, 6]);
+    } finally {
+      await env.db.query("delete from stream_configs where connection_id = $1 and stream = 'other_items'", [
+        connectionId,
+      ]);
+    }
+  });
 });
