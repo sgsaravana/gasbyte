@@ -248,6 +248,12 @@ export const openApiDocument = {
     "/transformations/{id}/test": {
       post: { summary: "Send a sample row or batch synchronously and return the transformed response", responses: { "200": { description: "test result" } } },
     },
+    "/transformations/{id}/executions": {
+      get: {
+        summary: "List persisted sync execution history and redacted failure diagnostics for a payload transformation",
+        responses: { "200": { description: "executions" } },
+      },
+    },
     "/connections/{id}/streams/{namespace}/{stream}/transformation/preview": {
       post: {
         summary: "Fetch a random source record, run the configured transformation once, and show the destination row without writing",

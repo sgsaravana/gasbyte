@@ -8,12 +8,13 @@ import {
   type EffectiveTransformPayloadFormat,
   type TransformAttributeType,
   type TransformAttributeValue,
+  type TransformDiagnosticsView,
   type TransformMode,
   type TransformResponseFormat,
 } from "../core/payload-transforms.ts";
 import { ConnectorError, CancelledError } from "../core/errors.ts";
 import { BlockedTargetError, assertSafeOutboundUrl } from "../core/egress.ts";
-import { resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
+import { redact, resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
 import type { JsonObject, JsonValue, RecordMessage } from "../core/types.ts";
 import { mapLimit } from "./concurrency.ts";
 
@@ -43,6 +44,28 @@ export interface TransformApplyContext {
   fetchImpl?: TransformFetch;
   /** Resolved headers, when the caller already added them to the job secret list. */
   resolvedHeaders?: Record<string, string>;
+  /** Optional aggregate counters for real sync execution history. */
+  trace?: TransformExecutionTrace;
+}
+
+export interface TransformExecutionTrace {
+  requests: number;
+  attempts: number;
+  rateLimitHits: number;
+  statusCode: number | null;
+  matchedRows: number;
+  transformedRows: number;
+}
+
+export function createTransformExecutionTrace(): TransformExecutionTrace {
+  return {
+    requests: 0,
+    attempts: 0,
+    rateLimitHits: 0,
+    statusCode: null,
+    matchedRows: 0,
+    transformedRows: 0,
+  };
 }
 
 export interface TransformTestContext {
@@ -99,6 +122,35 @@ export class TransformRequestError extends ConnectorError {
     this.name = "TransformRequestError";
     this.diagnostics = diagnostics;
   }
+}
+
+function redactNullable(value: string | null, secretValues: string[]): string | null {
+  return value === null ? null : redact(value, secretValues);
+}
+
+export function serializeTransformDiagnostics(
+  error: unknown,
+  secretValues: string[],
+): TransformDiagnosticsView | undefined {
+  if (!(error instanceof TransformRequestError)) return undefined;
+  const d = error.diagnostics;
+  return {
+    failure_kind: d.failureKind,
+    endpoint: redact(d.endpoint, secretValues),
+    request_body: redactNullable(d.requestBody, secretValues),
+    request_body_truncated: d.requestBodyTruncated,
+    status_code: d.statusCode,
+    status_text: redactNullable(d.statusText, secretValues),
+    content_type: redactNullable(d.contentType, secretValues),
+    response_body: redactNullable(d.responseBody, secretValues),
+    response_body_truncated: d.responseBodyTruncated,
+    request_id: redactNullable(d.requestId, secretValues),
+    retry_after: redactNullable(d.retryAfter, secretValues),
+    retryable: d.retryable,
+    attempts: d.attempts,
+    duration_ms: d.durationMs,
+    cause: redactNullable(d.cause, secretValues),
+  };
 }
 
 const MAX_ERROR_BODY_BYTES = 4096;
@@ -322,6 +374,7 @@ interface PostOptions {
   fetchImpl?: TransformFetch;
   attempts?: number;
   skipLimits?: boolean;
+  trace?: TransformExecutionTrace;
 }
 
 function attemptDiagnostics(
@@ -494,6 +547,10 @@ async function postTransform(
   const fetchImpl = options.fetchImpl ?? fetch;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     if (options.signal.aborted) throw new CancelledError();
+    if (options.trace) {
+      if (attempt === 1) options.trace.requests += 1;
+      options.trace.attempts += 1;
+    }
     if (!options.skipLimits) {
       await pace(definition.id, definition.rate_limit_per_minute, options.signal);
       await acquireSlot(definition.id, definition.max_concurrency, options.signal);
@@ -505,9 +562,23 @@ async function postTransform(
       if (!options.skipLimits) releaseSlot(definition.id);
     }
     if (outcome.kind === "ok") {
+      if (options.trace) options.trace.statusCode = outcome.statusCode;
       return { statusCode: outcome.statusCode, body: outcome.body, durationMs: Date.now() - started };
     }
-    if (outcome.kind === "fatal") throw outcome.error;
+    if (outcome.kind === "fatal") {
+      if (options.trace) {
+        const statusCode =
+          outcome.error instanceof TransformRequestError ? outcome.error.diagnostics.statusCode : null;
+        if (statusCode !== null) options.trace.statusCode = statusCode;
+      }
+      throw outcome.error;
+    }
+    if (options.trace) {
+      if (outcome.diagnostics.statusCode === 429) options.trace.rateLimitHits += 1;
+      if (outcome.diagnostics.statusCode !== null) {
+        options.trace.statusCode = outcome.diagnostics.statusCode;
+      }
+    }
     if (attempt >= attempts) {
       throw new TransformRequestError(
         "transient",
@@ -942,6 +1013,7 @@ export async function applyRecordTransformation(
     );
     if (payload) slots.push({ index, payload });
   });
+  if (ctx.trace) ctx.trace.matchedRows = slots.length;
   if (slots.length === 0) return records;
 
   const output = records.slice();
@@ -951,6 +1023,7 @@ export async function applyRecordTransformation(
       ...record,
       data: writeBackData(record.data, responseItem, definition.attributes, attributeValues),
     };
+    if (ctx.trace) ctx.trace.transformedRows += 1;
   };
 
   if (batchMode) {
@@ -974,6 +1047,7 @@ export async function applyRecordTransformation(
       const result = await postTransform(definition, request, resolvedHeaders, {
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+        ...(ctx.trace ? { trace: ctx.trace } : {}),
       });
       let responseItems: JsonObject[];
       try {
@@ -1006,6 +1080,7 @@ export async function applyRecordTransformation(
       const result = await postTransform(definition, request, resolvedHeaders, {
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+        ...(ctx.trace ? { trace: ctx.trace } : {}),
       });
       let responseItem: JsonObject;
       try {

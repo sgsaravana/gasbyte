@@ -514,6 +514,34 @@ export interface TransformTestResult {
   diagnostics?: TransformationDiagnostics;
 }
 
+export interface TransformExecution {
+  id: string;
+  workspace_id: string;
+  connection_id: string;
+  connection_name?: string;
+  job_id: string | null;
+  transform_id: string | null;
+  transform_name: string;
+  namespace: string;
+  stream: string;
+  mode: PayloadTransformMode;
+  status: "succeeded" | "failed" | "cancelled";
+  job_attempt: number;
+  input_rows: number;
+  matched_rows: number;
+  transformed_rows: number;
+  skipped_rows: number;
+  requests: number;
+  attempts: number;
+  retries: number;
+  rate_limit_hits: number;
+  status_code: number | null;
+  duration_ms: number;
+  error_message: string | null;
+  diagnostics: TransformationDiagnostics | null;
+  created_at: string;
+}
+
 export interface TriggerSummary {
   id: string;
   workspace_id: string;

@@ -71,6 +71,12 @@ The core invariants across all phases:
   transformation once, and show the destination row without writing to the destination. Inline
   TypeScript transform scripts remain deferred to phase 2.
 
+- Transformation execution history: real sync batches record per-connection/stream transformation
+  status, row counts, HTTP status, request/attempt/retry/429 counts, duration, error message, and
+  secret-redacted failure request/response diagnostics. The Transformations page exposes a history
+  drawer, viewer API responses omit diagnostics, and retention defaults to 30 days
+  (`GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS`).
+
 - Event triggers: durable event outbox, connection-scoped bindings, lifecycle and post-load events,
   filters, signed/retried HTTP and chat/incident delivery, object-storage JSONL archives, delivery
   visibility and replay, and authenticated inbound webhooks with idempotency and rate limits.
@@ -146,6 +152,7 @@ not claimed as operationally verified.
 |---|---|---|---|
 | External transform runner (inline scripts) | Medium | Isolated runtime | Project build runs after sync; failures reported separately; phase 1 external API pre-load transformations delivered above |
 | Pre-load payload transformations | High | External API transform definition and stream binding | **Phase 1 beta:** per-row/parallel/per-batch external calls before destination writes; inline TypeScript scripts deferred |
+| Transformation execution history | Medium | Persisted payload transform execution records | Delivered: per-batch execution counts, retries, rate-limit hits, duration, redacted failure diagnostics, API and history drawer, 30-day retention |
 | Independent transform scheduling | Medium | Transform scheduler | Models run without a preceding sync |
 | Event triggers | High | Durable event outbox and delivery dispatcher | **Delivered in 1.1.0:** sync lifecycle and post-load events delivered at least once to scoped webhook, chat, incident, and object-storage sinks with signatures, retries, filters, delivery visibility, replay, and inbound webhooks; see [`EVENT_TRIGGERS.md`](EVENT_TRIGGERS.md) |
 | Data contracts | Low | Schema registry or local contract store | Violation blocks promotion |

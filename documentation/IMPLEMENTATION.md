@@ -201,7 +201,12 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   return structured diagnostics to the authenticated UI: endpoint, failure kind, HTTP status,
   attempts, duration, request ID, Retry-After, content type, and bounded outgoing-request and
   incoming-response body excerpts with resolved secrets redacted; bodies are never written to logs
-  or audit details. Inline
+  or audit details. Real syncs persist one `payload_transform_executions` row per stream batch with
+  mode, status, input/matched/transformed/skipped rows, requests, attempts, retries, HTTP 429 hits,
+  last HTTP status, duration, error message, and secret-redacted failure diagnostics; the
+  Transformations page history drawer queries `GET /api/transformations/:id/executions`, viewer-role
+  responses omit diagnostics, and worker retention prunes rows after
+  `GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS` (default 30). Inline
   TypeScript scripts remain phase 2.
 - **Secret keys and names.** Each secret has an immutable `key` used by `secret://key` references
   and an editable readable `name` label. Existing secrets backfill the label from the key; changing

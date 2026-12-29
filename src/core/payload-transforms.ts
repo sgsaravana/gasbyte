@@ -43,6 +43,25 @@ export type TransformAttributeValue =
 export const DEFAULT_TRANSFORM_BATCH_SIZE = 100;
 export const DEFAULT_TRANSFORM_MAX_BYTES = 1024 * 1024;
 export const DEFAULT_TRANSFORM_CONCURRENCY = 4;
+
+/** Secret-redacted diagnostics returned by API endpoints and stored in execution history. */
+export interface TransformDiagnosticsView {
+  failure_kind: string;
+  endpoint: string;
+  request_body: string | null;
+  request_body_truncated: boolean;
+  status_code: number | null;
+  status_text: string | null;
+  content_type: string | null;
+  response_body: string | null;
+  response_body_truncated: boolean;
+  request_id: string | null;
+  retry_after: string | null;
+  retryable: boolean;
+  attempts: number;
+  duration_ms: number;
+  cause: string | null;
+}
 export const DEFAULT_IDEMPOTENCY_HEADER = "Idempotency-Key";
 export const MAX_TRANSFORM_BATCH_SIZE = 5000;
 export const MAX_TRANSFORM_BODY_BYTES = 5_000_000;
