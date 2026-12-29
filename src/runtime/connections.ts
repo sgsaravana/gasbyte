@@ -254,6 +254,8 @@ async function validateSelectionTransformation(
     }),
     payloadFormat: input.payloadFormat ?? definition.payload_format ?? "object",
     attributeTypes: definition.attribute_types ?? {},
+    responseFormat: input.responseFormat ?? "same",
+    responseAttribute: input.responseAttribute ?? null,
   });
 }
 

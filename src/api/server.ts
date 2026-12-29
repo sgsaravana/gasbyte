@@ -304,6 +304,8 @@ const streamTransformationBody = z.object({
   transformId: z.string().uuid(),
   mode: z.enum(TRANSFORM_MODES),
   payloadFormat: z.enum(["object", "array"]).nullable().optional(),
+  responseFormat: z.enum(["same", "object", "array"]).optional(),
+  responseAttribute: z.string().min(1).max(128).nullable().optional(),
   attributeValues: z
     .record(z.string().min(1).max(128), transformAttributeValueBody)
     .default({}),
@@ -714,6 +716,8 @@ async function validateStreamTransformationBinding(
     transformId: string;
     mode: TransformMode;
     payloadFormat?: "object" | "array" | null;
+    responseFormat?: "same" | "object" | "array";
+    responseAttribute?: string | null;
     attributeValues: Record<string, TransformAttributeValue>;
   },
   stream: {
@@ -733,6 +737,8 @@ async function validateStreamTransformationBinding(
     destinationColumns: destinationColumnNames(stream),
     payloadFormat: input.payloadFormat ?? definition.payload_format ?? "object",
     attributeTypes: definition.attribute_types ?? {},
+    responseFormat: input.responseFormat ?? "same",
+    responseAttribute: input.responseAttribute ?? null,
   });
 }
 
@@ -887,6 +893,8 @@ async function runStreamTransformationPreview(
     }),
     payloadFormat: draft.payloadFormat ?? definition.payload_format ?? "object",
     attributeTypes: definition.attribute_types ?? {},
+    responseFormat: draft.responseFormat ?? "same",
+    responseAttribute: draft.responseAttribute ?? null,
   });
   const runtime = {
     definition,
@@ -894,6 +902,8 @@ async function runStreamTransformationPreview(
       transform_id: definition.id,
       mode: draft.mode,
       payload_format: draft.payloadFormat ?? null,
+      response_format: draft.responseFormat ?? "same",
+      response_attribute: draft.responseAttribute ?? null,
       attribute_values: draft.attributeValues ?? {},
       batch_size: draft.batchSize ?? DEFAULT_TRANSFORM_BATCH_SIZE,
       max_bytes: draft.maxBytes ?? DEFAULT_TRANSFORM_MAX_BYTES,
@@ -1810,6 +1820,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
             transformId: existingBinding.transform_id,
             mode: existingBinding.mode,
             payloadFormat: existingBinding.payload_format,
+            responseFormat: existingBinding.response_format,
+            responseAttribute: existingBinding.response_attribute,
             attributeValues: existingBinding.attribute_values,
           },
           mergedForBinding,

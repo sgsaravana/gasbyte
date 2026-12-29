@@ -7,6 +7,7 @@ import {
   type PayloadTransformAttributeType,
   type PayloadTransformFormat,
   type PayloadTransformMode,
+  type PayloadTransformResponseFormat,
   type StreamConfigRow,
   type StreamTransformationBinding,
   type TransformationPreviewResult,
@@ -135,6 +136,11 @@ export function ColumnConfigDialog(props: {
   );
   const [bindingPayloadFormat, setBindingPayloadFormat] = useState<"" | "object" | "array">(
     props.transformation?.payloadFormat ?? "",
+  );
+  const [bindingResponseFormat, setBindingResponseFormat] =
+    useState<PayloadTransformResponseFormat>(props.transformation?.responseFormat ?? "same");
+  const [responseAttribute, setResponseAttribute] = useState(
+    props.transformation?.responseAttribute ?? "",
   );
   const [attributeValueDrafts, setAttributeValueDrafts] = useState<Record<string, AttributeValueDraft>>({});
   const [batchSize, setBatchSize] = useState(String(props.transformation?.batchSize ?? 100));
@@ -291,6 +297,26 @@ export function ColumnConfigDialog(props: {
         return `Value for attribute "${attribute}" ${parsed.error}`;
       }
     }
+    if (responseAttribute) {
+      if (!selectedTransform.attributes.includes(responseAttribute)) {
+        return `Response attribute "${responseAttribute}" is not declared on this transformation`;
+      }
+      const responseDraft = attributeValueDrafts[responseAttribute];
+      if (!responseDraft) return `Configure a value for response attribute "${responseAttribute}"`;
+      if (
+        responseDraft.source !== "row" &&
+        responseDraft.source !== "batch" &&
+        responseDraft.source !== "column"
+      ) {
+        return `Response attribute "${responseAttribute}" must use the row/batch payload or a destination column`;
+      }
+      if (batchMode && responseDraft.source !== "batch" && responseDraft.source !== "column") {
+        return `Response attribute "${responseAttribute}" must use the entire batch or a destination column in per-batch mode`;
+      }
+      if (!batchMode && responseDraft.source !== "row" && responseDraft.source !== "column") {
+        return `Response attribute "${responseAttribute}" must use the entire row or a destination column in per-row mode`;
+      }
+    }
     if (transformMode === "batch") {
       const rows = Number(batchSize);
       if (!Number.isInteger(rows) || rows < 1 || rows > 5000) return "Batch size must be 1-5000";
@@ -311,6 +337,7 @@ export function ColumnConfigDialog(props: {
     concurrency,
     destinationColumns,
     maxBytes,
+    responseAttribute,
     selectedTransform,
     transformId,
     transformLoadError,
@@ -318,9 +345,10 @@ export function ColumnConfigDialog(props: {
   ]);
   const chooseTransform = (nextId: string): void => {
     setTransformId(nextId);
-    setBindingPayloadFormat(
-      props.transformation?.transformId === nextId ? (props.transformation.payloadFormat ?? "") : "",
-    );
+    const existing = props.transformation?.transformId === nextId ? props.transformation : null;
+    setBindingPayloadFormat(existing?.payloadFormat ?? "");
+    setBindingResponseFormat(existing?.responseFormat ?? "same");
+    setResponseAttribute(existing?.responseAttribute ?? "");
     const definition = transformations.find((entry) => entry.id === nextId);
     if (!definition) {
       setAttributeValueDrafts({});
@@ -365,6 +393,8 @@ export function ColumnConfigDialog(props: {
       transformId,
       mode: transformMode,
       payloadFormat: bindingPayloadFormat || null,
+      responseFormat: bindingResponseFormat,
+      responseAttribute: responseAttribute || null,
       attributeValues,
       batchSize: Number(batchSize) || 100,
       maxBytes: Number(maxBytes) || 1_048_576,
@@ -612,6 +642,43 @@ export function ColumnConfigDialog(props: {
                       Overrides the transformation default for this stream binding.
                     </span>
                   </label>
+                  <label className="config-field">
+                    <span className="field-label">Expected response format</span>
+                    <SelectField
+                      value={bindingResponseFormat}
+                      onValueChange={(value) =>
+                        setBindingResponseFormat(value as PayloadTransformResponseFormat)
+                      }
+                      disabled={props.busy}
+                      options={[
+                        { value: "same", label: "Same as request payload" },
+                        { value: "object", label: "JSON object" },
+                        { value: "array", label: "JSON array" },
+                      ]}
+                    />
+                    <span className="field-hint">
+                      What the API returns on success; values may be transformed.
+                    </span>
+                  </label>
+                  <label className="config-field">
+                    <span className="field-label">Response source</span>
+                    <SelectField
+                      value={responseAttribute}
+                      onValueChange={setResponseAttribute}
+                      disabled={props.busy}
+                      options={[
+                        { value: "", label: "Mirror request attributes" },
+                        ...selectedTransform.attributes.map((attribute) => ({
+                          value: attribute,
+                          label: `Use response attribute "${attribute}"`,
+                        })),
+                      ]}
+                    />
+                    <span className="field-hint">
+                      Mirror requires every request attribute in the response. Choose one attribute
+                      to use its value as the transformed row or batch and ignore other response fields.
+                    </span>
+                  </label>
                   <div className="sm:col-span-2 rounded-md border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
                     <div>
                       Effective payload format:{" "}
@@ -625,6 +692,18 @@ export function ColumnConfigDialog(props: {
                       {effectiveFormat === "array"
                         ? " · Each request body is a JSON array containing one attribute object."
                         : " · Each request body is one JSON attribute object."}
+                    </div>
+                    <div className="mt-1">
+                      Response:{" "}
+                      <span className="font-mono text-foreground">
+                        {bindingResponseFormat === "same"
+                          ? effectiveFormat
+                          : bindingResponseFormat}
+                      </span>
+                      {" · "}
+                      {responseAttribute
+                        ? `selected attribute "${responseAttribute}" is synced to the destination`
+                        : "all request attributes must mirror in the response"}
                     </div>
                     <div className="mt-1">
                       Destination columns:{" "}

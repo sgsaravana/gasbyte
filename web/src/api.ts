@@ -410,6 +410,7 @@ export interface UsageReport {
 
 export type PayloadTransformMode = "row" | "row_parallel" | "batch";
 export type PayloadTransformFormat = "auto" | "object" | "array";
+export type PayloadTransformResponseFormat = "same" | "object" | "array";
 export type PayloadTransformAttributeType =
   | "any"
   | "string"
@@ -465,6 +466,8 @@ export interface StreamTransformationBinding {
   transformId: string;
   mode: PayloadTransformMode;
   payloadFormat?: "object" | "array" | null;
+  responseFormat?: PayloadTransformResponseFormat;
+  responseAttribute?: string | null;
   attributeValues: Record<string, TransformAttributeValue>;
   batchSize: number;
   maxBytes: number;

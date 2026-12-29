@@ -9,6 +9,7 @@ import {
   type TransformAttributeType,
   type TransformAttributeValue,
   type TransformMode,
+  type TransformResponseFormat,
 } from "../core/payload-transforms.ts";
 import { ConnectorError, CancelledError } from "../core/errors.ts";
 import { BlockedTargetError, assertSafeOutboundUrl } from "../core/egress.ts";
@@ -21,6 +22,8 @@ export type TransformBindingConfig = Pick<
   | "transform_id"
   | "mode"
   | "payload_format"
+  | "response_format"
+  | "response_attribute"
   | "attribute_values"
   | "batch_size"
   | "max_bytes"
@@ -630,12 +633,142 @@ function buildBatchPayload(
   return payload;
 }
 
-function validateBindingResponse(
+function responseTopLevelFormat(
+  request: JsonObject | JsonObject[],
+  responseFormat: TransformResponseFormat,
+): "object" | "array" {
+  if (responseFormat === "same") return Array.isArray(request) ? "array" : "object";
+  return responseFormat;
+}
+
+function validateMirrorBindingResponse(
   response: unknown,
   request: JsonObject | JsonObject[],
   definition: PayloadTransformRow,
+  responseFormat: TransformResponseFormat,
 ): void {
-  validateTransformResponseShape(response, request, definition.name);
+  if (responseFormat === "same") {
+    validateTransformResponseShape(response, request, definition.name);
+    return;
+  }
+  if (responseFormat === "object") {
+    const expected = Array.isArray(request) ? request[0]! : request;
+    validateTransformResponseShape(response, expected, definition.name);
+    return;
+  }
+  const expected = Array.isArray(request) ? request : [request];
+  validateTransformResponseShape(response, expected, definition.name);
+}
+
+function isPlainJsonObject(value: unknown): value is JsonObject {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function responsePayloadObject(
+  responseBody: unknown,
+  request: JsonObject | JsonObject[],
+  responseFormat: TransformResponseFormat,
+  definition: PayloadTransformRow,
+): JsonObject {
+  const prefix = `transformation "${definition.name}": `;
+  const top = responseTopLevelFormat(request, responseFormat);
+  if (top === "array") {
+    const expectedLength = Array.isArray(request) ? request.length : 1;
+    if (!Array.isArray(responseBody)) {
+      throw new ConnectorError("config", `${prefix}response must be a JSON array`, {
+        retryable: false,
+      });
+    }
+    if (responseBody.length !== expectedLength) {
+      throw new ConnectorError(
+        "config",
+        `${prefix}response had ${responseBody.length} items for ${expectedLength} expected items`,
+        { retryable: false },
+      );
+    }
+    const item = responseBody[0];
+    if (!isPlainJsonObject(item)) {
+      throw new ConnectorError("config", `${prefix}response item must be a JSON object`, {
+        retryable: false,
+      });
+    }
+    return item;
+  }
+  if (!isPlainJsonObject(responseBody)) {
+    throw new ConnectorError("config", `${prefix}response must be a JSON object`, {
+      retryable: false,
+    });
+  }
+  return responseBody;
+}
+
+function extractBindingResponseItems(
+  responseBody: unknown,
+  request: JsonObject | JsonObject[],
+  definition: PayloadTransformRow,
+  binding: TransformBindingConfig,
+  expectedRows: number,
+): JsonObject[] {
+  const responseFormat = binding.response_format ?? "same";
+  if (!binding.response_attribute) {
+    validateMirrorBindingResponse(responseBody, request, definition, responseFormat);
+    return [responsePayloadObject(responseBody, request, responseFormat, definition)];
+  }
+  const prefix = `transformation "${definition.name}": `;
+  const responseObject = responsePayloadObject(responseBody, request, responseFormat, definition);
+  const attribute = binding.response_attribute;
+  if (!(attribute in responseObject)) {
+    throw new ConnectorError(
+      "config",
+      `${prefix}response is missing response attribute "${attribute}"`,
+      { retryable: false },
+    );
+  }
+  const value = responseObject[attribute];
+  const attributeValues = binding.attribute_values ?? {};
+  const spec = attributeValues[attribute];
+  if (
+    !spec ||
+    (spec.source !== "row" && spec.source !== "batch" && spec.source !== "column")
+  ) {
+    throw new ConnectorError(
+      "config",
+      `${prefix}response attribute "${attribute}" is not bound to a syncable value`,
+      { retryable: false },
+    );
+  }
+  if (binding.mode === "batch") {
+    if (!Array.isArray(value)) {
+      throw new ConnectorError(
+        "config",
+        `${prefix}response attribute "${attribute}" must be a JSON array for per-batch bindings`,
+        { retryable: false },
+      );
+    }
+    if (value.length !== expectedRows) {
+      throw new ConnectorError(
+        "config",
+        `${prefix}response attribute "${attribute}" had ${value.length} rows for ${expectedRows} request rows`,
+        { retryable: false },
+      );
+    }
+    if (spec.source === "batch" && !value.every((entry) => isPlainJsonObject(entry))) {
+      throw new ConnectorError(
+        "config",
+        `${prefix}response attribute "${attribute}" must contain JSON objects for per-batch bindings`,
+        { retryable: false },
+      );
+    }
+    return value.map((entry) => ({ [attribute]: entry as JsonValue }));
+  }
+  if (spec.source === "row" && !isPlainJsonObject(value)) {
+    throw new ConnectorError(
+      "config",
+      `${prefix}response attribute "${attribute}" must be a JSON object for per-row bindings`,
+      { retryable: false },
+    );
+  }
+  return [{ [attribute]: value as JsonValue }];
 }
 
 function writeBackData(
@@ -842,17 +975,25 @@ export async function applyRecordTransformation(
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
+      let responseItems: JsonObject[];
       try {
-        validateBindingResponse(result.body, request, definition);
+        const extracted = extractBindingResponseItems(
+          result.body,
+          request,
+          definition,
+          binding,
+          chunk.length,
+        );
+        responseItems = binding.response_attribute
+          ? extracted
+          : chunk.map((_, index) =>
+              batchResponseItem(extracted[0]!, definition.attributes, attributeValues, index),
+            );
       } catch (error) {
         throw responseShapeError(definition, request, result, error);
       }
-      const response =
-        effectiveFormat === "array"
-          ? (result.body as JsonObject[])[0]!
-          : (result.body as JsonObject);
       chunk.forEach((slot, index) => {
-        writeBack(slot, batchResponseItem(response, definition.attributes, attributeValues, index));
+        writeBack(slot, responseItems[index]!);
       });
     }
   } else {
@@ -866,15 +1007,12 @@ export async function applyRecordTransformation(
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
+      let responseItem: JsonObject;
       try {
-        validateBindingResponse(result.body, request, definition);
+        responseItem = extractBindingResponseItems(result.body, request, definition, binding, 1)[0]!;
       } catch (error) {
         throw responseShapeError(definition, request, result, error);
       }
-      const responseItem =
-        effectiveFormat === "array"
-          ? (result.body as JsonObject[])[0]!
-          : (result.body as JsonObject);
       writeBack(slot, responseItem);
     });
   }
@@ -963,20 +1101,13 @@ export async function previewTransformRecord(
     skipLimits: true,
   });
   try {
-    validateBindingResponse(result.body, request, definition);
+    const extracted = extractBindingResponseItems(result.body, request, definition, binding, 1);
+    responseItem =
+      batchMode && !binding.response_attribute
+        ? batchResponseItem(extracted[0]!, definition.attributes, attributeValues, 0)
+        : extracted[0]!;
   } catch (error) {
     throw responseShapeError(definition, request, result, error);
-  }
-  if (batchMode) {
-    const response =
-      effectiveFormat === "array"
-        ? (result.body as JsonObject[])[0]!
-        : (result.body as JsonObject);
-    responseItem = batchResponseItem(response, definition.attributes, attributeValues, 0);
-  } else if (effectiveFormat === "array") {
-    responseItem = (result.body as JsonObject[])[0]!;
-  } else {
-    responseItem = result.body as JsonObject;
   }
   return {
     skipped: false,

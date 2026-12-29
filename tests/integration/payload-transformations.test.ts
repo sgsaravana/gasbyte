@@ -30,6 +30,8 @@ interface StreamResponse {
     transformId: string;
     mode: string;
     payloadFormat?: "object" | "array" | null;
+    responseFormat?: "same" | "object" | "array";
+    responseAttribute?: string | null;
     attributeValues: Record<string, unknown>;
     batchSize: number;
     maxBytes: number;
@@ -226,6 +228,17 @@ describe("payload transformations", () => {
           return Response.json({
             items: payload.items.map((row) => transformFullRow(row)),
             keys: payload.keys,
+          });
+        }
+        if (new URL(request.url).pathname === "/batch-object-response-attr") {
+          const payload = body as {
+            items: Array<Record<string, unknown>>;
+            keys: string;
+          };
+          return Response.json({
+            success: true,
+            request_metadata: payload.keys,
+            items: payload.items.map((row) => transformFullRow(row)),
           });
         }
         if (Array.isArray(body)) {
@@ -1026,6 +1039,91 @@ describe("payload transformations", () => {
       items: [{ id: expect.anything(), full_name: expect.anything(), amount: expect.anything() }],
       keys: "pii",
     });
+    expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
+  });
+
+  it("uses a configured response attribute when the response omits request attributes", async () => {
+    const transform = await createTransform({
+      name: "response-attribute-transform",
+      url: `http://127.0.0.1:${mockPort}/batch-object-response-attr`,
+      attributes: ["items", "keys"],
+      attribute_types: { items: "array", keys: "string" },
+      payload_format: "object",
+    });
+    const invalid = await bindStream({
+      write: "overwrite",
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        responseAttribute: "keys",
+        attributeValues: {
+          items: { source: "batch" },
+          keys: { source: "static", value: "pii" },
+        },
+      },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body.error).toContain("entire batch or a destination column");
+
+    const bound = await bindStream({
+      write: "overwrite",
+      columnRenames: { name: "full_name" },
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        responseFormat: "same",
+        responseAttribute: "items",
+        attributeValues: {
+          items: { source: "batch" },
+          keys: { source: "static", value: "pii" },
+        },
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    expect(bound.body.transformation?.responseFormat).toBe("same");
+    expect(bound.body.transformation?.responseAttribute).toBe("items");
+
+    await seedItems(env, 2);
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(mockRequests).toHaveLength(1);
+    expect(mockRequests[0]!.body).toEqual({
+      items: [
+        expect.objectContaining({ full_name: "item-1-0" }),
+        expect.objectContaining({ full_name: "item-2-0" }),
+      ],
+      keys: "pii",
+    });
+    const rows = await env.db.query<{ full_name: string }>(
+      "select full_name from dest.items order by id",
+    );
+    expect(rows.rows.map((row) => row.full_name)).toEqual(["ROW-item-1-0", "ROW-item-2-0"]);
+
+    await seedItems(env, 1);
+    const preview = await api.inject({
+      method: "POST",
+      url: `/api/connections/${connectionId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        transformation: {
+          transformId: transform.id,
+          mode: "batch",
+          responseFormat: "same",
+          responseAttribute: "items",
+          attributeValues: {
+            items: { source: "batch" },
+            keys: { source: "static", value: "pii" },
+          },
+        },
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    const previewBody = json<PreviewResponse>(preview);
+    expect(previewBody.ok).toBe(true);
     expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
   });
 
