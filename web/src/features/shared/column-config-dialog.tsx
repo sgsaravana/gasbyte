@@ -16,6 +16,15 @@ import { SelectField } from "../../components/select-field.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Checkbox } from "../../components/ui/checkbox.tsx";
 import { Input } from "../../components/ui/input.tsx";
+import {
+  emptyManualDraft,
+  isManualValueTypeCompatible,
+  manualDraftFromValue,
+  manualValuePlaceholder,
+  manualValueTypeOptions,
+  parseManualValue,
+  type ManualValueType,
+} from "../../manual-value.ts";
 import { columnRenamesForSelection, validateColumnMapping } from "../../stream-validation.ts";
 import type { ColumnSelection } from "./stream-selection.ts";
 import { TransformationDiagnosticsPanel } from "./transformation-diagnostics.tsx";
@@ -23,47 +32,12 @@ import { TransformationDiagnosticsPanel } from "./transformation-diagnostics.tsx
 interface AttributeValueDraft {
   source: "row" | "batch" | "column" | "static";
   column: string;
+  manualType: ManualValueType;
   staticText: string;
 }
 
 function effectivePayloadFormat(format: PayloadTransformFormat): "object" | "array" {
   return format === "array" ? "array" : "object";
-}
-
-function staticTextFromValue(type: PayloadTransformAttributeType, value: unknown): string {
-  if (type === "string" && typeof value === "string") return value;
-  return JSON.stringify(value);
-}
-
-function parseStaticText(
-  type: PayloadTransformAttributeType,
-  text: string,
-): { value: unknown } | { error: string } {
-  const trimmed = text.trim();
-  if (type === "string") return { value: text };
-  if (type === "number") {
-    const number = Number(trimmed);
-    if (trimmed === "" || !Number.isFinite(number)) return { error: "must be a number" };
-    return { value: number };
-  }
-  if (type === "boolean") {
-    if (trimmed === "true") return { value: true };
-    if (trimmed === "false") return { value: false };
-    return { error: 'must be "true" or "false"' };
-  }
-  if (trimmed === "") return { error: "must be valid JSON" };
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (type === "object" && (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))) {
-      return { error: "must be a JSON object" };
-    }
-    if (type === "array" && !Array.isArray(parsed)) {
-      return { error: "must be a JSON array" };
-    }
-    return { value: parsed };
-  } catch {
-    return { error: "must be valid JSON" };
-  }
 }
 
 function attributeDraftFromValue(
@@ -72,19 +46,22 @@ function attributeDraftFromValue(
   destinationColumns: string[],
   type: PayloadTransformAttributeType,
 ): AttributeValueDraft {
-  if (value?.source === "row" || value?.source === "batch") {
-    return { source: value.source, column: "", staticText: "" };
-  }
+  const manual = emptyManualDraft(type);
   if (value?.source === "static") {
-    return { source: "static", column: "", staticText: staticTextFromValue(type, value.value) };
+    const draft = manualDraftFromValue(type, value.value);
+    return { source: "static", column: "", manualType: draft.manualType, staticText: draft.text };
+  }
+  const base = { column: "", manualType: manual.manualType, staticText: manual.text };
+  if (value?.source === "row" || value?.source === "batch") {
+    return { source: value.source, ...base };
   }
   if (value?.source === "column") {
-    return { source: "column", column: value.column, staticText: "" };
+    return { source: "column", ...base, column: value.column };
   }
   return {
     source: "column",
+    ...base,
     column: destinationColumns.includes(attribute) ? attribute : "",
-    staticText: "",
   };
 }
 
@@ -110,7 +87,10 @@ function parseAttributeDrafts(
       values[attribute] = { source: "column", column: draft.column };
       continue;
     }
-    const parsed = parseStaticText(attributeTypes[attribute] ?? "any", draft.staticText);
+    if (!isManualValueTypeCompatible(attributeTypes[attribute] ?? "any", draft.manualType)) {
+      return null;
+    }
+    const parsed = parseManualValue(draft.manualType, draft.staticText);
     if ("error" in parsed) return null;
     values[attribute] = { source: "static", value: parsed.value };
   }
@@ -142,6 +122,7 @@ export function ColumnConfigDialog(props: {
   onApply: (selection: ColumnSelection) => void;
 }) {
   const fields = useMemo(() => Object.keys(props.jsonSchema.properties ?? {}), [props.jsonSchema]);
+  const [step, setStep] = useState<"columns" | "transformation">("columns");
   const [selectedColumns, setSelectedColumns] = useState<string[] | null>(props.selectedFields);
   const [columnNames, setColumnNames] = useState<Record<string, string>>(() =>
     Object.fromEntries(fields.map((field) => [field, props.columnRenames[field] ?? field])),
@@ -299,7 +280,13 @@ export function ColumnConfigDialog(props: {
         }
         continue;
       }
-      const parsed = parseStaticText(type, draft.staticText);
+      if (!isManualValueTypeCompatible(type, draft.manualType)) {
+        const allowed = manualValueTypeOptions(type)
+          .map((option) => option.label)
+          .join(", ");
+        return `Manual value type for "${attribute}" must be ${allowed} to match declared type ${type}`;
+      }
+      const parsed = parseManualValue(draft.manualType, draft.staticText);
       if ("error" in parsed) {
         return `Value for attribute "${attribute}" ${parsed.error}`;
       }
@@ -384,12 +371,13 @@ export function ColumnConfigDialog(props: {
       concurrency: Number(concurrency) || 4,
     };
   };
-  const apply = (): void => {
-    if (props.applyDisabled || mappingErrors.length > 0 || transformationError) return;
+  const apply = (skipTransformation = false): void => {
+    if (props.applyDisabled || mappingErrors.length > 0) return;
+    if (!skipTransformation && transformationError) return;
     props.onApply({
       selectedFields: selectedColumnsForSync.length === fields.length ? null : selectedColumnsForSync,
       columnRenames,
-      transformation: currentTransformation(),
+      transformation: skipTransformation ? null : currentTransformation(),
     });
   };
   const runPreview = async (): Promise<void> => {
@@ -450,9 +438,20 @@ export function ColumnConfigDialog(props: {
               <Columns3 className="h-4 w-4 text-muted-foreground" />
               Advanced column configuration
             </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+              <span className={step === "columns" ? "font-semibold text-foreground" : undefined}>
+                1. Columns
+              </span>
+              <span aria-hidden="true">→</span>
+              <span className={step === "transformation" ? "font-semibold text-foreground" : undefined}>
+                2. Transformation
+              </span>
+            </div>
             <p className="mt-1 text-xs leading-5 text-muted-foreground">
-              {props.namespace}.{props.stream} · choose the source columns to sync. Destination names
-              default to the source name; rename any column that should land under a different name.
+              {props.namespace}.{props.stream} ·{" "}
+              {step === "columns"
+                ? "choose the source columns to sync and rename destination columns if needed."
+                : "optionally configure a transformation, or save the column settings without one."}
             </p>
           </div>
           <Button
@@ -466,6 +465,8 @@ export function ColumnConfigDialog(props: {
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">
+          {step === "columns" ? (
+            <>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-medium">Columns</span>
             <div className="flex flex-wrap items-center gap-1">
@@ -550,8 +551,9 @@ export function ColumnConfigDialog(props: {
               </span>
             )}
           </div>
-
-          <div className="mt-5 rounded-lg border p-4">
+            </>
+          ) : (
+          <div className="rounded-lg border p-4">
             <div className="mb-1 text-sm font-medium">Transformation (optional)</div>
             <p className="mb-3 text-xs leading-5 text-muted-foreground">
               POST data to an external API before writing to the destination. Per-row modes bind the
@@ -733,34 +735,38 @@ export function ColumnConfigDialog(props: {
                                 }))}
                               />
                             ) : (
-                              <Input
-                                value={draft.staticText}
-                                disabled={props.busy}
-                                className="font-mono text-sm"
-                                placeholder={
-                                  type === "string"
-                                    ? "manual text"
-                                    : type === "number"
-                                      ? "42"
-                                      : type === "boolean"
-                                        ? "true"
-                                        : type === "object"
-                                          ? '{"key":"value"}'
-                                          : type === "array"
-                                            ? "[1, 2, 3]"
-                                            : '"constant" or {"key":"value"}'
-                                }
-                                aria-label={`Manual value for ${attribute}`}
-                                onChange={(event) =>
-                                  setAttributeValueDrafts((previous) => ({
-                                    ...previous,
-                                    [attribute]: {
-                                      ...draft,
-                                      staticText: event.target.value,
-                                    },
-                                  }))
-                                }
-                              />
+                              <div className="grid grid-cols-[minmax(0,0.85fr)_minmax(0,1.25fr)] gap-2">
+                                <SelectField
+                                  value={draft.manualType}
+                                  disabled={props.busy}
+                                  onValueChange={(value) =>
+                                    setAttributeValueDrafts((previous) => ({
+                                      ...previous,
+                                      [attribute]: {
+                                        ...draft,
+                                        manualType: value as ManualValueType,
+                                      },
+                                    }))
+                                  }
+                                  options={manualValueTypeOptions(type)}
+                                />
+                                <Input
+                                  value={draft.staticText}
+                                  disabled={props.busy}
+                                  className="font-mono text-sm"
+                                  placeholder={manualValuePlaceholder(draft.manualType)}
+                                  aria-label={`Manual value for ${attribute}`}
+                                  onChange={(event) =>
+                                    setAttributeValueDrafts((previous) => ({
+                                      ...previous,
+                                      [attribute]: {
+                                        ...draft,
+                                        staticText: event.target.value,
+                                      },
+                                    }))
+                                  }
+                                />
+                              </div>
                             )}
                           </div>
                         );
@@ -768,8 +774,8 @@ export function ColumnConfigDialog(props: {
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">
                       Per-row modes offer the entire row, per-batch mode offers the entire batch, and
-                      any attribute can use a selected destination column or a manual value. Text
-                      attributes take raw text; other types take JSON literals.
+                      any attribute can use a selected destination column or a manual value. Manual
+                      values choose an explicit type; strings use raw text and arrays/objects use JSON.
                     </p>
                   </div>
                 </>
@@ -864,24 +870,54 @@ export function ColumnConfigDialog(props: {
               </div>
             ) : null}
           </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/20 px-5 py-3">
           <span className="text-xs text-muted-foreground">{props.footerNote}</span>
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" disabled={props.busy} onClick={props.onClose}>
-              Close
-            </Button>
-            <Button
-              size="sm"
-              disabled={
-                props.busy || props.applyDisabled || mappingErrors.length > 0 || Boolean(transformationError)
-              }
-              onClick={apply}
-            >
-              {props.applyLabel}
-            </Button>
-          </div>
+          {step === "columns" ? (
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" disabled={props.busy} onClick={props.onClose}>
+                Close
+              </Button>
+              <Button
+                size="sm"
+                disabled={props.busy || props.applyDisabled || mappingErrors.length > 0}
+                onClick={() => setStep("transformation")}
+              >
+                Next
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={props.busy}
+                onClick={() => setStep("columns")}
+              >
+                Back
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={props.busy || props.applyDisabled || mappingErrors.length > 0}
+                onClick={() => apply(true)}
+              >
+                Save columns only
+              </Button>
+              <Button
+                size="sm"
+                disabled={
+                  props.busy || props.applyDisabled || mappingErrors.length > 0 || Boolean(transformationError)
+                }
+                onClick={() => apply(false)}
+              >
+                {props.applyLabel}
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </div>,
