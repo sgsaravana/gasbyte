@@ -1,13 +1,13 @@
-# Gasbyte 1.5.0-beta.6 release checklist
+# Gasbyte 1.5.0-beta.7 release checklist
 
 - **Status:** Release workflow completed verification and image publication; documentation updated
-- **Release:** `1.5.0-beta.6`
-- **Tag:** `v1.5.0-beta.6`
-- **Base:** `main` at `32df73f` (tag `v1.5.0-beta.6`)
-- **Last reviewed:** 2026-12-28
-- **Previous release:** `v1.5.0-beta.5`
-- **Release notes:** [`releases/1.5.0-beta.6.md`](releases/1.5.0-beta.6.md)
-- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.5.0-beta.6>
+- **Release:** `1.5.0-beta.7`
+- **Tag:** `v1.5.0-beta.7`
+- **Base:** `main` at `a559114` (tag `v1.5.0-beta.7`)
+- **Last reviewed:** 2026-12-29
+- **Previous release:** `v1.5.0-beta.6`
+- **Release notes:** [`releases/1.5.0-beta.7.md`](releases/1.5.0-beta.7.md)
+- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.5.0-beta.7>
 
 ## 1. Release scope
 
@@ -15,14 +15,14 @@
 
 ## What's Changed
 ### Features
-* Generalize transformation payload attribute bindings by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/156
+* Make transform payload formats explicit per binding by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/157
 
 
-**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.5.0-beta.5...v1.5.0-beta.6
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.5.0-beta.6...v1.5.0-beta.7
 
 ## 2. Pre-tag gates
 
-The reusable CI workflow passed on `v1.5.0-beta.6` before this release image was published.
+The reusable CI workflow passed on `v1.5.0-beta.7` before this release image was published.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -39,19 +39,19 @@ Browser UI, cluster, SSO, and published-image smoke checks are not automated by 
 ## 3. Upgrade and migration notes
 
 - Migrations added in this release:
-  - `src/db/migrations/029_transform_payload_schema_bindings.sql`
+  - `src/db/migrations/030_transform_payload_format_override.sql`
 - Migrations are forward-only and additive; take a metadata database backup before upgrading.
 - Upgrade instructions and behavior changes are described in the published release notes above and in the GitHub release.
 - Review [`ROLLBACK.md`](ROLLBACK.md) before changing image tags or restoring a database.
 
 ## 4. Rollback notes
 
-Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.0-beta.5`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
+Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.0-beta.6`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
 
 ## 5. Release steps
 
 - [x] Merge the release scope to `main`
-- [x] Tag `v1.5.0-beta.6` and pass CI verification
+- [x] Tag `v1.5.0-beta.7` and pass CI verification
 - [x] Build and publish the container image
 - [x] Publish the GitHub release
 - [x] Generate release notes and refresh this checklist
@@ -61,4 +61,4 @@ Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.0-beta.5`) can ru
 
 ## 6. Release notes outline
 
-See [`releases/1.5.0-beta.6.md`](releases/1.5.0-beta.6.md).
+See [`releases/1.5.0-beta.7.md`](releases/1.5.0-beta.7.md).
