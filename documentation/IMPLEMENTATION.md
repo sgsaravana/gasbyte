@@ -169,11 +169,12 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   DDL additive. Destination names must be unique among selected columns, use portable identifier
   characters, and avoid reserved metadata columns; cursor and primary-key columns must remain
   selected.
-- **Pre-load payload transformations (phase 1, beta).** Workspace-scoped definitions (`payload_transforms`)
-  declare input attributes, their types, a default payload format (`object` or `array`; legacy
-  `auto` normalizes to `object`), an http(s) endpoint, headers with `secret://key` references,
-  timeout, retry count, process-wide concurrency, optional per-minute rate limit, idempotency
-  header, and admin-gated private-network access; one binding per stream
+- **Pre-load payload transformations.** Workspace-scoped definitions (`payload_transforms`)
+  declare a kind (`http` or `inline_ts`), input attributes, their types, a default payload format
+  (`object` or `array`; legacy `auto` normalizes to `object`). HTTP definitions carry an http(s)
+  endpoint, headers with `secret://key` references, timeout, retry count, process-wide concurrency,
+  optional per-minute rate limit, idempotency header, and admin-gated private-network access; inline
+  TypeScript definitions carry `script_source` and a timeout. One binding per stream
   (`stream_transformations`) stores the mode (`row`, `row_parallel`, `batch`), optional
   `payload_format` override, `response_format` (`same`, `object`, or `array`), optional
   `response_attribute`, per-attribute `attribute_values` sources (`row` only for per-row
@@ -206,8 +207,16 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   last HTTP status, duration, error message, and secret-redacted failure diagnostics; the
   Transformations page history drawer queries `GET /api/transformations/:id/executions`, viewer-role
   responses omit diagnostics, and worker retention prunes rows after
-  `GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS` (default 30). Inline
-  TypeScript scripts remain phase 2.
+  `GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS` (default 30). Inline TypeScript definitions reuse
+  the same binding, payload build, response extraction, preview, test, and execution-history
+  paths. Script source is transpiled with TypeScript and executed in a fresh QuickJS/WASM runtime
+  with a 64 MiB memory limit, 512 KiB stack limit, and an interrupt handler enforcing the
+  configured timeout; the sandbox has no host filesystem, network, environment, imports, or Node
+  APIs. Valid definitions have one default-exported synchronous function
+  (`export default function transform(input) { ... }`) receiving and returning JSON; imports,
+  named exports, async/Promise results, and non-JSON results fail closed. Script failures and
+  timeouts use failure kinds `script` and `timeout`, record `status_code = null`, do not retry, and
+  include the request body and stack cause in redacted diagnostics.
 - **Secret keys and names.** Each secret has an immutable `key` used by `secret://key` references
   and an editable readable `name` label. Existing secrets backfill the label from the key; changing
   the label never changes references. The CLI `secret set <key> --name <label>` sets both, and the

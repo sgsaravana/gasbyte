@@ -238,7 +238,7 @@ export const openApiDocument = {
     },
     "/transformations": {
       get: { summary: "List pre-load payload transformations with usage counts (viewers get redacted headers)", responses: { "200": { description: "transformations" } } },
-      post: { summary: "Create an external API payload transformation", responses: { "201": { description: "created" } } },
+      post: { summary: "Create an external HTTP API or inline TypeScript payload transformation", responses: { "201": { description: "created" } } },
     },
     "/transformations/{id}": {
       get: { summary: "Get a payload transformation and the streams that bind it", responses: { "200": { description: "transformation and usage" } } },
@@ -246,7 +246,7 @@ export const openApiDocument = {
       delete: { summary: "Delete an unused payload transformation", responses: { "204": { description: "deleted" }, "409": { description: "still bound" } } },
     },
     "/transformations/{id}/test": {
-      post: { summary: "Send a sample row or batch synchronously and return the transformed response", responses: { "200": { description: "test result" } } },
+      post: { summary: "Send a sample row or batch synchronously to the API or inline script and return the transformed response", responses: { "200": { description: "test result" } } },
     },
     "/transformations/{id}/executions": {
       get: {

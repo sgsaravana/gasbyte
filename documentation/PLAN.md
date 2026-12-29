@@ -54,8 +54,9 @@ The core invariants across all phases:
   and rename map for API- and CLI-created connections; the engine writes renamed destination columns
   and primary keys.
 
-- Pre-load payload transformations (phase 1, beta): reusable external API definitions under a dedicated
-  Transformations page, with typed input attributes, default payload format (JSON object or JSON
+- Pre-load payload transformations: reusable external HTTP API or sandboxed inline TypeScript
+  definitions under a dedicated Transformations page, with typed input attributes, default payload
+  format (JSON object or JSON
   array; legacy `auto` normalizes to object), secret-referenced headers, SSRF policy,
   timeouts, retries, process-wide concurrency and optional rate limits, idempotency keys, and a
   synchronous test endpoint. A stream binds one transformation with one of three modes (per-row
@@ -69,7 +70,9 @@ The core invariants across all phases:
   row before PII hashing and destination writes, fails closed on transform errors, and skips delete
   markers and empty mapped payloads. Stream configuration can fetch a random source record, run the
   transformation once, and show the destination row without writing to the destination. Inline
-  TypeScript transform scripts remain deferred to phase 2.
+  TypeScript definitions run in a QuickJS/WASM sandbox with no host filesystem, network,
+  environment, imports, or Node APIs, memory and stack limits, and configurable timeouts; script
+  failures and timeouts are captured in execution history with redacted diagnostics.
 
 - Transformation execution history: real sync batches record per-connection/stream transformation
   status, row counts, HTTP status, request/attempt/retry/429 counts, duration, error message, and
@@ -150,8 +153,8 @@ not claimed as operationally verified.
 
 | Work | Priority | Dependency | Acceptance |
 |---|---|---|---|
-| External transform runner (inline scripts) | Medium | Isolated runtime | Project build runs after sync; failures reported separately; phase 1 external API pre-load transformations delivered above |
-| Pre-load payload transformations | High | External API transform definition and stream binding | **Phase 1 beta:** per-row/parallel/per-batch external calls before destination writes; inline TypeScript scripts deferred |
+| External transform runner | Medium | Isolated runtime | Post-load project build runs after sync; failures reported separately (pre-load inline scripts delivered below) |
+| Pre-load payload transformations | High | Transform definition and stream binding | **Delivered:** per-row/parallel/per-batch external HTTP API and sandboxed inline TypeScript transforms before destination writes |
 | Transformation execution history | Medium | Persisted payload transform execution records | Delivered: per-batch execution counts, retries, rate-limit hits, duration, redacted failure diagnostics, API and history drawer, 30-day retention |
 | Independent transform scheduling | Medium | Transform scheduler | Models run without a preceding sync |
 | Event triggers | High | Durable event outbox and delivery dispatcher | **Delivered in 1.1.0:** sync lifecycle and post-load events delivered at least once to scoped webhook, chat, incident, and object-storage sinks with signatures, retries, filters, delivery visibility, replay, and inbound webhooks; see [`EVENT_TRIGGERS.md`](EVENT_TRIGGERS.md) |
