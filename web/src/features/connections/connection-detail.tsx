@@ -26,8 +26,9 @@ import { ScheduleEditor } from "../shared/schedule-editor.tsx";
 import { StatusBadge } from "../shared/status-badge.tsx";
 import AddStreamsPanel from "./add-streams-panel.tsx";
 import ConnectionNotifications from "./connection-notifications.tsx";
-import StreamEditorRow from "./stream-editor-row.tsx";
-import { streamDraftKey, type StreamDraft } from "./stream-drafts.ts";
+ import StreamEditorRow from "./stream-editor-row.tsx";
+ import { streamDraftKey, type StreamDraft } from "./stream-drafts.ts";
+ import { stableJson } from "../../lib/stable-json.ts";
 
 export default function ConnectionDetail(props: {
   id: string;
@@ -51,6 +52,7 @@ export default function ConnectionDetail(props: {
   const [addCatalog, setAddCatalog] = useState<Catalog | null>(null);
   const [drafts, setDrafts] = useState<Record<string, StreamDraft>>({});
   const [savingAll, setSavingAll] = useState(false);
+  const [saveAllError, setSaveAllError] = useState<string | null>(null);
   const [selectionCommand, setSelectionCommand] = useState<{ selected: boolean; nonce: number } | null>(null);
   const activeIdRef = useRef<string | null>(id);
   const aliveRef = useRef(true);
@@ -119,6 +121,7 @@ export default function ConnectionDetail(props: {
     setAddCatalog(null);
     setDrafts({});
     setSavingAll(false);
+    setSaveAllError(null);
     setBusy(false);
     setSelectionCommand(null);
     setLoading(true);
@@ -163,8 +166,8 @@ export default function ConnectionDetail(props: {
       const existing = previous[key];
       if (
         existing &&
-        JSON.stringify(existing.body) === JSON.stringify(draft.body) &&
-        JSON.stringify(existing.errors) === JSON.stringify(draft.errors)
+        stableJson(existing.body) === stableJson(draft.body) &&
+        stableJson(existing.errors) === stableJson(draft.errors)
       ) {
         return previous;
       }
@@ -181,9 +184,12 @@ export default function ConnectionDetail(props: {
       return;
     }
     setSavingAll(true);
+    setSaveAllError(null);
+    let currentDraft: StreamDraft | null = null;
     try {
       for (const draft of pending) {
         if (!isActive()) return;
+        currentDraft = draft;
         await api(
           `/connections/${id}/streams/${encodeURIComponent(draft.namespace)}/${encodeURIComponent(draft.stream)}`,
           {
@@ -198,6 +204,14 @@ export default function ConnectionDetail(props: {
       if (!isActive() || !next) return;
       await onChanged();
     } catch (caught) {
+      if (!(caught instanceof Unauthorized)) {
+        const message = caught instanceof Error ? caught.message : String(caught);
+        setSaveAllError(
+          currentDraft
+            ? `Failed to save ${currentDraft.namespace}.${currentDraft.stream}: ${message}`
+            : message,
+        );
+      }
       fail(caught);
     } finally {
       if (isActive()) setSavingAll(false);
@@ -494,6 +508,11 @@ export default function ConnectionDetail(props: {
       </div>
       {draftsInvalid ? (
         <p className="error small">Fix the highlighted stream errors before saving.</p>
+      ) : null}
+      {saveAllError ? (
+        <p className="error small" role="alert">
+          {saveAllError}
+        </p>
       ) : null}
 
       <Table>

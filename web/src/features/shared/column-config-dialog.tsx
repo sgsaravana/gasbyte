@@ -119,6 +119,7 @@ export function ColumnConfigDialog(props: {
   applyDisabled?: boolean;
   applyLabel: string;
   footerNote: string;
+  saveError?: string | null;
   onClose: () => void;
   onApply: (selection: ColumnSelection) => void;
 }) {
@@ -951,6 +952,14 @@ export function ColumnConfigDialog(props: {
           </div>
           )}
         </div>
+
+        {props.saveError ? (
+          <div className="border-t border-destructive/30 bg-destructive/10 px-5 py-2">
+            <p className="text-xs text-destructive" role="alert">
+              Save failed: {props.saveError}
+            </p>
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t bg-muted/20 px-5 py-3">
           <span className="text-xs text-muted-foreground">{props.footerNote}</span>
