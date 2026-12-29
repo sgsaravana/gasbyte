@@ -29,6 +29,7 @@ interface StreamResponse {
   transformation?: {
     transformId: string;
     mode: string;
+    payloadFormat?: "object" | "array" | null;
     attributeValues: Record<string, unknown>;
     batchSize: number;
     maxBytes: number;
@@ -154,22 +155,29 @@ function transformFullRow(row: Record<string, unknown>): Record<string, unknown>
   };
 }
 
+function isRowObject(value: unknown): value is Record<string, unknown> {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    ("id" in value || "name" in value || "full_name" in value)
+  );
+}
+
 function transformWrappedRow(item: Record<string, unknown>): Record<string, unknown> {
   const payloadAttribute = Object.keys(item).find((attribute) => {
     const value = item[attribute];
-    return (
-      value !== null &&
-      typeof value === "object" &&
-      !Array.isArray(value) &&
-      ("id" in value || "name" in value || "full_name" in value)
-    );
+    return isRowObject(value) || (Array.isArray(value) && value.every(isRowObject));
   });
   const result: Record<string, unknown> = {};
   for (const [attribute, value] of Object.entries(item)) {
-    result[attribute] =
-      attribute === payloadAttribute && value !== null && typeof value === "object"
-        ? transformFullRow(value as Record<string, unknown>)
-        : value;
+    if (attribute === payloadAttribute) {
+      result[attribute] = Array.isArray(value)
+        ? value.map((entry) => transformFullRow(entry as Record<string, unknown>))
+        : transformFullRow(value as Record<string, unknown>);
+    } else {
+      result[attribute] = value;
+    }
   }
   return result;
 }
@@ -223,7 +231,19 @@ describe("payload transformations", () => {
         if (Array.isArray(body)) {
           return Response.json(body.map((row) => transformRow(row as Record<string, unknown>)));
         }
-        return Response.json(transformRow(body as Record<string, unknown>));
+        const record = body as Record<string, unknown>;
+        if (
+          (Array.isArray(record.display_name) || Array.isArray(record.amount)) &&
+          ("display_name" in record || "amount" in record)
+        ) {
+          const names = Array.isArray(record.display_name) ? record.display_name : [record.display_name];
+          const amounts = Array.isArray(record.amount) ? record.amount : [record.amount];
+          return Response.json({
+            display_name: names.map((name) => `REDACTED-${String(name)}`),
+            amount: amounts.map((amount) => Number(amount) * 2),
+          });
+        }
+        return Response.json(transformRow(record));
       },
     });
     mockPort = mockServer.port ?? 0;
@@ -372,17 +392,14 @@ describe("payload transformations", () => {
       headers: authHeaders(),
       payload: {
         mode: "batch",
-        payload: [
-          { display_name: "A", amount: 1 },
-          { display_name: "B", amount: 2 },
-        ],
+        payload: { display_name: ["A", "B"], amount: [1, 2] },
       },
     });
     expect(batchTest.statusCode).toBe(200);
-    expect(json<{ ok: boolean; response: unknown[] }>(batchTest).response).toEqual([
-      { display_name: "REDACTED-A", amount: 2 },
-      { display_name: "REDACTED-B", amount: 4 },
-    ]);
+    expect(json<{ ok: boolean; response: unknown }>(batchTest).response).toEqual({
+      display_name: ["REDACTED-A", "REDACTED-B"],
+      amount: [2, 4],
+    });
 
     const badShape = await api.inject({
       method: "POST",
@@ -560,7 +577,7 @@ describe("payload transformations", () => {
       method: "PATCH",
       url: `/api/transformations/${transform.id}`,
       headers: authHeaders(),
-      payload: { payload_format: "object" },
+      payload: { payload_format: "array" },
     });
     expect(changeFormat.statusCode).toBe(409);
     expect(changeFormat.body).toContain("payload format");
@@ -686,12 +703,18 @@ describe("payload transformations", () => {
     expect(result.records).toBe(3);
 
     expect(mockRequests).toHaveLength(2);
-    const firstBatch = mockRequests[0]!.body as Array<Record<string, unknown>>;
-    const secondBatch = mockRequests[1]!.body as Array<Record<string, unknown>>;
-    expect(firstBatch).toHaveLength(2);
-    expect(secondBatch).toHaveLength(1);
-    expect(firstBatch.map((row) => row.display_name)).toEqual(["item-1-0", "item-2-0"]);
-    expect(Number(firstBatch[0]!.amount)).toBe(1.5);
+    const firstBatch = mockRequests[0]!.body as {
+      display_name: string[];
+      amount: number[];
+    };
+    const secondBatch = mockRequests[1]!.body as {
+      display_name: string[];
+      amount: number[];
+    };
+    expect(firstBatch.display_name).toHaveLength(2);
+    expect(secondBatch.display_name).toHaveLength(1);
+    expect(firstBatch.display_name).toEqual(["item-1-0", "item-2-0"]);
+    expect(Number(firstBatch.amount[0])).toBe(1.5);
     for (const request of mockRequests) {
       expect(request.headers["idempotency-key"]).toMatch(/^[0-9a-f]{64}$/);
       expect(request.headers["content-type"]).toBe("application/json");
@@ -744,7 +767,7 @@ describe("payload transformations", () => {
     expect(Number(rows.rows[0]!.amount)).toBe(3);
   });
 
-  it("supports entire-row batch payloads with row source bindings", async () => {
+  it("supports entire-batch payloads with batch source bindings", async () => {
     const transform = await createTransform({
       name: "row-transform",
       url: `http://127.0.0.1:${mockPort}/row-transform`,
@@ -767,12 +790,12 @@ describe("payload transformations", () => {
       transformation: {
         transformId: transform.id,
         mode: "batch",
-        attributeValues: { row: { source: "row" } },
+        attributeValues: { row: { source: "batch" } },
         batchSize: 2,
       },
     });
     expect(bound.statusCode).toBe(200);
-    expect(bound.body.transformation?.attributeValues).toEqual({ row: { source: "row" } });
+    expect(bound.body.transformation?.attributeValues).toEqual({ row: { source: "batch" } });
 
     await seedItems(env, 3);
     const result = await runSync(
@@ -782,18 +805,18 @@ describe("payload transformations", () => {
     );
     expect(result.status).toBe("succeeded");
     expect(mockRequests).toHaveLength(2);
-    const firstBatch = mockRequests[0]!.body as Array<{
-      row: Record<string, unknown>;
-    }>;
-    const secondBatch = mockRequests[1]!.body as Array<{
-      row: Record<string, unknown>;
-    }>;
-    expect(firstBatch).toHaveLength(2);
-    expect(secondBatch).toHaveLength(1);
-    expect(Object.keys(firstBatch[0]!)).toEqual(["row"]);
-    expect(Object.keys(secondBatch[0]!)).toEqual(["row"]);
-    const firstRow = firstBatch[0]!.row;
-    expect(firstBatch.map((item) => item.row.full_name)).toEqual(["item-1-0", "item-2-0"]);
+    const firstBatch = mockRequests[0]!.body as {
+      row: Array<Record<string, unknown>>;
+    };
+    const secondBatch = mockRequests[1]!.body as {
+      row: Array<Record<string, unknown>>;
+    };
+    expect(firstBatch.row).toHaveLength(2);
+    expect(secondBatch.row).toHaveLength(1);
+    expect(Object.keys(firstBatch)).toEqual(["row"]);
+    expect(Object.keys(secondBatch)).toEqual(["row"]);
+    const firstRow = firstBatch.row[0]!;
+    expect(firstBatch.row.map((item) => item.full_name)).toEqual(["item-1-0", "item-2-0"]);
     expect(Object.keys(firstRow).sort()).toEqual(["amount", "full_name", "id"]);
     expect(Number(firstRow.amount)).toBe(1.5);
 
@@ -821,7 +844,7 @@ describe("payload transformations", () => {
         transformId: transform.id,
         mode: "batch",
         attributeValues: {
-          payload: { source: "row" },
+          payload: { source: "batch" },
           tenant: { source: "static", value: "acme" },
           environment: { source: "static", value: { name: "prod" } },
         },
@@ -836,7 +859,7 @@ describe("payload transformations", () => {
         transformId: transform.id,
         mode: "batch",
         attributeValues: {
-          payload: { source: "row" },
+          payload: { source: "batch" },
           tenant: { source: "static", value: "acme" },
           environment: { source: "static", value: { name: "prod" } },
           source_amount: { source: "column", column: "missing" },
@@ -853,7 +876,7 @@ describe("payload transformations", () => {
         transformId: transform.id,
         mode: "batch",
         attributeValues: {
-          payload: { source: "row" },
+          payload: { source: "batch" },
           tenant: { source: "static", value: "acme" },
           environment: { source: "static", value: { name: "prod" } },
           source_amount: { source: "column", column: "amount" },
@@ -863,7 +886,7 @@ describe("payload transformations", () => {
     });
     expect(bound.statusCode).toBe(200);
     expect(bound.body.transformation?.attributeValues).toEqual({
-      payload: { source: "row" },
+      payload: { source: "batch" },
       tenant: { source: "static", value: "acme" },
       environment: { source: "static", value: { name: "prod" } },
       source_amount: { source: "column", column: "amount" },
@@ -877,14 +900,14 @@ describe("payload transformations", () => {
     );
     expect(result.status).toBe("succeeded");
     expect(mockRequests).toHaveLength(1);
-    const sent = mockRequests[0]!.body as Array<Record<string, unknown>>;
-    expect(sent).toHaveLength(2);
-    expect(Object.keys(sent[0]!)).toEqual(["payload", "tenant", "environment", "source_amount"]);
-    const payloadRow = sent[0]!.payload as Record<string, unknown>;
-    expect(payloadRow.full_name).toBe("item-1-0");
-    expect(sent[0]!.tenant).toBe("acme");
-    expect(sent[0]!.environment).toEqual({ name: "prod" });
-    expect(Number(sent[0]!.source_amount)).toBe(1.5);
+    const sent = mockRequests[0]!.body as Record<string, unknown>;
+    expect(Object.keys(sent)).toEqual(["payload", "tenant", "environment", "source_amount"]);
+    const payloadRows = sent.payload as Array<Record<string, unknown>>;
+    expect(payloadRows).toHaveLength(2);
+    expect(payloadRows[0]!.full_name).toBe("item-1-0");
+    expect(sent.tenant).toBe("acme");
+    expect(sent.environment).toEqual({ name: "prod" });
+    expect(Number((sent.source_amount as unknown[])[0])).toBe(1.5);
     const rows = await env.db.query<{ full_name: string }>(
       "select full_name from dest.items order by id",
     );
@@ -899,7 +922,7 @@ describe("payload transformations", () => {
           transformId: transform.id,
           mode: "batch",
           attributeValues: {
-            payload: { source: "row" },
+            payload: { source: "batch" },
             tenant: { source: "static", value: "acme" },
             environment: { source: "static", value: { name: "prod" } },
             source_amount: { source: "column", column: "amount" },
@@ -910,9 +933,10 @@ describe("payload transformations", () => {
     expect(preview.statusCode).toBe(200);
     const previewBody = json<PreviewResponse>(preview);
     expect(previewBody.ok).toBe(true);
-    const previewItem = (previewBody.request_payload as Array<Record<string, unknown>>)[0]!;
+    const previewItem = previewBody.request_payload as Record<string, unknown>;
     expect(previewItem.tenant).toBe("acme");
     expect(previewItem.environment).toEqual({ name: "prod" });
+    expect((previewItem.payload as unknown[]).length).toBe(1);
     expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
   });
 
@@ -1005,6 +1029,70 @@ describe("payload transformations", () => {
     expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
   });
 
+  it("persists per-binding payload format overrides and wraps batch payloads when requested", async () => {
+    const transform = await createTransform({
+      name: "array-batch-transform",
+      url: `http://127.0.0.1:${mockPort}/row-transform`,
+      attributes: ["row"],
+      payload_format: "object",
+    });
+    const bound = await bindStream({
+      write: "overwrite",
+      columnRenames: { name: "full_name" },
+      transformation: {
+        transformId: transform.id,
+        mode: "batch",
+        payloadFormat: "array",
+        attributeValues: { row: { source: "batch" } },
+        batchSize: 2,
+      },
+    });
+    expect(bound.statusCode).toBe(200);
+    expect(bound.body.transformation?.payloadFormat).toBe("array");
+
+    await seedItems(env, 2);
+    const result = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("succeeded");
+    expect(mockRequests).toHaveLength(1);
+    const sent = mockRequests[0]!.body as Array<{ row: Array<Record<string, unknown>> }>;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.row).toHaveLength(2);
+    expect(sent[0]!.row.map((row) => row.full_name)).toEqual(["item-1-0", "item-2-0"]);
+    const rows = await env.db.query<{ full_name: string }>(
+      "select full_name from dest.items order by id",
+    );
+    expect(rows.rows.map((row) => row.full_name)).toEqual(["ROW-item-1-0", "ROW-item-2-0"]);
+
+    mockRequests = [];
+    await seedItems(env, 1);
+    const preview = await api.inject({
+      method: "POST",
+      url: `/api/connections/${connectionId}/streams/src/items/transformation/preview`,
+      headers: authHeaders(),
+      payload: {
+        write: "overwrite",
+        columnRenames: { name: "full_name" },
+        transformation: {
+          transformId: transform.id,
+          mode: "batch",
+          payloadFormat: "array",
+          attributeValues: { row: { source: "batch" } },
+        },
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    const previewBody = json<PreviewResponse>(preview);
+    expect(previewBody.ok).toBe(true);
+    expect(Array.isArray(previewBody.request_payload)).toBe(true);
+    const previewBatch = (previewBody.request_payload as Array<{ row: unknown[] }>)[0]!;
+    expect(previewBatch.row).toHaveLength(1);
+    expect(previewBody.destination_record?.full_name).toMatch(/^ROW-item-/);
+  });
+
   it("previews a transformation using a random source record without writing to destination", async () => {
     const transform = await createTransform({
       name: "row-preview",
@@ -1028,7 +1116,7 @@ describe("payload transformations", () => {
         transformation: {
           transformId: transform.id,
           mode: "batch",
-          attributeValues: { row: { source: "row" } },
+          attributeValues: { row: { source: "batch" } },
         },
       },
     });
@@ -1038,10 +1126,11 @@ describe("payload transformations", () => {
     expect(body.skipped).toBe(false);
     expect(body.status_code).toBe(200);
     expect(body.source_record?.name).toMatch(/^item-\d+-0$/);
-    expect(Array.isArray(body.request_payload)).toBe(true);
-    const wrapped = (body.request_payload as Array<{ row: Record<string, unknown> }>)[0]!;
+    expect(Array.isArray(body.request_payload)).toBe(false);
+    const wrapped = body.request_payload as { row: Array<Record<string, unknown>> };
     expect(Object.keys(wrapped)).toEqual(["row"]);
-    const sentRow = wrapped.row;
+    expect(wrapped.row).toHaveLength(1);
+    const sentRow = wrapped.row[0]!;
     expect(Object.keys(sentRow).sort()).toEqual(["amount", "full_name", "id"]);
     expect(String(sentRow.full_name)).toMatch(/^item-\d+-0$/);
     expect(body.destination_record?.full_name).toBe(`ROW-${String(sentRow.full_name)}`);
@@ -1087,13 +1176,16 @@ describe("payload transformations", () => {
     expect(sourcePreview.statusCode).toBe(200);
     const mappedBody = json<PreviewResponse>(sourcePreview);
     expect(mappedBody.ok).toBe(true);
-    const sentMapped = (mappedBody.request_payload as Array<Record<string, unknown>>)[0]!;
-    expect(String(sentMapped.display_name)).toMatch(/^item-\d+-0$/);
+    const sentMapped = mappedBody.request_payload as {
+      display_name: string[];
+      amount: unknown[];
+    };
+    expect(String(sentMapped.display_name[0])).toMatch(/^item-\d+-0$/);
     const expectedHash = createHmac("sha256", env.workspace.id)
-      .update(`REDACTED-${String(sentMapped.display_name)}`)
+      .update(`REDACTED-${String(sentMapped.display_name[0])}`)
       .digest("hex");
     expect(mappedBody.destination_record?.full_name).toBe(expectedHash);
-    expect(Number(mappedBody.destination_record?.amount)).toBe(Number(sentMapped.amount) * 2);
+    expect(Number(mappedBody.destination_record?.amount)).toBe(Number(sentMapped.amount[0]) * 2);
     expect(await destinationItemCount()).toBe(beforeCount);
 
     mockMode = "error";
@@ -1105,7 +1197,7 @@ describe("payload transformations", () => {
         transformation: {
           transformId: transform.id,
           mode: "batch",
-          attributeValues: { row: { source: "row" } },
+          attributeValues: { row: { source: "batch" } },
         },
       },
     });

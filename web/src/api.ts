@@ -464,6 +464,7 @@ export type TransformAttributeValue =
 export interface StreamTransformationBinding {
   transformId: string;
   mode: PayloadTransformMode;
+  payloadFormat?: "object" | "array" | null;
   attributeValues: Record<string, TransformAttributeValue>;
   batchSize: number;
   maxBytes: number;

@@ -138,10 +138,9 @@ export function destinationColumnNames(stream: {
 
 export function effectiveTransformPayloadFormat(
   payloadFormat: TransformPayloadFormat | null | undefined,
-  mode: TransformMode,
 ): EffectiveTransformPayloadFormat {
-  if (!payloadFormat || payloadFormat === "auto") return mode === "batch" ? "array" : "object";
-  return payloadFormat;
+  // `auto` is a legacy value; payload format now defaults to an object regardless of mode.
+  return payloadFormat === "array" ? "array" : "object";
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -201,8 +200,8 @@ export interface TransformBindingValidationInput {
 }
 
 /**
- * Every declared attribute must have a value source: the row object, the entire batch (in
- * object-format batch mode), a selected destination column, or a fixed JSON value.
+ * Every declared attribute must have a value source: the entire row in per-row modes, the entire
+ * batch in per-batch mode, a selected destination column, or a fixed JSON value.
  */
 export function validateTransformBinding(
   attributes: string[],
@@ -219,9 +218,7 @@ export function validateTransformBinding(
     }
   }
   const available = new Set(input.destinationColumns);
-  const effectiveFormat = effectiveTransformPayloadFormat(input.payloadFormat, input.mode);
-  const batchObject = input.mode === "batch" && effectiveFormat === "object";
-  const rowSourceType: TransformAttributeType = batchObject ? "array" : "object";
+  const batchMode = input.mode === "batch";
   const attributeTypes = input.attributeTypes ?? {};
   for (const attribute of attributes) {
     const spec = attributeValues[attribute];
@@ -234,19 +231,25 @@ export function validateTransformBinding(
     const type = attributeTypes[attribute];
     switch (spec.source) {
       case "row": {
-        if (type && type !== "any" && type !== rowSourceType) {
+        if (batchMode) {
           throw new ConnectorError(
             "config",
-            `attribute "${attribute}" is bound to the row payload and must be type ${rowSourceType} (declared ${type})`,
+            `attribute "${attribute}" cannot receive the entire row in per-batch mode; use the entire batch source`,
+          );
+        }
+        if (type && type !== "any" && type !== "object") {
+          throw new ConnectorError(
+            "config",
+            `attribute "${attribute}" is bound to the row payload and must be type object (declared ${type})`,
           );
         }
         break;
       }
       case "batch": {
-        if (!batchObject) {
+        if (!batchMode) {
           throw new ConnectorError(
             "config",
-            `attribute "${attribute}" can only receive the entire batch when the payload format is JSON object and mode is per batch`,
+            `attribute "${attribute}" can only receive the entire batch in per-batch mode`,
           );
         }
         if (type && type !== "any" && type !== "array") {
@@ -264,6 +267,12 @@ export function validateTransformBinding(
             `value for attribute "${attribute}" references column "${spec.column ?? ""}", which is not a selected destination column`,
           );
         }
+        if (batchMode && type && type !== "any" && type !== "array") {
+          throw new ConnectorError(
+            "config",
+            `attribute "${attribute}" bound to a column in per-batch mode must be type array (declared ${type})`,
+          );
+        }
         break;
       }
       case "static": {
@@ -279,7 +288,7 @@ export function validateTransformBinding(
       default: {
         throw new ConnectorError(
           "config",
-          `value for attribute "${attribute}" must be a row object, entire batch, bound column, or fixed JSON value`,
+          `value for attribute "${attribute}" must be an entire row, entire batch, bound column, or fixed JSON value`,
         );
       }
     }
@@ -322,7 +331,7 @@ export function validateTransformRequestShape(
   attributeTypes: Record<string, TransformAttributeType> = {},
   transformName?: string,
 ): void {
-  const effectiveFormat = effectiveTransformPayloadFormat(payloadFormat, mode);
+  const effectiveFormat = effectiveTransformPayloadFormat(payloadFormat);
   const validateItem = (item: unknown, label: string): void => {
     if (!isPlainObject(item)) {
       throw new ConnectorError("config", `${label} must be a JSON object`);

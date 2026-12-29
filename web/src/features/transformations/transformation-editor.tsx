@@ -40,21 +40,19 @@ function sampleValueForType(type: PayloadTransformAttributeType): unknown {
   }
 }
 
-function effectiveFormat(format: PayloadTransformFormat, mode: "row" | "batch"): "object" | "array" {
-  if (format === "auto") return mode === "batch" ? "array" : "object";
-  return format;
+function effectiveFormat(format: PayloadTransformFormat): "object" | "array" {
+  return format === "array" ? "array" : "object";
 }
 
 function samplePayload(
   attributes: string[],
   attributeTypes: Record<string, PayloadTransformAttributeType>,
   format: PayloadTransformFormat,
-  mode: "row" | "batch",
 ): string {
   const row = Object.fromEntries(
     attributes.map((attribute) => [attribute, sampleValueForType(attributeTypes[attribute] ?? "any")]),
   );
-  return JSON.stringify(effectiveFormat(format, mode) === "array" ? [row] : row, null, 2);
+  return JSON.stringify(effectiveFormat(format) === "array" ? [row] : row, null, 2);
 }
 
 export function TransformationEditor(props: {
@@ -76,7 +74,7 @@ export function TransformationEditor(props: {
     transformation?.attribute_types ?? {},
   );
   const [payloadFormat, setPayloadFormat] = useState<PayloadTransformFormat>(
-    transformation?.payload_format ?? "auto",
+    transformation?.payload_format === "array" ? "array" : "object",
   );
   const [timeoutMs, setTimeoutMs] = useState(String(transformation?.timeout_ms ?? 10_000));
   const [maxAttempts, setMaxAttempts] = useState(String(transformation?.max_attempts ?? 3));
@@ -95,8 +93,7 @@ export function TransformationEditor(props: {
     samplePayload(
       transformation?.attributes ?? [],
       transformation?.attribute_types ?? {},
-      transformation?.payload_format ?? "auto",
-      "row",
+      transformation?.payload_format === "array" ? "array" : "object",
     ),
   );
   const [testBusy, setTestBusy] = useState(false);
@@ -190,7 +187,7 @@ export function TransformationEditor(props: {
   const changeTestMode = (mode: PayloadTransformMode): void => {
     const nextMode = mode === "batch" ? "batch" : "row";
     setTestMode(nextMode);
-    setTestPayload(samplePayload(attributeList, attributeTypes, payloadFormat, nextMode));
+    setTestPayload(samplePayload(attributeList, attributeTypes, payloadFormat));
     setTestResult(null);
   };
 
@@ -239,7 +236,7 @@ export function TransformationEditor(props: {
                 onChange={(event) => setUrl(event.target.value)}
               />
               <span className="field-hint">
-                Requests are POST with a JSON object (per-row) or array (per-batch). Redirects are not followed.
+                Requests are POST with the selected JSON payload format. Redirects are not followed.
               </span>
             </label>
             <label className="config-field sm:col-span-2">
@@ -293,14 +290,13 @@ export function TransformationEditor(props: {
                 onValueChange={(value) => setPayloadFormat(value as PayloadTransformFormat)}
                 options={[
                   { value: "object", label: "JSON object" },
-                  { value: "array", label: "JSON array of objects" },
-                  { value: "auto", label: "Auto (row = object, batch = array)" },
+                  { value: "array", label: "JSON array" },
                 ]}
               />
               <span className="field-hint">
-                Top-level request body shape expected by this endpoint. JSON object sends one object;
-                JSON array sends an array of attribute objects. Auto preserves row/object and
-                batch/array behavior per binding mode.
+                Default top-level request body shape expected by this endpoint. JSON object sends one
+                attribute object; JSON array wraps that object in an array. Each stream binding can
+                override this setting for per-row, parallel, or per-batch modes.
               </span>
             </label>
             <label className="config-field sm:col-span-2">

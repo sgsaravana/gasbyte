@@ -170,19 +170,23 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   characters, and avoid reserved metadata columns; cursor and primary-key columns must remain
   selected.
 - **Pre-load payload transformations (phase 1, beta).** Workspace-scoped definitions (`payload_transforms`)
-  declare input attributes, their types, a payload format (`auto`, `object`, or `array`), an
-  http(s) endpoint, headers with `secret://key` references, timeout, retry count, process-wide
-  concurrency, optional per-minute rate limit, idempotency header, and admin-gated private-network
-  access; one binding per stream (`stream_transformations`) stores the mode (`row`, `row_parallel`,
-  `batch`), per-attribute `attribute_values` sources (`row`, `batch`, `column` with destination
-  column name, or typed `static` JSON value), and batch row / byte / concurrency limits. Bindings
-  are validated against selected destination columns in the stream column dialog, connection
-  creation, and stream PATCH; column or attribute/type/format changes that would invalidate a
-  binding are rejected. During sync the engine calls the endpoint after key renaming and before PII
-  hashing and `writeBatch`, sends the configured object or array payload (in object batch mode,
-  row/batch attributes become arrays over the batch and dynamic columns become arrays of values),
-  requires identical wrapper keys, nested row keys, and row count in the response, and rewrites
-  bound columns or replaces the destination row. Transient HTTP errors and
+  declare input attributes, their types, a default payload format (`object` or `array`; legacy
+  `auto` normalizes to `object`), an http(s) endpoint, headers with `secret://key` references,
+  timeout, retry count, process-wide concurrency, optional per-minute rate limit, idempotency
+  header, and admin-gated private-network access; one binding per stream
+  (`stream_transformations`) stores the mode (`row`, `row_parallel`, `batch`), optional
+  `payload_format` override, per-attribute `attribute_values` sources (`row` only for per-row
+  modes, `batch` only for per-batch mode, `column` with destination column name, or typed `static`
+  JSON value), and batch row / byte / concurrency limits. Bindings are validated against selected
+  destination columns in the stream column dialog, connection creation, and stream PATCH; column or
+  attribute/type/format changes that would invalidate a binding are rejected. During sync the
+  engine calls the endpoint after key renaming and before PII hashing and `writeBatch`: per-row
+  modes send one row attribute object (optionally wrapped in a one-item array), while per-batch
+  mode builds one attribute object for the whole batch (`batch` sources become arrays of row
+  objects, dynamic columns become arrays of values, fixed values stay scalar), optionally wrapped
+  in a one-item JSON array. Responses must match the request object/array wrapper, wrapper keys,
+  nested row keys, and row count, and the engine rewrites bound columns or replaces the
+  destination row. Transient HTTP errors and
   timeouts retry with backoff/`Retry-After`; non-retryable errors fail the batch closed so
   untransformed data is never written; delete markers and rows whose mapped values are all null are
   skipped. Request and response bodies are never logged, calls share a per-process semaphore and
