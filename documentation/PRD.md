@@ -168,17 +168,20 @@ semantics, and first-class operator controls.
 ### 6.11 Pre-load payload transformations (beta)
 
 - Define reusable external API transformations with a name, endpoint, payload format (JSON object,
-  JSON array, or auto), typed input attribute names, secret-referenced headers, timeout, retry
+  JSON array; legacy auto normalizes to object), typed input attribute names, secret-referenced
+  headers, timeout, retry
   count, process-wide concurrency cap, optional per-minute rate limit, idempotency header, and
-  private-network policy.
+  private-network policy. Each stream binding may override the payload format independently of the
+  execution mode.
 - Bind at most one transformation per stream from the column configuration. Every declared input
-  attribute is configured independently as the destination row, the entire batch (object-format
-  batch mode), a dynamic destination column (duplicates allowed), or a typed manual value; choose
-  per-row sequential, per-row parallel, or per-batch execution with configurable row and byte chunk
-  limits.
-- Send the configured payload in the declared format and require responses with the same wrapper
-  keys, nested row keys, and row count; write returned values back to bound destination columns or
-  replace the destination row before PII hashing and destination writes.
+  attribute is configured independently as the entire row (per-row modes), the entire batch
+  (per-batch mode), a dynamic destination column (duplicates allowed), or a typed manual value;
+  choose per-row sequential, per-row parallel, or per-batch execution with configurable row and byte
+  chunk limits.
+- Send the configured payload as a JSON object or JSON array (array wraps the attribute object);
+  require responses with the same wrapper keys, nested row keys, and row count; write returned
+  values back to bound destination columns or replace the destination row before PII hashing and
+  destination writes.
 - Provide a draft transformation preview that reads one random source record, runs the external API
   once, and shows the request payload and destination row without writing to the destination.
 - Fail closed on transform errors, never falling back to untransformed row data; skip delete markers

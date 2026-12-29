@@ -252,7 +252,7 @@ async function validateSelectionTransformation(
       columnRenames: config.columnRenames,
       schema: config.schema,
     }),
-    payloadFormat: definition.payload_format ?? "auto",
+    payloadFormat: input.payloadFormat ?? definition.payload_format ?? "object",
     attributeTypes: definition.attribute_types ?? {},
   });
 }

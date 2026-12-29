@@ -26,12 +26,8 @@ interface AttributeValueDraft {
   staticText: string;
 }
 
-function effectivePayloadFormat(
-  format: PayloadTransformFormat,
-  mode: PayloadTransformMode,
-): "object" | "array" {
-  if (format === "auto") return mode === "batch" ? "array" : "object";
-  return format;
+function effectivePayloadFormat(format: PayloadTransformFormat): "object" | "array" {
+  return format === "array" ? "array" : "object";
 }
 
 function staticTextFromValue(type: PayloadTransformAttributeType, value: unknown): string {
@@ -156,6 +152,9 @@ export function ColumnConfigDialog(props: {
   const [transformMode, setTransformMode] = useState<PayloadTransformMode>(
     props.transformation?.mode ?? "batch",
   );
+  const [bindingPayloadFormat, setBindingPayloadFormat] = useState<"" | "object" | "array">(
+    props.transformation?.payloadFormat ?? "",
+  );
   const [attributeValueDrafts, setAttributeValueDrafts] = useState<Record<string, AttributeValueDraft>>({});
   const [batchSize, setBatchSize] = useState(String(props.transformation?.batchSize ?? 100));
   const [maxBytes, setMaxBytes] = useState(String(props.transformation?.maxBytes ?? 1_048_576));
@@ -208,10 +207,11 @@ export function ColumnConfigDialog(props: {
     [selectedColumnsForSync, columnNames],
   );
   const selectedTransform = transformations.find((entry) => entry.id === transformId);
-  const effectiveFormat = selectedTransform
-    ? effectivePayloadFormat(selectedTransform.payload_format ?? "auto", transformMode)
+  const transformFormat = selectedTransform
+    ? effectivePayloadFormat(selectedTransform.payload_format ?? "object")
     : "object";
-  const batchObject = transformMode === "batch" && effectiveFormat === "object";
+  const effectiveFormat = bindingPayloadFormat || transformFormat;
+  const batchMode = transformMode === "batch";
   useEffect(() => {
     if (!selectedTransform) return;
     const attributes = selectedTransform.attributes;
@@ -245,12 +245,14 @@ export function ColumnConfigDialog(props: {
     });
   }, [selectedTransform?.id]);
   useEffect(() => {
-    if (batchObject) return;
     setAttributeValueDrafts((previous) => {
       let changed = false;
       const next: Record<string, AttributeValueDraft> = {};
       for (const [attribute, draft] of Object.entries(previous)) {
-        if (draft.source === "batch") {
+        if (batchMode && draft.source === "row") {
+          next[attribute] = { ...draft, source: "batch" };
+          changed = true;
+        } else if (!batchMode && draft.source === "batch") {
           next[attribute] = { ...draft, source: "row" };
           changed = true;
         } else {
@@ -259,7 +261,7 @@ export function ColumnConfigDialog(props: {
       }
       return changed ? next : previous;
     });
-  }, [batchObject]);
+  }, [batchMode]);
   const transformationError = useMemo(() => {
     if (transformLoadError) return transformLoadError;
     if (!transformId) return null;
@@ -270,15 +272,17 @@ export function ColumnConfigDialog(props: {
       if (!draft) return `Configure a value for input attribute "${attribute}"`;
       const type = types[attribute] ?? "any";
       if (draft.source === "row") {
-        const expected = batchObject ? "array" : "object";
-        if (type !== "any" && type !== expected) {
-          return `Attribute "${attribute}" receives the row payload and must be type ${expected} (declared ${type})`;
+        if (batchMode) {
+          return `Attribute "${attribute}" must receive the entire batch in per-batch mode`;
+        }
+        if (type !== "any" && type !== "object") {
+          return `Attribute "${attribute}" receives the row payload and must be type object (declared ${type})`;
         }
         continue;
       }
       if (draft.source === "batch") {
-        if (!batchObject) {
-          return "The entire-batch source requires JSON object payload format and per-batch mode";
+        if (!batchMode) {
+          return "The entire-batch source is only available in per-batch mode";
         }
         if (type !== "any" && type !== "array") {
           return `Attribute "${attribute}" receives the batch payload and must be type array (declared ${type})`;
@@ -289,6 +293,9 @@ export function ColumnConfigDialog(props: {
         if (!draft.column) return `Choose a destination column for attribute "${attribute}"`;
         if (!destinationColumns.includes(draft.column)) {
           return `Column "${draft.column}" for "${attribute}" is not selected or was renamed`;
+        }
+        if (batchMode && type !== "any" && type !== "array") {
+          return `Attribute "${attribute}" receives an array of column values in per-batch mode and must be type array (declared ${type})`;
         }
         continue;
       }
@@ -312,7 +319,7 @@ export function ColumnConfigDialog(props: {
     return null;
   }, [
     attributeValueDrafts,
-    batchObject,
+    batchMode,
     batchSize,
     concurrency,
     destinationColumns,
@@ -324,6 +331,9 @@ export function ColumnConfigDialog(props: {
   ]);
   const chooseTransform = (nextId: string): void => {
     setTransformId(nextId);
+    setBindingPayloadFormat(
+      props.transformation?.transformId === nextId ? (props.transformation.payloadFormat ?? "") : "",
+    );
     const definition = transformations.find((entry) => entry.id === nextId);
     if (!definition) {
       setAttributeValueDrafts({});
@@ -367,6 +377,7 @@ export function ColumnConfigDialog(props: {
     return {
       transformId,
       mode: transformMode,
+      payloadFormat: bindingPayloadFormat || null,
       attributeValues,
       batchSize: Number(batchSize) || 100,
       maxBytes: Number(maxBytes) || 1_048_576,
@@ -543,10 +554,10 @@ export function ColumnConfigDialog(props: {
           <div className="mt-5 rounded-lg border p-4">
             <div className="mb-1 text-sm font-medium">Transformation (optional)</div>
             <p className="mb-3 text-xs leading-5 text-muted-foreground">
-              POST data to an external API before writing to the destination. Assign every declared
-              attribute independently: the row object, the entire batch, a dynamic destination column,
-              or a manual typed value. The transformation defines the payload format and attribute
-              types; responses must mirror the request structure.
+              POST data to an external API before writing to the destination. Per-row modes bind the
+              entire row; per-batch mode binds the entire batch. Every attribute can also use a dynamic
+              destination column or a manual typed value, and you can choose an object or array request
+              body independently of the mode. Responses must mirror the request structure.
             </p>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="config-field sm:col-span-2">
@@ -578,19 +589,40 @@ export function ColumnConfigDialog(props: {
                       ]}
                     />
                   </label>
+                  <label className="config-field">
+                    <span className="field-label">Payload format</span>
+                    <SelectField
+                      value={bindingPayloadFormat}
+                      onValueChange={(value) =>
+                        setBindingPayloadFormat(value as "" | "object" | "array")
+                      }
+                      disabled={props.busy}
+                      options={[
+                        {
+                          value: "",
+                          label: `Use transformation format (${transformFormat})`,
+                        },
+                        { value: "object", label: "JSON object" },
+                        { value: "array", label: "JSON array" },
+                      ]}
+                    />
+                    <span className="field-hint">
+                      Overrides the transformation default for this stream binding.
+                    </span>
+                  </label>
                   <div className="sm:col-span-2 rounded-md border bg-muted/30 p-3 text-xs leading-5 text-muted-foreground">
                     <div>
-                      Payload format from transformation:{" "}
-                      <span className="font-mono text-foreground">
-                        {selectedTransform.payload_format === "auto"
-                          ? `auto (${effectiveFormat})`
-                          : effectiveFormat}
-                      </span>
-                      {batchObject
-                        ? " · Whole-row/batch attributes send arrays across the batch."
-                        : effectiveFormat === "array"
-                          ? " · Each request body is an array of attribute objects."
-                          : " · Each request body is one attribute object."}
+                      Effective payload format:{" "}
+                      <span className="font-mono text-foreground">{effectiveFormat}</span>
+                      {bindingPayloadFormat
+                        ? " (stream override)"
+                        : ` (transformation default)`}
+                      {batchMode
+                        ? " · The entire batch is sent under batch attributes."
+                        : " · Each call sends one row under row attributes."}
+                      {effectiveFormat === "array"
+                        ? " · Each request body is a JSON array containing one attribute object."
+                        : " · Each request body is one JSON attribute object."}
                     </div>
                     <div className="mt-1">
                       Destination columns:{" "}
@@ -642,9 +674,8 @@ export function ColumnConfigDialog(props: {
                         const draft =
                           attributeValueDrafts[attribute] ??
                           attributeDraftFromValue(attribute, undefined, destinationColumns, type);
-                        const sourceOptions = batchObject
+                        const sourceOptions = batchMode
                           ? [
-                              { value: "row", label: "Entire row" },
                               { value: "batch", label: "Entire batch" },
                               { value: "column", label: "Dynamic from row column" },
                               { value: "static", label: "Manual value" },
@@ -679,7 +710,7 @@ export function ColumnConfigDialog(props: {
                             />
                             {draft.source === "row" ? (
                               <div className="pt-2 text-xs text-muted-foreground">
-                                {batchObject ? "Array of full row objects" : "Full destination row object"}
+                                Full destination row object
                               </div>
                             ) : draft.source === "batch" ? (
                               <div className="pt-2 text-xs text-muted-foreground">
@@ -736,9 +767,9 @@ export function ColumnConfigDialog(props: {
                       })}
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Each attribute can independently send the row, the batch, a selected destination
-                      column, or a manual value. Text attributes take raw text; other types take JSON
-                      literals.
+                      Per-row modes offer the entire row, per-batch mode offers the entire batch, and
+                      any attribute can use a selected destination column or a manual value. Text
+                      attributes take raw text; other types take JSON literals.
                     </p>
                   </div>
                 </>

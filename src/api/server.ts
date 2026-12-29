@@ -303,6 +303,7 @@ const transformAttributeValueBody = z.union([
 const streamTransformationBody = z.object({
   transformId: z.string().uuid(),
   mode: z.enum(TRANSFORM_MODES),
+  payloadFormat: z.enum(["object", "array"]).nullable().optional(),
   attributeValues: z
     .record(z.string().min(1).max(128), transformAttributeValueBody)
     .default({}),
@@ -490,7 +491,7 @@ const payloadTransformBody = z.object({
   headers: z.record(z.string().min(1).max(128), z.string().max(4000)).default({}),
   attributes: z.array(z.string().min(1).max(128)).min(1).max(100),
   attribute_types: z.record(z.string().min(1).max(128), transformAttributeTypeBody).default({}),
-  payload_format: z.enum(TRANSFORM_PAYLOAD_FORMATS).default("auto"),
+  payload_format: z.enum(TRANSFORM_PAYLOAD_FORMATS).default("object"),
   timeout_ms: z.number().int().min(1000).max(30_000).default(10_000),
   max_attempts: z.number().int().min(1).max(10).default(3),
   max_concurrency: z.number().int().min(1).max(32).default(4),
@@ -712,6 +713,7 @@ async function validateStreamTransformationBinding(
   input: {
     transformId: string;
     mode: TransformMode;
+    payloadFormat?: "object" | "array" | null;
     attributeValues: Record<string, TransformAttributeValue>;
   },
   stream: {
@@ -729,7 +731,7 @@ async function validateStreamTransformationBinding(
     mode: input.mode,
     attributeValues: input.attributeValues ?? {},
     destinationColumns: destinationColumnNames(stream),
-    payloadFormat: definition.payload_format ?? "auto",
+    payloadFormat: input.payloadFormat ?? definition.payload_format ?? "object",
     attributeTypes: definition.attribute_types ?? {},
   });
 }
@@ -883,7 +885,7 @@ async function runStreamTransformationPreview(
       columnRenames: input.stream.columnRenames,
       schema: input.stream.jsonSchema,
     }),
-    payloadFormat: definition.payload_format ?? "auto",
+    payloadFormat: draft.payloadFormat ?? definition.payload_format ?? "object",
     attributeTypes: definition.attribute_types ?? {},
   });
   const runtime = {
@@ -891,6 +893,7 @@ async function runStreamTransformationPreview(
     binding: {
       transform_id: definition.id,
       mode: draft.mode,
+      payload_format: draft.payloadFormat ?? null,
       attribute_values: draft.attributeValues ?? {},
       batch_size: draft.batchSize ?? DEFAULT_TRANSFORM_BATCH_SIZE,
       max_bytes: draft.maxBytes ?? DEFAULT_TRANSFORM_MAX_BYTES,
@@ -1806,6 +1809,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
           {
             transformId: existingBinding.transform_id,
             mode: existingBinding.mode,
+            payloadFormat: existingBinding.payload_format,
             attributeValues: existingBinding.attribute_values,
           },
           mergedForBinding,
@@ -2738,7 +2742,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const nextHeaders = body.headers ?? existing.headers;
     const nextAttributes = body.attributes ?? existing.attributes;
     const nextAttributeTypes = body.attribute_types ?? existing.attribute_types ?? {};
-    const nextPayloadFormat = body.payload_format ?? existing.payload_format ?? "auto";
+    const nextPayloadFormat = body.payload_format ?? existing.payload_format ?? "object";
     const nextIdempotencyHeader = body.idempotency_header ?? existing.idempotency_header;
     const nextPrivate = body.allow_private_network ?? existing.allow_private_network;
     if (
