@@ -299,6 +299,7 @@ Schedules and policies are updated through `PATCH /api/connections/:id` or the w
 | `GASBYTE_QUALITY_RESULT_RETENTION_DAYS` | `90` | Quality result/sample pruning (`<= 0` disables) |
 | `GASBYTE_AUDIT_RETENTION_DAYS` | `365` | Audit log pruning (`<= 0` disables) |
 | `GASBYTE_EVENT_RETENTION_DAYS` | `30` | Delivered/dead event and delivery pruning (`<= 0` disables) |
+| `GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS` | `30` | Payload transformation execution history pruning (`<= 0` disables) |
 | `GASBYTE_RETENTION_INTERVAL_MS` | `3600000` | Maintenance retention interval (`GASBYTE_LOG_RETENTION_INTERVAL_MS` remains an alias) |
 | `GASBYTE_REAPER_INTERVAL_MS` | `30000` | Expired-lease reaper maintenance interval |
 | `GASBYTE_SCHEMA_CHECK_SECONDS` | `86400` | Pre-sync schema discovery interval |
@@ -504,6 +505,7 @@ Automatic pruning:
 | Quality results and samples | Pruned to `GASBYTE_QUALITY_RESULT_RETENTION_DAYS` (default 90, up to five samples per failed check). Excluded from `gb admin export`. |
 | Audit log | Pruned to `GASBYTE_AUDIT_RETENTION_DAYS` (default 365, `0` disables); see [Audit retention and export](#audit-retention-and-export). |
 | Event log and deliveries | Delivered/dead rows pruned to `GASBYTE_EVENT_RETENTION_DAYS` (default 30, `0` disables); pending retries are retained. |
+| Payload transformation execution history | Per-batch sync execution records and redacted failure diagnostics pruned to `GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS` (default 30, `0` disables). |
 
 Backup cadence and disaster recovery:
 

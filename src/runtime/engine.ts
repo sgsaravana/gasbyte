@@ -45,9 +45,13 @@ import {
 import type { PayloadTransformRow } from "../db/payload-transform-repo.ts";
 import {
   applyRecordTransformation,
+  createTransformExecutionTrace,
   resolveTransformHeaders,
+  serializeTransformDiagnostics,
+  type TransformExecutionTrace,
   type TransformRuntime,
 } from "./payload-transforms.ts";
+import { recordPayloadTransformExecution } from "../db/payload-transform-execution-repo.ts";
 
 export interface SyncProgress {
   /** Records committed to the destination by this attempt. */
@@ -164,6 +168,54 @@ export async function runSync(
   };
   const reportProgress = (): void => {
     deps.onProgress?.({ done: records, total: progressUnknown ? null : progressTotal });
+  };
+
+  const recordTransformationExecution = async (
+    target: SyncTarget,
+    trace: TransformExecutionTrace,
+    inputRows: number,
+    startedAt: number,
+    error: unknown | null,
+  ): Promise<void> => {
+    const transformation = target.transformation;
+    if (!transformation) return;
+    try {
+      await recordPayloadTransformExecution(deps.db, {
+        workspaceId: job.workspace_id,
+        connectionId: job.connection_id,
+        jobId: job.id,
+        transformId: transformation.definition.id,
+        transformName: transformation.definition.name,
+        namespace: target.stream.namespace,
+        stream: target.stream.name,
+        mode: transformation.binding.mode,
+        status: error === null ? "succeeded" : isCancelled(error) ? "cancelled" : "failed",
+        jobAttempt: job.attempts,
+        inputRows,
+        matchedRows: trace.matchedRows,
+        transformedRows: trace.transformedRows,
+        skippedRows: Math.max(0, inputRows - trace.matchedRows),
+        requests: trace.requests,
+        attempts: trace.attempts,
+        retries: Math.max(0, trace.attempts - trace.requests),
+        rateLimitHits: trace.rateLimitHits,
+        statusCode: trace.statusCode,
+        durationMs: Date.now() - startedAt,
+        errorMessage:
+          error === null
+            ? null
+            : isCancelled(error)
+              ? "cancelled"
+              : redact(publicError(error), secretValues),
+        diagnostics:
+          error === null ? null : serializeTransformDiagnostics(error, secretValues) ?? null,
+      });
+    } catch (historyError) {
+      send(
+        "WARN",
+        `stream ${target.label}: failed to record transformation history: ${publicError(historyError)}`,
+      );
+    }
   };
 
   try {
@@ -426,14 +478,40 @@ export async function runSync(
                   data: renameRecordData(record.data, target.columnRenames),
                 }))
               : batch.records;
-            const transformedRecords = target.transformation
-              ? await applyRecordTransformation(target.transformation, destinationRecords, {
-                  signal: streamSignal,
-                  lookup: resolved.lookup,
-                  ...(target.transformHeaders ? { resolvedHeaders: target.transformHeaders } : {}),
-                })
-              : destinationRecords;
+            let transformedRecords = destinationRecords;
             if (target.transformation) {
+              const trace = createTransformExecutionTrace();
+              const startedAt = Date.now();
+              try {
+                transformedRecords = await applyRecordTransformation(
+                  target.transformation,
+                  destinationRecords,
+                  {
+                    signal: streamSignal,
+                    lookup: resolved.lookup,
+                    ...(target.transformHeaders
+                      ? { resolvedHeaders: target.transformHeaders }
+                      : {}),
+                    trace,
+                  },
+                );
+              } catch (error) {
+                await recordTransformationExecution(
+                  target,
+                  trace,
+                  batch.records.length,
+                  startedAt,
+                  error,
+                );
+                throw error;
+              }
+              await recordTransformationExecution(
+                target,
+                trace,
+                batch.records.length,
+                startedAt,
+                null,
+              );
               send(
                 "INFO",
                 `stream ${label}: payload transformation "${target.transformation.definition.name}" applied to ${transformedRecords.length} records`,

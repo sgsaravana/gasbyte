@@ -8,6 +8,11 @@ import { createConnectionFromSelection } from "../../src/runtime/connections.ts"
 import { putSecret } from "../../src/db/repo.ts";
 import { runSync } from "../../src/runtime/engine.ts";
 import { exportWorkspace, importWorkspace } from "../../src/runtime/backup.ts";
+import {
+  deletePayloadTransformExecutionsBefore,
+  listPayloadTransformExecutions,
+  recordPayloadTransformExecution,
+} from "../../src/db/payload-transform-execution-repo.ts";
 
 const ADMIN_TOKEN = "payload-transform-admin-token";
 
@@ -79,6 +84,7 @@ let connectionId: string;
 let mockServer: ReturnType<typeof Bun.serve>;
 let mockPort: number;
 let mockMode: "ok" | "reject" | "error" | "bad_shape" = "ok";
+let mockRateLimitRemaining = 0;
 let mockRequests: Array<{ body: unknown; headers: Record<string, string> }> = [];
 
 function json<T>(response: { body: string }): T {
@@ -195,6 +201,16 @@ describe("payload transformations", () => {
           headers[key] = value;
         });
         mockRequests.push({ body, headers });
+        if (mockRateLimitRemaining > 0) {
+          mockRateLimitRemaining -= 1;
+          return new Response(JSON.stringify({ error: "rate limited" }), {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "0",
+            },
+          });
+        }
         if (mockMode === "error") {
           return new Response(
             JSON.stringify({ error: "upstream failure", echoed: headers.authorization }),
@@ -304,7 +320,9 @@ describe("payload transformations", () => {
 
   beforeEach(async () => {
     mockMode = "ok";
+    mockRateLimitRemaining = 0;
     mockRequests = [];
+    await env.db.query("delete from payload_transform_executions");
     await env.db.query("delete from stream_transformations");
     await env.db.query("delete from payload_transforms");
     await env.db.query("delete from jobs");
@@ -743,6 +761,34 @@ describe("payload transformations", () => {
     expect(rows.rows[0]!.full_name).toBe(expectedHash);
     expect(Number(rows.rows[0]!.amount)).toBe(3);
     expect(Number(rows.rows[2]!.amount)).toBe(9);
+
+    const historyResponse = await api.inject({
+      method: "GET",
+      url: `/api/transformations/${transform.id}/executions`,
+      headers: authHeaders(),
+    });
+    expect(historyResponse.statusCode).toBe(200);
+    const history = json<{ executions: Array<Record<string, unknown>> }>(historyResponse).executions;
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({
+      status: "succeeded",
+      connection_name: "transform-pipeline",
+      namespace: "src",
+      stream: "items",
+      mode: "batch",
+      input_rows: 3,
+      matched_rows: 3,
+      transformed_rows: 3,
+      skipped_rows: 0,
+      requests: 2,
+      attempts: 2,
+      retries: 0,
+      rate_limit_hits: 0,
+      status_code: 200,
+      error_message: null,
+      diagnostics: null,
+    });
+    expect(typeof history[0]?.duration_ms).toBe("number");
   });
 
   it("transforms records in parallel row mode and preserves record order", async () => {
@@ -1313,6 +1359,120 @@ describe("payload transformations", () => {
     mockMode = "ok";
   });
 
+  it("records retries, rate limits, and redacted failure diagnostics in execution history", async () => {
+    const retryTransform = await createTransform({ name: "retry-history", max_attempts: 2 });
+    expect(
+      (
+        await bindStream({
+          write: "overwrite",
+          transformation: {
+            transformId: retryTransform.id,
+            mode: "batch",
+            attributeValues: columnBindings({ display_name: "name", amount: "amount" }),
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+    mockRateLimitRemaining = 1;
+    await seedItems(env, 2);
+
+    const retryResult = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(retryResult.status).toBe("succeeded");
+    expect(mockRequests).toHaveLength(2);
+
+    const retryHistoryResponse = await api.inject({
+      method: "GET",
+      url: `/api/transformations/${retryTransform.id}/executions`,
+      headers: authHeaders(),
+    });
+    expect(retryHistoryResponse.statusCode).toBe(200);
+    const retryExecutions = json<{ executions: Array<Record<string, unknown>> }>(
+      retryHistoryResponse,
+    ).executions;
+    expect(retryExecutions).toHaveLength(1);
+    expect(retryExecutions[0]).toMatchObject({
+      status: "succeeded",
+      input_rows: 2,
+      matched_rows: 2,
+      transformed_rows: 2,
+      skipped_rows: 0,
+      requests: 1,
+      attempts: 2,
+      retries: 1,
+      rate_limit_hits: 1,
+      status_code: 200,
+      error_message: null,
+      diagnostics: null,
+    });
+
+    mockRateLimitRemaining = 0;
+    mockMode = "error";
+    mockRequests = [];
+    await env.db.query("delete from src.items");
+    const failingTransform = await createTransform({
+      name: "failure-history",
+      headers: { Authorization: "secret://transform-token" },
+    });
+    expect(
+      (
+        await bindStream({
+          write: "overwrite",
+          transformation: {
+            transformId: failingTransform.id,
+            mode: "batch",
+            attributeValues: columnBindings({ display_name: "name", amount: "amount" }),
+          },
+        })
+      ).statusCode,
+    ).toBe(200);
+    await seedItems(env, 2);
+
+    const failResult = await runSync(
+      { db: env.db, secretBox: env.secretBox, batchSize: 1000, piiSalt: env.workspace.id },
+      fakeJob(connectionId, env.workspace.id),
+      new AbortController().signal,
+    );
+    expect(failResult.status).toBe("failed");
+    expect(failResult.message).toContain("HTTP 500");
+
+    const failHistoryResponse = await api.inject({
+      method: "GET",
+      url: `/api/transformations/${failingTransform.id}/executions`,
+      headers: authHeaders(),
+    });
+    expect(failHistoryResponse.statusCode).toBe(200);
+    const failExecutions = json<{ executions: Array<Record<string, unknown>> }>(
+      failHistoryResponse,
+    ).executions;
+    expect(failExecutions).toHaveLength(1);
+    expect(failExecutions[0]).toMatchObject({
+      status: "failed",
+      input_rows: 2,
+      matched_rows: 2,
+      transformed_rows: 0,
+      skipped_rows: 0,
+      requests: 1,
+      attempts: 1,
+      retries: 0,
+      rate_limit_hits: 0,
+      status_code: 500,
+    });
+    expect(String(failExecutions[0]?.error_message)).toContain("HTTP 500");
+    const diagnostics = failExecutions[0]?.diagnostics as DiagnosticsResponse;
+    expect(diagnostics.failure_kind).toBe("http");
+    expect(diagnostics.status_code).toBe(500);
+    expect(diagnostics.request_id).toBe("req-test-500");
+    expect(diagnostics.request_body).toContain("display_name");
+    expect(diagnostics.response_body).toContain("upstream failure");
+    expect(diagnostics.response_body).not.toContain("s3cr3t-token");
+    expect(JSON.stringify(failExecutions[0])).not.toContain("s3cr3t-token");
+    mockMode = "ok";
+  });
+
   it("fails closed when the external API rejects the request", async () => {
     const transform = await createTransform({ name: "reject-transform" });
     const bound = await bindStream({
@@ -1409,5 +1569,51 @@ describe("payload transformations", () => {
         connectionId,
       ]);
     }
+  });
+
+  it("prunes expired transformation execution history", async () => {
+    const transform = await createTransform({ name: "prune-history" });
+    const input = {
+      workspaceId: env.workspace.id,
+      connectionId,
+      jobId: null,
+      transformId: transform.id,
+      transformName: transform.name,
+      namespace: "src",
+      stream: "items",
+      mode: "batch" as const,
+      status: "succeeded" as const,
+      jobAttempt: 1,
+      inputRows: 1,
+      matchedRows: 1,
+      transformedRows: 1,
+      skippedRows: 0,
+      requests: 1,
+      attempts: 1,
+      retries: 0,
+      rateLimitHits: 0,
+      statusCode: 200,
+      durationMs: 5,
+      errorMessage: null,
+      diagnostics: null,
+    };
+    await recordPayloadTransformExecution(env.db, input);
+    await recordPayloadTransformExecution(env.db, input);
+    const created = await listPayloadTransformExecutions(env.db, env.workspace.id, {
+      transformId: transform.id,
+    });
+    expect(created).toHaveLength(2);
+    const old = created[0]!;
+    await env.db.query(
+      "update payload_transform_executions set created_at = now() - interval '31 days' where id = $1",
+      [old.id],
+    );
+    expect(await deletePayloadTransformExecutionsBefore(env.db, 0)).toBe(0);
+    expect(await deletePayloadTransformExecutionsBefore(env.db, 30)).toBe(1);
+    const remaining = await listPayloadTransformExecutions(env.db, env.workspace.id, {
+      transformId: transform.id,
+    });
+    expect(remaining.map((row) => row.id)).not.toContain(old.id);
+    expect(remaining).toHaveLength(1);
   });
 });

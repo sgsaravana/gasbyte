@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { History, Pencil, Plus, Trash2 } from "lucide-react";
 import { api, type PayloadTransform, type SecretInfo } from "../../api.ts";
 import { Button } from "../../components/ui/button.tsx";
 import { Switch } from "../../components/ui/switch.tsx";
@@ -12,6 +12,7 @@ import {
   TableRow,
 } from "../../components/ui/table.tsx";
 import { TransformationEditor } from "./transformation-editor.tsx";
+import TransformationHistoryDrawer from "./transformation-history-drawer.tsx";
 
 export default function TransformationsView(props: {
   secrets: SecretInfo[];
@@ -20,6 +21,7 @@ export default function TransformationsView(props: {
 }) {
   const [transformations, setTransformations] = useState<PayloadTransform[]>([]);
   const [editor, setEditor] = useState<{ transformation: PayloadTransform | null } | null>(null);
+  const [historyFor, setHistoryFor] = useState<PayloadTransform | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -136,6 +138,14 @@ export default function TransformationsView(props: {
                     <Button
                       variant="ghost"
                       size="icon"
+                      aria-label={`Execution history for ${transformation.name}`}
+                      onClick={() => setHistoryFor(transformation)}
+                    >
+                      <History className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
                       aria-label={`Edit ${transformation.name}`}
                       disabled={!props.canEdit || busyId === transformation.id}
                       onClick={() => setEditor({ transformation })}
@@ -165,6 +175,13 @@ export default function TransformationsView(props: {
           secrets={props.secrets}
           onClose={() => setEditor(null)}
           onSaved={load}
+          onError={props.onError}
+        />
+      ) : null}
+      {historyFor ? (
+        <TransformationHistoryDrawer
+          transformation={historyFor}
+          onClose={() => setHistoryFor(null)}
           onError={props.onError}
         />
       ) : null}

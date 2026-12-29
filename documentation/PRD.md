@@ -187,6 +187,10 @@ semantics, and first-class operator controls.
   once, and shows the request payload and destination row without writing to the destination.
 - Fail closed on transform errors, never falling back to untransformed row data; skip delete markers
   and rows with no non-null mapped values.
+- Persist execution history for each real sync batch: connection, stream, mode, status, row counts,
+  request/attempt/retry/rate-limit-hit counts, last HTTP status, duration, error message, and
+  secret-redacted failure request/response diagnostics. Expose history on the Transformations page
+  and API; viewer responses omit diagnostics; default retention is 30 days.
 - Retry retryable HTTP statuses and timeouts with backoff and `Retry-After`, fail fast on
   non-retryable errors, send deterministic idempotency keys, and never log request or response bodies.
 - Provide a synchronous test endpoint with sample payloads and a dedicated web navigation section;

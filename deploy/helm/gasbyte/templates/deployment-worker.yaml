@@ -85,6 +85,8 @@ spec:
               value: {{ .Values.worker.leaseSeconds | quote }}
             - name: GASBYTE_LOG_RETENTION_DAYS
               value: {{ .Values.worker.logRetentionDays | quote }}
+            - name: GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS
+              value: {{ .Values.worker.transformExecutionRetentionDays | quote }}
             # Read by the sync engine, which runs in the worker.
             - name: GASBYTE_SCHEMA_CHECK_SECONDS
               value: {{ .Values.schemaCheckSeconds | quote }}

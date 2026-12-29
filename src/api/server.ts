@@ -115,6 +115,7 @@ import {
   updatePayloadTransform,
   type StreamTransformationRow,
 } from "../db/payload-transform-repo.ts";
+import { listPayloadTransformExecutions } from "../db/payload-transform-execution-repo.ts";
 import {
   DEFAULT_IDEMPOTENCY_HEADER,
   DEFAULT_TRANSFORM_BATCH_SIZE,
@@ -134,7 +135,7 @@ import {
   type TransformAttributeValue,
   type TransformMode,
 } from "../core/payload-transforms.ts";
-import { TransformRequestError, testTransformPayload } from "../runtime/payload-transforms.ts";
+import { serializeTransformDiagnostics, testTransformPayload } from "../runtime/payload-transforms.ts";
 import { previewStreamTransformation } from "../runtime/payload-transform-preview.ts";
 import { runQualityChecks } from "../runtime/quality.ts";
 import { assertSingleSqlStatement, runTransforms } from "../runtime/transforms.ts";
@@ -808,53 +809,6 @@ async function resolvePreviewSource(
     sourceConfig,
     lookup,
     secretValues: [...collectSecretValues(sourceConfig), ...decrypted.values()],
-  };
-}
-
-interface TransformDiagnosticsWire {
-  failure_kind: string;
-  endpoint: string;
-  request_body: string | null;
-  request_body_truncated: boolean;
-  status_code: number | null;
-  status_text: string | null;
-  content_type: string | null;
-  response_body: string | null;
-  response_body_truncated: boolean;
-  request_id: string | null;
-  retry_after: string | null;
-  retryable: boolean;
-  attempts: number;
-  duration_ms: number;
-  cause: string | null;
-}
-
-function redactNullable(value: string | null, secrets: string[]): string | null {
-  return value === null ? null : redact(value, secrets);
-}
-
-function serializeTransformDiagnostics(
-  error: unknown,
-  secretValues: string[],
-): TransformDiagnosticsWire | undefined {
-  if (!(error instanceof TransformRequestError)) return undefined;
-  const d = error.diagnostics;
-  return {
-    failure_kind: d.failureKind,
-    endpoint: redact(d.endpoint, secretValues),
-    request_body: redactNullable(d.requestBody, secretValues),
-    request_body_truncated: d.requestBodyTruncated,
-    status_code: d.statusCode,
-    status_text: redactNullable(d.statusText, secretValues),
-    content_type: redactNullable(d.contentType, secretValues),
-    response_body: redactNullable(d.responseBody, secretValues),
-    response_body_truncated: d.responseBodyTruncated,
-    request_id: redactNullable(d.requestId, secretValues),
-    retry_after: redactNullable(d.retryAfter, secretValues),
-    retryable: d.retryable,
-    attempts: d.attempts,
-    duration_ms: d.durationMs,
-    cause: redactNullable(d.cause, secretValues),
   };
 }
 
@@ -2742,6 +2696,35 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return {
       transformation: request.auth?.role === "viewer" ? redactSensitiveValue(summary) : summary,
       usage,
+    };
+  });
+
+  app.get("/api/transformations/:id/executions", async (request, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const transform = await getPayloadTransform(options.db, options.workspaceId, id);
+    if (!transform) return reply.code(404).send({ error: "transformation not found" });
+    const query = z
+      .object({
+        status: z.enum(["succeeded", "failed", "cancelled"]).optional(),
+        connection_id: z.string().uuid().optional(),
+        job_id: z.string().uuid().optional(),
+        limit: z.coerce.number().int().min(1).max(200).optional(),
+        offset: z.coerce.number().int().min(0).max(10_000_000).optional(),
+      })
+      .parse(request.query);
+    const executions = await listPayloadTransformExecutions(options.db, options.workspaceId, {
+      transformId: id,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.connection_id ? { connectionId: query.connection_id } : {}),
+      ...(query.job_id ? { jobId: query.job_id } : {}),
+      ...(query.limit !== undefined ? { limit: query.limit } : {}),
+      ...(query.offset !== undefined ? { offset: query.offset } : {}),
+    });
+    return {
+      executions:
+        request.auth?.role === "viewer"
+          ? executions.map((row) => ({ ...row, diagnostics: null }))
+          : executions,
     };
   });
 

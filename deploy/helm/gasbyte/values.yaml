@@ -22,6 +22,7 @@ worker:
   # Job lease duration in seconds; heartbeats renew at one third of this, capped at 15s.
   leaseSeconds: 90
   logRetentionDays: 14
+  transformExecutionRetentionDays: 30
   # Workers finish their current job; expired leases are recovered by a peer.
   terminationGraceSeconds: 300
   # Overrides the top-level resources for worker pods.

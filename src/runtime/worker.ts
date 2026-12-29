@@ -27,6 +27,7 @@ import { classifyError, publicError } from "../core/errors.ts";
 import { formatDuration } from "../core/duration.ts";
 import { runSync, type AttemptResult } from "./engine.ts";
 import { emitEventSafe, pruneEventHistory } from "../db/event-repo.ts";
+import { deletePayloadTransformExecutionsBefore } from "../db/payload-transform-execution-repo.ts";
 import { NOTIFY_CHANNELS } from "../db/notify.ts";
 import { NotificationHub } from "./notification-hub.ts";
 
@@ -596,6 +597,7 @@ interface RetentionDays {
   qualityResults: number;
   audit: number;
   events: number;
+  transformExecutions: number;
 }
 
 interface RetentionCounts {
@@ -605,6 +607,7 @@ interface RetentionCounts {
   audit: number;
   eventDeliveries: number;
   events: number;
+  transformExecutions: number;
 }
 
 async function runRetention(options: WorkerLoopOptions): Promise<void> {
@@ -620,6 +623,10 @@ async function runRetention(options: WorkerLoopOptions): Promise<void> {
       ),
       audit: retentionDays(365, "GASBYTE_AUDIT_RETENTION_DAYS"),
       events: retentionDays(30, "GASBYTE_EVENT_RETENTION_DAYS"),
+      transformExecutions: retentionDays(
+        30,
+        "GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS",
+      ),
     };
     const counts = await options.db.transaction(async (client): Promise<RetentionCounts | null> => {
       const lock = await client.query<{ locked: boolean }>(
@@ -631,6 +638,10 @@ async function runRetention(options: WorkerLoopOptions): Promise<void> {
       const qualityResults = await deleteQualityResultsBefore(client, days.qualityResults);
       const audit = await deleteAuditBefore(client, days.audit);
       const events = await pruneEventHistory(client, days.events);
+      const transformExecutions = await deletePayloadTransformExecutionsBefore(
+        client,
+        days.transformExecutions,
+      );
       return {
         logs,
         jobs,
@@ -638,6 +649,7 @@ async function runRetention(options: WorkerLoopOptions): Promise<void> {
         audit,
         eventDeliveries: events.deliveries,
         events: events.events,
+        transformExecutions,
       };
     });
     if (counts && Object.values(counts).some((count) => count > 0)) {

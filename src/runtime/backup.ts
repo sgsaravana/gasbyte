@@ -161,8 +161,8 @@ async function stageBackupBlobs(
 }
 
 /**
- * Configuration + checkpoint backup. Jobs, attempts, logs and audit stay behind:
- * they are operational history, not state needed to resume a pipeline.
+ * Configuration + checkpoint backup. Jobs, attempts, logs, audit, and transformation execution
+ * history stay behind: they are operational history, not state needed to resume a pipeline.
  */
 export async function exportWorkspace(
   db: Db,
