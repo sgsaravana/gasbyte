@@ -1,28 +1,28 @@
-# Gasbyte 1.5.0-beta.10 release checklist
+# Gasbyte 1.5.0-beta.11 release checklist
 
 - **Status:** Release workflow completed verification and image publication; documentation updated
-- **Release:** `1.5.0-beta.10`
-- **Tag:** `v1.5.0-beta.10`
-- **Base:** `main` at `d0c3fe0` (tag `v1.5.0-beta.10`)
+- **Release:** `1.5.0-beta.11`
+- **Tag:** `v1.5.0-beta.11`
+- **Base:** `main` at `5af4c7e` (tag `v1.5.0-beta.11`)
 - **Last reviewed:** 2026-12-29
-- **Previous release:** `v1.5.0-beta.9`
-- **Release notes:** [`releases/1.5.0-beta.10.md`](releases/1.5.0-beta.10.md)
-- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.5.0-beta.10>
+- **Previous release:** `v1.5.0-beta.10`
+- **Release notes:** [`releases/1.5.0-beta.11.md`](releases/1.5.0-beta.11.md)
+- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.5.0-beta.11>
 
 ## 1. Release scope
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
 
 ## What's Changed
-### Features
-* Fix stream save dirty state and surface save errors by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/160
+### Fixes
+* Clarify transform skip logs and preview status by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/161
 
 
-**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.5.0-beta.9...v1.5.0-beta.10
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.5.0-beta.10...v1.5.0-beta.11
 
 ## 2. Pre-tag gates
 
-The reusable CI workflow passed on `v1.5.0-beta.10` before this release image was published.
+The reusable CI workflow passed on `v1.5.0-beta.11` before this release image was published.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -45,12 +45,12 @@ Browser UI, cluster, SSO, and published-image smoke checks are not automated by 
 
 ## 4. Rollback notes
 
-Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.0-beta.9`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
+Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.0-beta.10`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
 
 ## 5. Release steps
 
 - [x] Merge the release scope to `main`
-- [x] Tag `v1.5.0-beta.10` and pass CI verification
+- [x] Tag `v1.5.0-beta.11` and pass CI verification
 - [x] Build and publish the container image
 - [x] Publish the GitHub release
 - [x] Generate release notes and refresh this checklist
@@ -60,4 +60,4 @@ Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.0-beta.9`) can ru
 
 ## 6. Release notes outline
 
-See [`releases/1.5.0-beta.10.md`](releases/1.5.0-beta.10.md).
+See [`releases/1.5.0-beta.11.md`](releases/1.5.0-beta.11.md).
