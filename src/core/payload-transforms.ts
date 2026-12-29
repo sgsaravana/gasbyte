@@ -7,6 +7,8 @@ export type TransformMode = (typeof TRANSFORM_MODES)[number];
 export const TRANSFORM_PAYLOAD_FORMATS = ["auto", "object", "array"] as const;
 export type TransformPayloadFormat = (typeof TRANSFORM_PAYLOAD_FORMATS)[number];
 export type EffectiveTransformPayloadFormat = "object" | "array";
+export const TRANSFORM_RESPONSE_FORMATS = ["same", "object", "array"] as const;
+export type TransformResponseFormat = (typeof TRANSFORM_RESPONSE_FORMATS)[number];
 
 export const TRANSFORM_ATTRIBUTE_TYPES = [
   "any",
@@ -197,6 +199,8 @@ export interface TransformBindingValidationInput {
   destinationColumns: string[];
   payloadFormat: TransformPayloadFormat;
   attributeTypes?: Record<string, TransformAttributeType>;
+  responseFormat?: TransformResponseFormat;
+  responseAttribute?: string | null;
 }
 
 /**
@@ -291,6 +295,39 @@ export function validateTransformBinding(
           `value for attribute "${attribute}" must be an entire row, entire batch, bound column, or fixed JSON value`,
         );
       }
+    }
+  }
+  const responseFormat = input.responseFormat ?? "same";
+  if (!(TRANSFORM_RESPONSE_FORMATS as readonly string[]).includes(responseFormat)) {
+    throw new ConnectorError("config", `invalid transformation response format "${String(responseFormat)}"`);
+  }
+  if (input.responseAttribute) {
+    const responseAttribute = input.responseAttribute;
+    if (!attributeSet.has(responseAttribute)) {
+      throw new ConnectorError(
+        "config",
+        `response attribute "${responseAttribute}" is not declared on the transformation (declared: ${attributes.join(", ")})`,
+      );
+    }
+    const source = attributeValues[responseAttribute];
+    if (!source) {
+      throw new ConnectorError(
+        "config",
+        `response attribute "${responseAttribute}" has no configured value source`,
+      );
+    }
+    if (batchMode) {
+      if (source.source !== "batch" && source.source !== "column") {
+        throw new ConnectorError(
+          "config",
+          `response attribute "${responseAttribute}" must use the entire batch or a destination column in per-batch mode`,
+        );
+      }
+    } else if (source.source !== "row" && source.source !== "column") {
+      throw new ConnectorError(
+        "config",
+        `response attribute "${responseAttribute}" must use the entire row or a destination column in per-row mode`,
+      );
     }
   }
 }

@@ -62,6 +62,8 @@ function binding(overrides: Partial<StreamTransformationRow> = {}): StreamTransf
     transform_id: "11111111-1111-4111-8111-111111111111",
     mode: "batch",
     payload_format: null,
+    response_format: "same",
+    response_attribute: null,
     attribute_values: {
       email: { source: "column", column: "email" },
       phone: { source: "column", column: "phone_number" },
@@ -294,6 +296,58 @@ describe("payload transform validation", () => {
     ).not.toThrow();
   });
 
+  it("validates response format and response attribute configuration", () => {
+    const base = {
+      mode: "batch" as const,
+      destinationColumns: ["email"],
+      payloadFormat: "object" as const,
+      attributeTypes: { items: "array" as const, keys: "string" as const },
+      attributeValues: {
+        items: { source: "batch" as const },
+        keys: { source: "static" as const, value: "pii" },
+      },
+    };
+    expect(() =>
+      validateTransformBinding(["items", "keys"], {
+        ...base,
+        responseFormat: "object",
+        responseAttribute: "items",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateTransformBinding(["items", "keys"], {
+        ...base,
+        responseFormat: "array",
+        responseAttribute: null,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      validateTransformBinding(["items", "keys"], {
+        ...base,
+        responseAttribute: "missing",
+      }),
+    ).toThrow(/not declared/);
+    expect(() =>
+      validateTransformBinding(["items", "keys"], {
+        ...base,
+        responseAttribute: "keys",
+      }),
+    ).toThrow(/entire batch or a destination column/);
+    expect(() =>
+      validateTransformBinding(["items", "keys"], {
+        mode: "row",
+        destinationColumns: ["email"],
+        payloadFormat: "object",
+        attributeTypes: { items: "object", keys: "string" },
+        attributeValues: {
+          items: { source: "row" },
+          keys: { source: "static", value: "pii" },
+        },
+        responseAttribute: "keys",
+      }),
+    ).toThrow(/entire row or a destination column/);
+  });
+
   it("validates request payloads by format and attribute type", () => {
     const attributes = ["items", "keys"];
     const types = { items: "array" as const, keys: "string" as const };
@@ -407,6 +461,94 @@ describe("payload transform executor", () => {
     expect(result[0]!.data).toEqual({ id: 1, email: "redacted", phone_number: "1234", name: "A" });
     expect(result[1]!.data).toEqual({ id: 2, email: "redacted", phone_number: "9999", name: "B" });
     expect(records[0]!.data.email).toBe("a@example.test");
+  });
+
+  it("uses the configured response attribute instead of requiring every request attribute", async () => {
+    const fakeFetch = async (_url: string | URL | Request, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as {
+        items: Array<Record<string, unknown>>;
+        keys: string;
+      };
+      expect(request.keys).toBe("pii");
+      return jsonResponse({
+        ok: true,
+        items: request.items.map((row) => ({ ...row, name: `REDACTED-${String(row.name)}` })),
+      });
+    };
+    const records = [
+      record(0, { id: 1, name: "A" }),
+      record(1, { id: 2, name: "B" }),
+    ];
+    const result = await applyRecordTransformation(
+      runtime(
+        {
+          attributes: ["items", "keys"],
+          attribute_types: { items: "array", keys: "string" },
+          payload_format: "object",
+        },
+        {
+          mode: "batch",
+          response_format: "same",
+          response_attribute: "items",
+          attribute_values: {
+            items: { source: "batch" },
+            keys: { source: "static", value: "pii" },
+          },
+        },
+      ),
+      records,
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(result[0]!.data).toEqual({ id: 1, name: "REDACTED-A" });
+    expect(result[1]!.data).toEqual({ id: 2, name: "REDACTED-B" });
+  });
+
+  it("honors response format overrides for selected response attributes", async () => {
+    const fakeFetch = async () =>
+      jsonResponse([{ row: { id: 1, name: "X" }, ignored: "metadata" }]);
+    const result = await applyRecordTransformation(
+      runtime(
+        {
+          attributes: ["row"],
+          attribute_types: { row: "object" },
+          payload_format: "object",
+        },
+        {
+          mode: "row",
+          response_format: "array",
+          response_attribute: "row",
+          attribute_values: { row: { source: "row" } },
+        },
+      ),
+      [record(0, { id: 1, name: "A" })],
+      { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+    );
+    expect(result[0]!.data).toEqual({ id: 1, name: "X" });
+  });
+
+  it("fails when the configured response attribute is missing", async () => {
+    const fakeFetch = async () => jsonResponse({ rows: [{ id: 1, name: "X" }] });
+    await expect(
+      applyRecordTransformation(
+        runtime(
+          {
+            attributes: ["items", "keys"],
+            attribute_types: { items: "array", keys: "string" },
+            payload_format: "object",
+          },
+          {
+            mode: "batch",
+            response_attribute: "items",
+            attribute_values: {
+              items: { source: "batch" },
+              keys: { source: "static", value: "pii" },
+            },
+          },
+        ),
+        [record(0, { id: 1, name: "A" })],
+        { signal: new AbortController().signal, lookup, fetchImpl: fakeFetch },
+      ),
+    ).rejects.toThrow(/missing response attribute "items"/);
   });
 
   it("resolves secret headers, overrides idempotency header, and keeps keys stable", async () => {

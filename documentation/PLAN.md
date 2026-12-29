@@ -62,8 +62,10 @@ The core invariants across all phases:
   sequential, per-row parallel, or per-batch with row/byte chunking), may override payload format
   per binding, and independently assigns every declared attribute to the entire row (per-row
   modes), the entire batch (per-batch mode), a dynamic destination column, or a typed fixed value.
-  Object sends one attribute object; array wraps that object in a JSON array. Responses must mirror
-  request keys, nested row keys, and row count; the engine rewrites bound columns or replaces the destination
+  Object sends one attribute object; array wraps that object in a JSON array. Bindings also configure
+  the expected response format and optionally select one response attribute as the transformed
+  row/batch source; otherwise responses mirror request keys, nested row keys, and row count. The
+  engine rewrites bound columns or replaces the destination
   row before PII hashing and destination writes, fails closed on transform errors, and skips delete
   markers and empty mapped payloads. Stream configuration can fetch a random source record, run the
   transformation once, and show the destination row without writing to the destination. Inline
