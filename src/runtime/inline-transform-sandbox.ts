@@ -11,6 +11,7 @@ const INLINE_SCRIPT_MEMORY_LIMIT = 64 * 1024 * 1024;
 const INLINE_SCRIPT_STACK_LIMIT = 512 * 1024;
 const INLINE_SCRIPT_VALIDATION_TIMEOUT_MS = 2000;
 const PACKAGE_IMPORT_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/i;
+const SANDBOX_GLOBAL_SHADOWS = ["require", "module", "exports", "process"] as const;
 const NODE_BUILTINS = new Set([
   ...builtinModules,
   ...builtinModules.map((name) => `node:${name}`),
@@ -67,6 +68,44 @@ function validateImportSpecifier(specifier: string): void {
   }
 }
 
+function collectBindingNames(name: ts.BindingName, names: Set<string>): void {
+  if (ts.isIdentifier(name)) {
+    names.add(name.text);
+    return;
+  }
+  for (const element of name.elements) {
+    if (ts.isBindingElement(element)) collectBindingNames(element.name, names);
+  }
+}
+
+function collectTopLevelValueBindings(sourceFile: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  for (const statement of sourceFile.statements) {
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        collectBindingNames(declaration.name, names);
+      }
+    } else if (
+      (ts.isFunctionDeclaration(statement) ||
+        ts.isClassDeclaration(statement) ||
+        ts.isEnumDeclaration(statement)) &&
+      statement.name
+    ) {
+      names.add(statement.name.text);
+    } else if (ts.isImportDeclaration(statement) && statement.importClause) {
+      if (statement.importClause.name) names.add(statement.importClause.name.text);
+      const bindings = statement.importClause.namedBindings;
+      if (bindings) {
+        if (ts.isNamespaceImport(bindings)) names.add(bindings.name.text);
+        else {
+          for (const element of bindings.elements) names.add(element.name.text);
+        }
+      }
+    }
+  }
+  return names;
+}
+
 function assertNoDynamicLoads(node: ts.Node): void {
   if (
     ts.isCallExpression(node) &&
@@ -81,7 +120,7 @@ function assertNoDynamicLoads(node: ts.Node): void {
   ts.forEachChild(node, assertNoDynamicLoads);
 }
 
-function validateInlineSource(source: string): void {
+function validateInlineSource(source: string): string {
   const trimmed = source.trim();
   if (trimmed.length === 0) {
     throw new ConnectorError("config", "inline script source is required");
@@ -145,6 +184,11 @@ function validateInlineSource(source: string): void {
     throw new ConnectorError("config", "inline script may only have one default export");
   }
   assertNoDynamicLoads(sourceFile);
+  const declared = collectTopLevelValueBindings(sourceFile);
+  const shadowPrelude = SANDBOX_GLOBAL_SHADOWS.filter((name) => !declared.has(name))
+    .map((name) => `var ${name} = void 0;`)
+    .join("\n");
+  return shadowPrelude.length > 0 ? `${shadowPrelude}\n${source}` : source;
 }
 
 function bundleErrorMessage(error: unknown): string {
@@ -168,11 +212,6 @@ async function bundleInlineScript(source: string): Promise<string> {
       format: "esm",
       minify: false,
       sourcemap: "none",
-      define: {
-        require: "undefined",
-        module: "undefined",
-        exports: "undefined",
-      },
       plugins: [
         {
           name: "gasbyte-inline-transform",
@@ -217,14 +256,14 @@ async function bundleInlineScript(source: string): Promise<string> {
 }
 
 async function compileInlineScript(source: string): Promise<string> {
-  validateInlineSource(source);
+  const preparedSource = validateInlineSource(source);
   const cached = compiledScriptCache.get(source);
   if (cached) {
     compiledScriptCache.delete(source);
     compiledScriptCache.set(source, cached);
     return cached;
   }
-  const promise = bundleInlineScript(source);
+  const promise = bundleInlineScript(preparedSource);
   compiledScriptCache.set(source, promise);
   while (compiledScriptCache.size > INLINE_BUNDLE_CACHE_LIMIT) {
     const oldest = compiledScriptCache.keys().next().value as string | undefined;
