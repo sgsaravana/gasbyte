@@ -209,12 +209,17 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   responses omit diagnostics, and worker retention prunes rows after
   `GASBYTE_TRANSFORM_EXECUTION_RETENTION_DAYS` (default 30). Inline TypeScript definitions reuse
   the same binding, payload build, response extraction, preview, test, and execution-history
-  paths. Script source is transpiled with TypeScript and executed in a fresh QuickJS/WASM runtime
-  with a 64 MiB memory limit, 512 KiB stack limit, and an interrupt handler enforcing the
-  configured timeout; the sandbox has no host filesystem, network, environment, imports, or Node
-  APIs. Valid definitions have one default-exported synchronous function
-  (`export default function transform(input) { ... }`) receiving and returning JSON; imports,
-  named exports, async/Promise results, and non-JSON results fail closed. Script failures and
+  paths. Script source is validated with the TypeScript AST and bundled with Bun (ESM bundled
+  outside the sandbox, with npm packages resolved from installed dependencies) before execution in
+  a fresh QuickJS/WASM runtime with a 64 MiB memory limit, 512 KiB stack limit, and an interrupt
+  handler enforcing the configured timeout; the sandbox has no host filesystem, network,
+  environment, or Node APIs. Valid definitions have one default-exported synchronous function
+  (`export default function transform(input) { ... }`) receiving and returning JSON; only static
+  bare package imports are allowed (relative, absolute, URL, Node/Bun built-in, dynamic import(),
+  and require() are rejected). Bundled output has a 5 MiB cap and an in-process LRU compile cache;
+  named exports, async/Promise results, and non-JSON results fail closed. The web editor uses
+  CodeMirror with TypeScript highlighting, two-space indentation, Prettier format (button and
+  Shift+Alt+F), and an expanded modal view. Script failures and
   timeouts use failure kinds `script` and `timeout`, record `status_code = null`, do not retry, and
   include the request body and stack cause in redacted diagnostics.
 - **Secret keys and names.** Each secret has an immutable `key` used by `secret://key` references

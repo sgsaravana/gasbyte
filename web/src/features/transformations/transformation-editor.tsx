@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Play, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Maximize2, Minimize2, Play, X, Wand2 } from "lucide-react";
 import {
   api,
   type PayloadTransform,
@@ -9,11 +9,13 @@ import {
   type PayloadTransformMode,
   type TransformTestResult,
 } from "../../api.ts";
+import { CodeEditor } from "../../components/code-editor.tsx";
 import { SelectField } from "../../components/select-field.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { Checkbox } from "../../components/ui/checkbox.tsx";
 import { Input } from "../../components/ui/input.tsx";
 import { Textarea } from "../../components/ui/textarea.tsx";
+import { formatTypeScript } from "../../lib/format-typescript.ts";
 import { parseObjectField } from "../shared/json-fields.ts";
 import { TransformationDiagnosticsPanel } from "../shared/transformation-diagnostics.tsx";
 
@@ -104,6 +106,30 @@ export function TransformationEditor(props: {
   );
   const [testBusy, setTestBusy] = useState(false);
   const [testResult, setTestResult] = useState<TransformTestResult | null>(null);
+  const [scriptExpanded, setScriptExpanded] = useState(false);
+  const [formattingScript, setFormattingScript] = useState(false);
+
+  useEffect(() => {
+    if (!scriptExpanded) return;
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setScriptExpanded(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [scriptExpanded]);
+
+  const formatScript = async (): Promise<void> => {
+    setFormattingScript(true);
+    try {
+      setScriptSource(await formatTypeScript(scriptSource));
+    } catch (caught) {
+      props.onError(
+        `could not format script: ${caught instanceof Error ? caught.message : String(caught)}`,
+      );
+    } finally {
+      setFormattingScript(false);
+    }
+  };
 
   const attributeList = attributes
     .split(",")
@@ -254,8 +280,9 @@ export function TransformationEditor(props: {
               />
               <span className="field-hint">
                 Inline scripts run in an isolated QuickJS sandbox with no filesystem, network,
-                environment, imports, or Node APIs. They receive the JSON payload and must return the
-                transformed JSON synchronously.
+                environment, or Node APIs. Top-level imports from installed npm packages are bundled
+                before execution. Scripts receive the JSON payload and must return the transformed
+                JSON synchronously.
               </span>
             </label>
             {kind === "http" ? (
@@ -271,22 +298,47 @@ export function TransformationEditor(props: {
                 </span>
               </label>
             ) : (
-              <label className="config-field sm:col-span-2">
-                <span className="field-label">TypeScript source</span>
-                <Textarea
+              <div className="config-field sm:col-span-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="field-label">TypeScript source</span>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={formattingScript}
+                      onClick={() => void formatScript()}
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      {formattingScript ? "Formatting…" : "Format"}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setScriptExpanded(true)}
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      Expand
+                    </Button>
+                  </div>
+                </div>
+                <CodeEditor
                   value={scriptSource}
-                  rows={12}
-                  className="font-mono text-xs"
-                  spellCheck={false}
-                  onChange={(event) => setScriptSource(event.target.value)}
+                  onChange={setScriptSource}
+                  ariaLabel="TypeScript source"
+                  className="h-72 overflow-hidden rounded-md border"
+                  onFormat={() => void formatScript()}
                 />
                 <span className="field-hint">
-                  Default-export a function:{" "}
-                  <code className="font-mono">export default function transform(input) {"{ ... }"}</code>.
-                  Async functions, imports, timers, and host APIs are unavailable. The input and result
-                  follow the configured payload format and stream binding.
+                  Default-export a synchronous function. Top-level imports from installed npm packages
+                  are bundled before execution, for example{" "}
+                  <code className="font-mono">import {"{ format }"} from "date-fns"</code>. Relative,
+                  absolute, URL, Node/Bun built-in, dynamic import(), and require() imports are blocked.
+                  Async functions, timers, and host APIs are unavailable. Tab indents; Shift+Alt+F
+                  formats. The input and result follow the configured payload format and stream binding.
                 </span>
-              </label>
+              </div>
             )}
             <label className="config-field sm:col-span-2">
               <span className="field-label">Input attributes</span>
@@ -493,6 +545,84 @@ export function TransformationEditor(props: {
           </Button>
         </div>
       </aside>
+      {scriptExpanded ? (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Close expanded TypeScript editor"
+            className="absolute inset-0 bg-foreground/40 backdrop-blur-sm"
+            onClick={() => setScriptExpanded(false)}
+          />
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Expanded TypeScript editor"
+            className="relative flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b px-4 py-3">
+              <div>
+                <h3 className="text-sm font-semibold">TypeScript source</h3>
+                <p className="text-xs text-muted-foreground">
+                  Tab indents with 2 spaces. Shift+Alt+F formats the script. Escape closes.
+                </p>
+              </div>
+              <div className="flex items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={formattingScript}
+                  onClick={() => void formatScript()}
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  {formattingScript ? "Formatting…" : "Format"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setScriptExpanded(false)}
+                >
+                  <Minimize2 className="h-3.5 w-3.5" />
+                  Collapse
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label="Close expanded editor"
+                  onClick={() => setScriptExpanded(false)}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1 p-3">
+              <CodeEditor
+                value={scriptSource}
+                onChange={setScriptSource}
+                ariaLabel="Expanded TypeScript source"
+                className="h-full overflow-hidden rounded-md border"
+                autoFocus
+                onFormat={() => void formatScript()}
+              />
+            </div>
+            <div className="flex items-center justify-between border-t px-4 py-2 text-xs text-muted-foreground">
+              <span>
+                Imports from installed npm packages are bundled; Node APIs and host access remain
+                blocked.
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setScriptExpanded(false)}
+              >
+                Done
+              </Button>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </div>
   );
 }

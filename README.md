@@ -106,8 +106,11 @@ and event triggers.
 - Pre-load payload transformations: reusable external HTTP API or sandboxed inline TypeScript
   definitions run per row, per row in parallel, or per batch before destination writes, with
   attribute bindings, payload/response format controls, preview, fail-closed behavior, and
-  redacted execution history. Inline scripts use an isolated QuickJS/WASM runtime without host
-  filesystem, network, environment, imports, or Node APIs, enforced memory/time limits.
+  redacted execution history. Inline scripts can import installed npm packages (such as
+  `date-fns`), are bundled outside and executed in an isolated QuickJS/WASM runtime without host
+  filesystem, network, environment, or Node APIs, with enforced memory/time limits. The inline
+  editor provides TypeScript syntax highlighting, Tab indentation, Prettier formatting, and an
+  expanded modal view.
 
 ### Lineage and usage
 
