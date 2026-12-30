@@ -92,7 +92,37 @@ describe("inline TypeScript transform sandbox", () => {
     ]);
   });
 
-  it("validates syntax, default export, and unsupported imports", async () => {
+  it("bundles installed npm package imports such as date-fns", async () => {
+    const result = await executeInlineTransformScript(
+      `
+      import { format } from "date-fns";
+      export default function transform(input: { year: number; month: number; day: number }) {
+        const date = new Date(input.year, input.month - 1, input.day, 12);
+        return {
+          ...input,
+          formatted: format(date, "yyyy-MM-dd"),
+          globals: {
+            require: typeof require,
+            module: typeof module,
+            exports: typeof exports,
+            process: typeof process,
+          },
+        };
+      }
+      `,
+      { year: 2020, month: 1, day: 2 },
+      2000,
+    );
+    expect(result).toEqual({
+      year: 2020,
+      month: 1,
+      day: 2,
+      formatted: "2020-01-02",
+      globals: { require: "undefined", module: "undefined", exports: "undefined", process: "undefined" },
+    });
+  });
+
+  it("validates syntax, default export, and disallowed imports", async () => {
     await expect(
       validateInlineTransformScript("export default function transform(input) { return input; }"),
     ).resolves.toBeUndefined();
@@ -100,8 +130,23 @@ describe("inline TypeScript transform sandbox", () => {
       .rejects.toThrow(/export default/);
     await expect(validateInlineTransformScript("export default function ("))
       .rejects.toThrow(/compile failed/);
-    await expect(validateInlineTransformScript("import fs from 'node:fs'; export default (input) => input;"))
-      .rejects.toThrow();
+    await expect(
+      validateInlineTransformScript("import fs from 'node:fs'; export default (input) => input;"),
+    ).rejects.toThrow(/not allowed/);
+    await expect(
+      validateInlineTransformScript("import pkg from '../../package.json'; export default (input) => input;"),
+    ).rejects.toThrow(/not allowed/);
+    await expect(
+      validateInlineTransformScript("export default (input) => import('date-fns');"),
+    ).rejects.toThrow(/dynamic import/);
+    await expect(
+      validateInlineTransformScript("export default (input) => require('date-fns');"),
+    ).rejects.toThrow(/require/);
+    await expect(
+      validateInlineTransformScript(
+        "import { x } from 'not-installed-package-xyz'; export default (input) => ({ x });",
+      ),
+    ).rejects.toThrow(/not installed/);
   });
 
   it("exposes no host process, network, module loader, or environment APIs", async () => {

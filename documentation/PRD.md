@@ -171,10 +171,14 @@ semantics, and first-class operator controls.
   format (JSON object, JSON array; legacy auto normalizes to object), and typed input attribute
   names. External HTTP definitions add an endpoint, secret-referenced headers, timeout, retry count,
   process-wide concurrency cap, optional per-minute rate limit, idempotency header, and
-  private-network policy. Inline TypeScript definitions store source that runs in an isolated
-  QuickJS/WASM sandbox with no filesystem, network, environment, imports, or Node APIs, memory and
-  stack limits, and a timeout; scripts default-export a synchronous function receiving and returning
-  JSON. Each stream binding may override the payload format independently of the execution mode,
+  private-network policy. Inline TypeScript definitions store source that may import installed npm
+  packages statically (for example `date-fns`), bundled before execution and run in an isolated
+  QuickJS/WASM sandbox with no filesystem, network, environment, or Node APIs, memory and stack
+  limits, and a timeout; relative, absolute, URL, Node/Bun built-in, dynamic import, and require
+  imports are rejected. Scripts
+  default-export a synchronous function receiving and returning JSON. The editor provides
+  TypeScript syntax coloring, two-space Tab indentation, formatting, and an expanded modal view.
+  Each stream binding may override the payload format independently of the execution mode,
   expected response format (`same`, object, or array), and optional response attribute that supplies
   the transformed row/batch while other response fields are ignored.
 - Bind at most one transformation per stream from the column configuration. Every declared input

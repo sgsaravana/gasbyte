@@ -204,6 +204,38 @@ describe("inline TypeScript transformations", () => {
     expect(topLevelThrow.statusCode).toBe(400);
     expect(topLevelThrow.body).toContain("validation failed");
 
+    const imported = await createInline({
+      name: "date-format",
+      attributes: ["year", "month", "day", "formatted"],
+      attribute_types: {
+        year: "number",
+        month: "number",
+        day: "number",
+        formatted: "string",
+      },
+      script_source: `
+        import { format } from "date-fns";
+        export default function transform(input: { year: number; month: number; day: number }) {
+          const date = new Date(input.year, input.month - 1, input.day, 12);
+          return { ...input, formatted: format(date, "yyyy-MM-dd") };
+        }
+      `,
+    });
+    const importedTest = await api.inject({
+      method: "POST",
+      url: `/api/transformations/${imported.id}/test`,
+      headers: authHeaders(),
+      payload: {
+        mode: "row",
+        payload: { year: 2020, month: 1, day: 2, formatted: "" },
+      },
+    });
+    expect(importedTest.statusCode).toBe(200);
+    expect(json<{ ok: boolean; response: unknown }>(importedTest)).toMatchObject({
+      ok: true,
+      response: { year: 2020, month: 1, day: 2, formatted: "2020-01-02" },
+    });
+
     const transform = await createInline({
       name: "name-prefix",
       attributes: ["name"],

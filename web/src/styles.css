@@ -31,6 +31,14 @@
   --border: #c4c5d7;
   --input: #c4c5d7;
   --ring: #0037b0;
+  --syntax-keyword: #7c3aed;
+  --syntax-string: #0f766e;
+  --syntax-number: #b45309;
+  --syntax-comment: #64748b;
+  --syntax-type: #1d4ed8;
+  --syntax-property: #9333ea;
+  --syntax-function: #0369a1;
+  --syntax-punctuation: #475569;
   --radius: 0.5rem;
   color-scheme: light;
 }
@@ -64,6 +72,14 @@
     --border: #283648;
     --input: #283648;
     --ring: #b7c4ff;
+    --syntax-keyword: #c4b5fd;
+    --syntax-string: #86efac;
+    --syntax-number: #fcd34d;
+    --syntax-comment: #94a3b8;
+    --syntax-type: #93c5fd;
+    --syntax-property: #d8b4fe;
+    --syntax-function: #67e8f9;
+    --syntax-punctuation: #cbd5e1;
     color-scheme: dark;
   }
 }

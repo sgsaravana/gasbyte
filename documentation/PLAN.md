@@ -70,9 +70,13 @@ The core invariants across all phases:
   row before PII hashing and destination writes, fails closed on transform errors, and skips delete
   markers and empty mapped payloads. Stream configuration can fetch a random source record, run the
   transformation once, and show the destination row without writing to the destination. Inline
-  TypeScript definitions run in a QuickJS/WASM sandbox with no host filesystem, network,
-  environment, imports, or Node APIs, memory and stack limits, and configurable timeouts; script
-  failures and timeouts are captured in execution history with redacted diagnostics.
+  TypeScript definitions import installed npm packages statically (for example `date-fns`),
+  bundle them outside the sandbox with Bun, and run the result in a QuickJS/WASM sandbox with no
+  host filesystem, network, environment, or Node APIs, memory and stack limits, and configurable
+  timeouts; relative, absolute, URL, Node/Bun built-in, dynamic import, and require imports are
+  rejected. The editor provides TypeScript syntax coloring, two-space Tab indentation, Prettier
+  formatting, and an expanded modal view; script failures and timeouts are captured in execution
+  history with redacted diagnostics.
 
 - Transformation execution history: real sync batches record per-connection/stream transformation
   status, row counts, HTTP status, request/attempt/retry/429 counts, duration, error message, and
