@@ -11,7 +11,11 @@
 
 ## 1. Release scope
 
-- chore: release 1.5.1
+<!-- Release notes generated using configuration in .github/release.yml at v1.5.2-beta.1 -->
+
+
+
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.5.1...v1.5.2-beta.1
 
 ## 2. Pre-tag gates
 
