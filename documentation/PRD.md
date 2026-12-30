@@ -1,6 +1,6 @@
 # Gasbyte — Product Requirements Document
 
-**Version:** 1.5.1
+**Version:** 1.5.2-beta.1
 **Status:** implemented through the current add-on slice
 **License:** Apache-2.0
 
@@ -233,7 +233,7 @@ backward-compatible feature release. A release requires:
 
 ## 10. Current acceptance summary
 
-The current `1.5.1` build adds BigQuery post-load transforms and quality checks, Postgres
+The current `1.5.2-beta.1` build adds BigQuery post-load transforms and quality checks, Postgres
 connection recovery after dropped connections between batches, and Typeform admin URL and
 form-not-found diagnostics. It implements batch and CDC ingestion for the relational path,
 per-stream column selection and destination renaming, quality checks, SQL transforms, lineage,
