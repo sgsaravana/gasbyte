@@ -5,8 +5,9 @@ import {
   deleteLogsBefore,
   deleteQualityResultsBefore,
   deleteTerminalJobsBefore,
+  getConnectionBundle,
 } from "../db/repo.ts";
-import type { LeaseFence } from "../db/repo.ts";
+import type { JobRow, LeaseFence } from "../db/repo.ts";
 import {
   backoffSeconds,
   claimJob,
@@ -23,9 +24,10 @@ import {
 } from "../db/queue.ts";
 import type { SecretBox } from "../core/crypto.ts";
 import type { BlobStore } from "./blob-store.ts";
-import { classifyError, publicError } from "../core/errors.ts";
+import { ConnectorError, classifyError, isCancelled, publicError } from "../core/errors.ts";
 import { formatDuration } from "../core/duration.ts";
-import { runSync, type AttemptResult } from "./engine.ts";
+import { resolveConnectionConfigs, runSync, type AttemptResult } from "./engine.ts";
+import { runTransforms, type TransformRunSummary } from "./transforms.ts";
 import { emitEventSafe, pruneEventHistory } from "../db/event-repo.ts";
 import { deletePayloadTransformExecutionsBefore } from "../db/payload-transform-execution-repo.ts";
 import { NOTIFY_CHANNELS } from "../db/notify.ts";
@@ -51,6 +53,73 @@ function sleep(ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, ms);
   return promise;
+}
+
+async function runTransformJob(
+  deps: WorkerDeps,
+  job: JobRow,
+  signal: AbortSignal,
+  log: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string) => void,
+): Promise<AttemptResult> {
+  const bundle = await getConnectionBundle(deps.db, job.workspace_id, job.connection_id);
+  if (!bundle) {
+    throw new ConnectorError("config", `connection "${job.connection_id}" not found`);
+  }
+  const resolved = await resolveConnectionConfigs(
+    { db: deps.db, secretBox: deps.secretBox },
+    bundle,
+  );
+  const targets = job.transform_targets ?? [];
+  log(
+    "INFO",
+    targets.length > 0
+      ? `scheduled transform job targeting ${targets.join(", ")}`
+      : "scheduled transform job targeting all enabled models",
+  );
+  let summary: TransformRunSummary;
+  try {
+    summary = await runTransforms(
+      { db: deps.db },
+      {
+        workspaceId: job.workspace_id,
+        connectionId: job.connection_id,
+        jobId: job.id,
+        trigger: job.trigger === "manual" ? "manual" : "schedule",
+        ...(targets.length > 0 ? { targets } : {}),
+        destinationConnector: bundle.destination.connector,
+        destinationConfig: resolved.destinationConfig,
+        signal,
+        log,
+      },
+    );
+  } catch (error) {
+    if (isCancelled(error) || signal.aborted) {
+      return { status: "cancelled", records: 0, bytes: 0, batches: 0 };
+    }
+    throw error;
+  }
+  log(
+    summary.run?.status === "succeeded" ? "INFO" : "WARN",
+    summary.run
+      ? `scheduled transforms ${summary.run.status}: ${summary.succeeded} succeeded, ${summary.failed} failed, ${summary.skipped} skipped`
+      : "scheduled transforms skipped: no enabled models",
+  );
+  const failed = summary.failed > 0 || summary.succeeded === 0;
+  if (!failed) {
+    return { status: "succeeded", records: 0, bytes: 0, batches: 0, transformations: summary };
+  }
+  return {
+    status: "failed",
+    records: 0,
+    bytes: 0,
+    batches: 0,
+    errorClass: "destination",
+    retryable: false,
+    message:
+      summary.run?.error_message ??
+      (summary.models === 0 ? "no enabled transform models" : "scheduled transform run did not succeed"),
+    transformations: summary,
+  };
 }
 
 export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
@@ -226,22 +295,26 @@ export async function processNextJob(deps: WorkerDeps): Promise<ProcessResult> {
         if (requested) controller.abort();
       })
       .catch(() => undefined);
-    result = await runSync(
-      {
-        db: deps.db,
-        secretBox: deps.secretBox,
-        logger: log,
-        batchSize: deps.batchSize,
-        blobs: deps.blobs,
-        fence,
-        onProgress: (next) => {
-          progress.done = next.done;
-          progress.total = next.total;
+    if (job.kind === "transform") {
+      result = await runTransformJob(deps, job, controller.signal, log);
+    } else {
+      result = await runSync(
+        {
+          db: deps.db,
+          secretBox: deps.secretBox,
+          logger: log,
+          batchSize: deps.batchSize,
+          blobs: deps.blobs,
+          fence,
+          onProgress: (next) => {
+            progress.done = next.done;
+            progress.total = next.total;
+          },
         },
-      },
-      job,
-      controller.signal,
-    );
+        job,
+        controller.signal,
+      );
+    }
   } catch (error) {
     const classified = classifyError(error);
     result = {

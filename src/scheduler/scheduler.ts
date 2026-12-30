@@ -1,7 +1,11 @@
 import type { Db } from "../db/client.ts";
 import type { ConnectionRow } from "../db/repo.ts";
 import { audit, setNextRunAt } from "../db/repo.ts";
-import { enqueueJob, errorCode } from "../db/queue.ts";
+import { enqueueJob, enqueueTransformJob, errorCode } from "../db/queue.ts";
+import {
+  listDueScheduledTransformModels,
+  setTransformNextRunAt,
+} from "../db/transform-repo.ts";
 import { nextRunAt, parseSchedule } from "../core/schedule.ts";
 
 export interface SchedulerOptions {
@@ -15,6 +19,10 @@ export interface SchedulerResult {
   enqueued: number;
   skippedMissed: number;
   initialized: number;
+  transformDue: number;
+  transformEnqueued: number;
+  transformSkippedMissed: number;
+  transformInitialized: number;
 }
 
 /**
@@ -23,7 +31,16 @@ export interface SchedulerResult {
  */
 export async function runSchedulerOnce(db: Db, options: SchedulerOptions = {}): Promise<SchedulerResult> {
   const client = await db.pool.connect();
-  const result: SchedulerResult = { due: 0, enqueued: 0, skippedMissed: 0, initialized: 0 };
+  const result: SchedulerResult = {
+    due: 0,
+    enqueued: 0,
+    skippedMissed: 0,
+    initialized: 0,
+    transformDue: 0,
+    transformEnqueued: 0,
+    transformSkippedMissed: 0,
+    transformInitialized: 0,
+  };
   let acquired = false;
   try {
     const lock = await client.query<{ locked: boolean }>("select pg_try_advisory_lock(hashtext('gasbyte.scheduler')) as locked");
@@ -78,6 +95,73 @@ export async function runSchedulerOnce(db: Db, options: SchedulerOptions = {}): 
       try {
         const { existing } = await enqueueJob(db, connection.workspace_id, connection.id, "schedule");
         if (!existing) result.enqueued += 1;
+      } catch (error) {
+        // One connection's conflict must not block the rest of the pass.
+        if (errorCode(error) !== "23505") throw error;
+      }
+    }
+
+    const dueTransformModels = await listDueScheduledTransformModels(db, now);
+    result.transformDue = dueTransformModels.length;
+    const transformTargets = new Map<
+      string,
+      { workspaceId: string; connectionId: string; targets: string[] }
+    >();
+    for (const model of dueTransformModels) {
+      const schedule = parseSchedule(model.schedule);
+      const computed = nextRunAt(schedule, now);
+      if (!computed) {
+        await setTransformNextRunAt(db, model.id, null);
+        continue;
+      }
+
+      if (model.next_run_at === null) {
+        // New schedule (or one added retroactively): arm it, do not backfill immediately.
+        await setTransformNextRunAt(db, model.id, computed);
+        result.transformInitialized += 1;
+        continue;
+      }
+
+      const lateBy = now.getTime() - new Date(model.next_run_at).getTime();
+      if (lateBy > grace) {
+        await setTransformNextRunAt(db, model.id, computed);
+        result.transformSkippedMissed += 1;
+        await audit(db, {
+          workspaceId: model.workspace_id,
+          actor: "scheduler",
+          action: "transform.schedule.missed",
+          objectType: "transform",
+          objectId: model.id,
+          detail: {
+            connection: model.connection_id,
+            model: model.name,
+            late_seconds: Math.round(lateBy / 1000),
+          },
+        });
+        continue;
+      }
+
+      // Advance first so a failure below cannot hot-loop the schedule.
+      await setTransformNextRunAt(db, model.id, computed);
+      const group = transformTargets.get(model.connection_id) ?? {
+        workspaceId: model.workspace_id,
+        connectionId: model.connection_id,
+        targets: [],
+      };
+      group.targets.push(model.name);
+      transformTargets.set(model.connection_id, group);
+    }
+
+    for (const group of transformTargets.values()) {
+      try {
+        const { existing } = await enqueueTransformJob(
+          db,
+          group.workspaceId,
+          group.connectionId,
+          group.targets,
+          "schedule",
+        );
+        if (!existing) result.transformEnqueued += 1;
       } catch (error) {
         // One connection's conflict must not block the rest of the pass.
         if (errorCode(error) !== "23505") throw error;

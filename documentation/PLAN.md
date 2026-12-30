@@ -37,6 +37,10 @@ The core invariants across all phases:
 
 ### Delivered
 
+- Independent transform scheduling: SQL transform models support manual, interval, and cron
+  schedules with timezone, per-model `run_after_sync` trigger control, next-run tracking, late-run
+  suppression with audit, queued transform jobs with dependency closure and target merging, and
+  manual run-now with dependency closure.
 - Dependency-aware partial-stream SQL transforms: partial syncs run enabled models whose stream
   inputs were refreshed (including declared upstream model outputs) and skip unselected,
   unresolved, or unanalyzable dependencies with exact per-model reasons.
@@ -163,7 +167,7 @@ not claimed as operationally verified.
 | External transform runner | Medium | Isolated runtime | Post-load project build runs after sync; failures reported separately (pre-load inline scripts delivered below) |
 | Pre-load payload transformations | High | Transform definition and stream binding | **Delivered:** per-row/parallel/per-batch external HTTP API and sandboxed inline TypeScript transforms before destination writes |
 | Transformation execution history | Medium | Persisted payload transform execution records | Delivered: per-batch execution counts, retries, rate-limit hits, duration, redacted failure diagnostics, API and history drawer, 30-day retention |
-| Independent transform scheduling | Medium | Transform scheduler | Models run without a preceding sync |
+| Independent transform scheduling | Medium | Transform scheduler | **Delivered:** per-model schedules, post-sync opt-out, queued atomic transform runs, dependency closure, missed-schedule audit, and run-now |
 | Event triggers | High | Durable event outbox and delivery dispatcher | **Delivered in 1.1.0:** sync lifecycle and post-load events delivered at least once to scoped webhook, chat, incident, and object-storage sinks with signatures, retries, filters, delivery visibility, replay, and inbound webhooks; see [`EVENT_TRIGGERS.md`](EVENT_TRIGGERS.md) |
 | Data contracts | Low | Schema registry or local contract store | Violation blocks promotion |
 | Agent integration protocol | Medium | API capability surface | List failed runs, inspect schema, and trigger retry |

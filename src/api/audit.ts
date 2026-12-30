@@ -82,6 +82,7 @@ const ROUTE_ACTIONS: Record<string, string> = {
   "POST /api/connections/:id/sync": "connection.sync",
   "POST /api/connections/:id/transforms": "transform.create",
   "POST /api/connections/:id/transforms/run": "transform.run",
+  "POST /api/transforms/:id/run": "transform.run",
   "POST /api/connectors": "connector.create",
   "POST /api/connectors/:name/check": "connector.check",
   "POST /api/connectors/:name/options": "connector.options",

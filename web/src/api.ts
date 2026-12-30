@@ -259,6 +259,8 @@ export interface StreamConfig {
 export interface Job {
   id: string;
   connection_name?: string;
+  kind: "sync" | "transform";
+  transform_targets?: string[] | null;
   status: "pending" | "claimed" | "running" | "succeeded" | "failed" | "cancelled";
   attempts: number;
   trigger: "manual" | "schedule" | "retry";
@@ -376,16 +378,25 @@ export interface QualityCheckRow {
 
 export interface TransformModelRow {
   id: string;
+  connection_id: string;
   name: string;
   sql: string;
   depends_on: string[];
   enabled: boolean;
+  schedule: Schedule;
+  run_after_sync: boolean;
+  next_run_at: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface TransformRunRow {
   id: string;
+  job_id: string | null;
+  trigger: "sync" | "manual" | "schedule";
   status: "succeeded" | "partial" | "failed";
   results: Array<{ name: string; status: string; duration_ms: number; error?: string }>;
+  error_message: string | null;
   started_at: string;
   duration_ms: number;
 }

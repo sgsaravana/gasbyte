@@ -343,14 +343,17 @@ export const openApiDocument = {
     },
     "/connections/{id}/transforms": {
       get: { summary: "List SQL transform models and recent runs", responses: { "200": { description: "models and runs" } } },
-      post: { summary: "Create a SQL transform model", responses: { "201": { description: "created" } } },
+      post: { summary: "Create a SQL transform model with optional schedule and post-sync trigger", responses: { "201": { description: "created" } } },
     },
     "/connections/{id}/transforms/run": {
-      post: { summary: "Run the transform DAG in dependency order", responses: { "200": { description: "run summary" } } },
+      post: { summary: "Run all enabled transform models in dependency order", responses: { "200": { description: "run summary" } } },
     },
     "/transforms/{id}": {
-      patch: { summary: "Update a transform model", responses: { "200": { description: "updated" } } },
+      patch: { summary: "Update a transform model, schedule, or trigger mode", responses: { "200": { description: "updated" } } },
       delete: { summary: "Delete a transform model", responses: { "204": { description: "deleted" } } },
+    },
+    "/transforms/{id}/run": {
+      post: { summary: "Run a transform model and its declared upstream dependencies now", responses: { "200": { description: "run summary" } } },
     },
     "/lineage": {
       get: { summary: "Derived source/stream/dataset/transform graph", responses: { "200": { description: "nodes and edges" } } },

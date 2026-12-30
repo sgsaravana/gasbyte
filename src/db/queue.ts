@@ -63,7 +63,7 @@ export async function enqueueJobInTransaction(
   );
   const existing = await client.query<JobRow>(
     `select * from jobs
-     where connection_id = $1 and status in ('pending', 'claimed', 'running')
+     where connection_id = $1 and kind = 'sync' and status in ('pending', 'claimed', 'running')
      order by created_at desc limit 1`,
     [connectionId],
   );
@@ -77,9 +77,9 @@ export async function enqueueJobInTransaction(
     throw new Error(`queue is full: ${pending.rows[0]!.n} pending jobs (limit ${maxQueueDepth})`);
   }
 
-  const job = await client.query<JobRow>(
-    `insert into jobs (id, workspace_id, connection_id, trigger, status, max_attempts, priority, streams)
-     values ($1, $2, $3, $4, 'pending', $5, $6, $7::jsonb) returning *`,
+   const job = await client.query<JobRow>(
+     `insert into jobs (id, workspace_id, connection_id, kind, trigger, status, max_attempts, priority, streams)
+      values ($1, $2, $3, 'sync', $4, 'pending', $5, $6, $7::jsonb) returning *`,
     [
       randomUUID(),
       workspaceId,
@@ -109,17 +109,97 @@ export async function enqueueJobInTransaction(
   return { job: created, existing: false };
 }
 
-export async function enqueueJob(
-  db: Db,
-  workspaceId: string,
-  connectionId: string,
-  trigger: "manual" | "schedule" | "retry" = "manual",
-  options: EnqueueOptions = {},
-): Promise<{ job: JobRow; existing: boolean }> {
-  return db.transaction((client) =>
-    enqueueJobInTransaction(client, workspaceId, connectionId, trigger, options),
-  );
-}
+ export async function enqueueJob(
+   db: Db,
+   workspaceId: string,
+   connectionId: string,
+   trigger: "manual" | "schedule" | "retry" = "manual",
+   options: EnqueueOptions = {},
+ ): Promise<{ job: JobRow; existing: boolean }> {
+   return db.transaction((client) =>
+     enqueueJobInTransaction(client, workspaceId, connectionId, trigger, options),
+   );
+ }
+
+ /**
+  * Queue a post-load SQL transform job for one connection. Multiple due models merge into
+  * one pending transform job. A running sync/transform job for the same connection still
+  * serializes execution through the queue's one-active-per-connection constraint.
+  */
+ export async function enqueueTransformJob(
+   db: Db,
+   workspaceId: string,
+   connectionId: string,
+   targets: string[],
+   trigger: "schedule" | "manual" = "schedule",
+   options: { priority?: number; maxQueueDepth?: number } = {},
+ ): Promise<{ job: JobRow; existing: boolean }> {
+   const normalized = [...new Set(targets.filter(Boolean))].sort();
+   if (normalized.length === 0) throw new Error("transform job requires at least one target model");
+   return db.transaction(async (client) => {
+     const configuredDepth = Number(process.env.GASBYTE_MAX_QUEUE_DEPTH ?? 1000);
+     const maxQueueDepth =
+       options.maxQueueDepth ??
+       (Number.isFinite(configuredDepth) && configuredDepth > 0 ? configuredDepth : 1000);
+     const priority = options.priority ?? defaultPriority(trigger);
+     await client.query(
+       "select pg_advisory_xact_lock(hashtext('gasbyte.queue'), hashtext($1::text))",
+       [connectionId],
+     );
+
+     const pending = await client.query<JobRow>(
+       `select * from jobs
+        where connection_id = $1 and kind = 'transform' and status = 'pending'
+        order by created_at desc limit 1
+        for update`,
+       [connectionId],
+     );
+     const existingPending = pending.rows[0];
+     if (existingPending) {
+       const merged = [
+         ...new Set([...(existingPending.transform_targets ?? []), ...normalized]),
+       ].sort();
+       if (merged.length === (existingPending.transform_targets ?? []).length) {
+         return { job: existingPending, existing: true };
+       }
+       const updated = await client.query<JobRow>(
+         "update jobs set transform_targets = $2 where id = $1 returning *",
+         [existingPending.id, merged],
+       );
+       await notify(client, NOTIFY_CHANNELS.jobs);
+       return { job: updated.rows[0]!, existing: true };
+     }
+
+     const active = await client.query<JobRow>(
+       `select * from jobs
+        where connection_id = $1 and kind = 'transform' and status in ('claimed', 'running')
+        order by created_at desc limit 1`,
+       [connectionId],
+     );
+     const activeJob = active.rows[0];
+     if (activeJob && normalized.every((target) => (activeJob.transform_targets ?? []).includes(target))) {
+       return { job: activeJob, existing: true };
+     }
+
+     const pendingCount = await client.query<{ n: number }>(
+       "select count(*)::int as n from (select 1 from jobs where status = 'pending' limit $1) pending",
+       [maxQueueDepth],
+     );
+     if (pendingCount.rows[0]!.n >= maxQueueDepth) {
+       throw new Error(`queue is full: ${pendingCount.rows[0]!.n} pending jobs (limit ${maxQueueDepth})`);
+     }
+
+     const created = await client.query<JobRow>(
+       `insert into jobs
+          (id, workspace_id, connection_id, kind, trigger, status, max_attempts, priority, transform_targets)
+        values ($1, $2, $3, 'transform', $4, 'pending', $5, $6, $7)
+        returning *`,
+       [randomUUID(), workspaceId, connectionId, trigger, MAX_ATTEMPTS, priority, normalized],
+     );
+     await notify(client, NOTIFY_CHANNELS.jobs);
+     return { job: created.rows[0]!, existing: false };
+   });
+ }
 
 export async function claimJob(db: Db): Promise<JobRow | null> {
   try {
