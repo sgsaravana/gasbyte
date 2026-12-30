@@ -1,13 +1,13 @@
-# Gasbyte 1.5.2-beta.3 release checklist
+# Gasbyte 1.5.2 release checklist
 
 - **Status:** Release workflow completed verification and image publication; documentation updated
-- **Release:** `1.5.2-beta.3`
-- **Tag:** `v1.5.2-beta.3`
-- **Base:** `main` at `b3024ff` (tag `v1.5.2-beta.3`)
+- **Release:** `1.5.2`
+- **Tag:** `v1.5.2`
+- **Base:** `main` at `8981c9f` (tag `v1.5.2`)
 - **Last reviewed:** 2026-12-30
-- **Previous release:** `v1.5.2-beta.2`
-- **Release notes:** [`releases/1.5.2-beta.3.md`](releases/1.5.2-beta.3.md)
-- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.5.2-beta.3>
+- **Previous release:** `v1.5.2-beta.3`
+- **Release notes:** [`releases/1.5.2.md`](releases/1.5.2.md)
+- **GitHub release:** <https://github.com/sgsaravana/gasbyte/releases/tag/v1.5.2>
 
 ## 1. Release scope
 
@@ -15,14 +15,15 @@
 
 ## What's Changed
 ### Features
+* Add sandboxed inline TypeScript transformations by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/164
 * Add package imports and CodeMirror TypeScript editor for inline transforms by @github-actions[bot] in https://github.com/sgsaravana/gasbyte/pull/165
 
 
-**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.5.2-beta.2...v1.5.2-beta.3
+**Full Changelog**: https://github.com/sgsaravana/gasbyte/compare/v1.5.1...v1.5.2
 
 ## 2. Pre-tag gates
 
-The reusable CI workflow passed on `v1.5.2-beta.3` before this release image was published.
+The reusable CI workflow passed on `v1.5.2` before this release image was published.
 
 | Gate | Command | Result |
 |---|---|---|
@@ -45,12 +46,12 @@ Browser UI, cluster, SSO, and published-image smoke checks are not automated by 
 
 ## 4. Rollback notes
 
-Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.2-beta.2`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
+Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.2-beta.3`) can run on additive schema changes and ignores tables and columns it does not know about; features introduced in this release stop until re-upgrade. Restoring a pre-upgrade schema requires restoring the metadata database from a snapshot.
 
 ## 5. Release steps
 
 - [x] Merge the release scope to `main`
-- [x] Tag `v1.5.2-beta.3` and pass CI verification
+- [x] Tag `v1.5.2` and pass CI verification
 - [x] Build and publish the container image
 - [x] Publish the GitHub release
 - [x] Generate release notes and refresh this checklist
@@ -60,4 +61,4 @@ Follow [`ROLLBACK.md`](ROLLBACK.md). The previous image (`v1.5.2-beta.2`) can ru
 
 ## 6. Release notes outline
 
-See [`releases/1.5.2-beta.3.md`](releases/1.5.2-beta.3.md).
+See [`releases/1.5.2.md`](releases/1.5.2.md).
