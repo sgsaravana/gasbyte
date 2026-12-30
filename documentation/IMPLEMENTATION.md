@@ -53,7 +53,7 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
 | State storage | Inline JSON under threshold; immutable content-addressed blob offload above it; file, S3, or GCS backend; snapshot backups include offloaded state | `src/db/repo.ts`, `src/runtime/blob-store.ts`, `src/runtime/backup.ts` |
 | Metrics | Prometheus-style exposition derived from jobs, attempts, and connections | `src/runtime/metrics.ts`, `src/api/server.ts` |
 | Data quality | Row count, freshness, null fraction, and duplicate count against Postgres or BigQuery destinations; selected-stream and column-rename mapping, thresholds, samples, last-good time, alerts, cancel/timeout support | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
-| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres and BigQuery destination support, partial-run skip, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts` |
+| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres and BigQuery destination support, dependency-aware partial-run filtering, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts`, `src/runtime/transform-dependencies.ts` |
 | Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
 | Event triggers | Durable outbox and single elected dispatcher with notification wakeups; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
 | API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, batched audit completions, throttled token touch, bounded inline connector work, lazy-loaded feature UI modules, SSE job logs, visibility-aware polling, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
@@ -241,15 +241,19 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   transform models in dependency order, then enabled quality checks for the streams selected in that
   job. A transform or quality failure is recorded and alerted but does not roll back loaded data or
   change the job from successful. Other destination connectors log an explicit warning and skip
-  post-load SQL; enabled SQL transform models are also skipped for partial-stream runs, with a
-  warning only when enabled models exist (external payload transformations still run per selected
-  stream). Both query with statement/job
-  timeouts and are interrupted on cancellation, canceling active BigQuery jobs.
+  post-load SQL; external payload transformations still run per selected stream. On partial-stream
+  runs, SQL transform models are filtered by stream dependency: models whose referenced stream
+  tables were all refreshed run, while models reading unselected streams, unresolved tables, or
+  statements whose dependencies cannot be analyzed are skipped with explicit per-model reasons.
+  Model outputs are recognized as dependencies when `depends_on` is declared. Both query with
+  statement/job timeouts and are interrupted on cancellation, canceling active BigQuery jobs.
 - **Transforms.** Models are connection-scoped SQL in the destination dialect executed one statement
   per model under a per-connection advisory lock. BigQuery queries use the destination dataset as
   their default dataset. Missing dependencies and cycles produce a failed run; a failed model skips
-  its dependents while independent models continue. Runs are manual or post-sync; no separate
-  transform scheduler exists yet.
+  its dependents while independent models continue. Partial-stream runs parse single-statement SQL
+  for table references, resolve destination stream tables and upstream model outputs, and skip any
+  model that depends on unselected, unresolved, or unanalyzable inputs without opening a transform
+  destination connection. Runs are manual or post-sync; no separate transform scheduler exists yet.
 - **Quality.** Checks query the destination typed table, excluding soft-deleted rows by default.
   Checks are filtered to the job's selected streams, and configured column names follow the
   stream's destination column renames. Thresholds are minimum/maximum row count, maximum age,
@@ -326,8 +330,9 @@ tests run in CI), end-to-end smoke pass, process-level HA failover pass, UI buil
 - P1 regression tests cover pending-schema blocking and policy-safe discovery, reset-safe schema
   evolution, destination-target collision rejection, lease-token fencing and maintenance primitives,
   immediate queued cancellation, backup history/blob preservation, shared blob backends, CDC
-  dedupe validation and composite-key snapshots, selected-stream/renamed quality checks, partial-run
-  transform behavior, cancel timeouts, destination soft-delete modes, atomic inbound concurrency,
+  dedupe validation and composite-key snapshots, selected-stream/renamed quality checks,
+  dependency-aware partial-run transform filtering and skip reasons, cancel timeouts, destination
+  soft-delete modes, atomic inbound concurrency,
   and web stream validation.
 - P2 regression tests cover batched audit completion flushing, token-touch throttling, inline-work
   concurrency/timeout and abort behavior, notification hub snapshots/listeners/close, queue

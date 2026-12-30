@@ -37,7 +37,6 @@ import type { BlobStore } from "./blob-store.ts";
 import { runQualityChecks, type QualityRunSummary } from "./quality.ts";
  import { runTransforms, type TransformRunSummary } from "./transforms.ts";
  import { supportsPostLoad, unsupportedPostLoadMessage } from "./post-load.ts";
- import { listEnabledTransformModels } from "../db/transform-repo.ts";
 import {
   getPayloadTransform,
   listConnectionStreamTransformations,
@@ -595,14 +594,6 @@ export async function runSync(
     let transformations: TransformRunSummary | undefined;
     if (!postLoadSupported) {
       send("WARN", unsupportedPostLoadMessage("transforms", bundle.destination.connector));
-    } else if (partialStreamRun) {
-      const models = await listEnabledTransformModels(deps.db, bundle.connection.id);
-      if (models.length > 0) {
-        send(
-          "WARN",
-          `post-load SQL transforms skipped: partial stream selection (${models.length} models not run)`,
-        );
-      }
     } else {
       try {
         transformations = await runTransforms(
@@ -613,6 +604,20 @@ export async function runSync(
             jobId: job.id,
             destinationConnector: bundle.destination.connector,
             destinationConfig: resolved.destinationConfig,
+            ...(partialStreamRun
+              ? {
+                  streamScope: {
+                    allStreams: allSelected.map((row) => ({
+                      namespace: row.namespace,
+                      stream: row.stream,
+                    })),
+                    freshStreams: selected.map((row) => ({
+                      namespace: row.namespace,
+                      stream: row.stream,
+                    })),
+                  },
+                }
+              : {}),
             signal,
             log: send,
           },

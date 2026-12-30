@@ -151,13 +151,30 @@ describe("P1 quality and transforms", () => {
       name: "marker_mart",
       sql: "create table if not exists quality_dest.marker_mart as select 1 as id",
     });
+    await createTransformModel(env.db, env.workspace.id, connectionId, {
+      name: "items_mart",
+      sql: "create table if not exists quality_dest.items_mart as select id from quality_dest.quality_items",
+    });
+    await createTransformModel(env.db, env.workspace.id, connectionId, {
+      name: "joined_mart",
+      sql: "create table if not exists quality_dest.joined_mart as select i.id as item_id, o.label from quality_dest.quality_items i join quality_dest.quality_other o on true",
+    });
+    await createTransformModel(env.db, env.workspace.id, connectionId, {
+      name: "dependent_mart",
+      dependsOn: ["joined_mart"],
+      sql: "create table if not exists quality_dest.dependent_mart as select item_id from quality_dest.joined_mart",
+    });
   }, 120_000);
 
   afterAll(async () => {
     await env?.stop();
   });
 
-  it("skips transforms on partial selection and runs quality only for selected renamed streams", async () => {
+  it("runs dependency-eligible transforms on partial selection and runs quality only for selected renamed streams", async () => {
+    await createTransformModel(env.db, env.workspace.id, qualityBundle.connection.id, {
+      name: "unresolved_mart",
+      sql: "select * from quality_dest.missing_source",
+    });
     const logs: Array<{ level: string; message: string }> = [];
     const partialJob = await persistJob(qualityBundle.connection.id, [
       { namespace: "src", stream: "quality_items" },
@@ -173,9 +190,52 @@ describe("P1 quality and transforms", () => {
       new AbortController().signal,
     );
     expect(result.status).toBe("succeeded");
-    expect(result.transformations).toBeUndefined();
-    expect(logs.some((entry) => entry.level === "WARN" && /transforms skipped/i.test(entry.message))).toBe(true);
-    expect(await tableExists(env, "quality_dest", "marker_mart")).toBe(false);
+    expect(result.transformations?.models).toBe(5);
+    expect(result.transformations?.succeeded).toBe(2);
+    expect(result.transformations?.failed).toBe(0);
+    expect(result.transformations?.skipped).toBe(3);
+    expect(result.transformations?.run?.status).toBe("partial");
+    const partialResults = result.transformations?.run?.results ?? [];
+    expect(partialResults.find((entry) => entry.name === "marker_mart")).toMatchObject({
+      status: "succeeded",
+    });
+    expect(partialResults.find((entry) => entry.name === "items_mart")).toMatchObject({
+      status: "succeeded",
+    });
+    expect(partialResults.find((entry) => entry.name === "joined_mart")).toMatchObject({
+      status: "skipped",
+    });
+    expect(partialResults.find((entry) => entry.name === "joined_mart")?.error).toContain(
+      'requires unselected stream "src.quality_other"',
+    );
+    expect(partialResults.find((entry) => entry.name === "dependent_mart")).toMatchObject({
+      status: "skipped",
+      error: 'dependency "joined_mart" skipped',
+    });
+    expect(partialResults.find((entry) => entry.name === "unresolved_mart")).toMatchObject({
+      status: "skipped",
+    });
+    expect(partialResults.find((entry) => entry.name === "unresolved_mart")?.error).toContain(
+      'references table "quality_dest.missing_source"',
+    );
+    expect(
+      logs.some(
+        (entry) =>
+          entry.level === "WARN" &&
+          entry.message.includes('requires unselected stream "src.quality_other"'),
+      ),
+    ).toBe(true);
+    expect(
+      logs.some((entry) => entry.level === "WARN" && entry.message.includes("post-load SQL transforms skipped")),
+    ).toBe(false);
+    expect(await tableExists(env, "quality_dest", "marker_mart")).toBe(true);
+    expect(await tableExists(env, "quality_dest", "items_mart")).toBe(true);
+    expect(await tableExists(env, "quality_dest", "joined_mart")).toBe(false);
+    expect(await tableExists(env, "quality_dest", "dependent_mart")).toBe(false);
+    await env.db.query(
+      "delete from transform_models where connection_id = $1 and name = 'unresolved_mart'",
+      [qualityBundle.connection.id],
+    );
 
     expect(result.quality?.checks).toBe(3);
     expect(result.quality?.passed).toBe(1);
@@ -215,10 +275,65 @@ describe("P1 quality and transforms", () => {
       new AbortController().signal,
     );
     expect(full.status).toBe("succeeded");
-    expect(full.transformations?.models).toBe(1);
-    expect(full.transformations?.succeeded).toBe(1);
+    expect(full.transformations?.models).toBe(4);
+    expect(full.transformations?.succeeded).toBe(4);
     expect(await tableExists(env, "quality_dest", "marker_mart")).toBe(true);
+    expect(await tableExists(env, "quality_dest", "joined_mart")).toBe(true);
+    expect(await tableExists(env, "quality_dest", "dependent_mart")).toBe(true);
   }, 120_000);
+
+  it("skips all ineligible models on a partial scope without opening the destination", async () => {
+    const bundle = await createConnectionFromSelection(
+      { db: env.db, secretBox: env.secretBox },
+      env.workspace.id,
+      {
+        name: "p1-partial-all-skipped",
+        source: sourceId,
+        destination: qualityBundle.connection.destination_id,
+        streams: [
+          {
+            namespace: "src",
+            stream: "quality_items",
+            read: "full_refresh",
+            write: "append",
+          },
+        ],
+      },
+    );
+    await createTransformModel(env.db, env.workspace.id, bundle.connection.id, {
+      name: "only_stream_mart",
+      sql: "create table if not exists quality_dest.only_stream_mart as select id from quality_dest.quality_items",
+    });
+    const logs: Array<{ level: string; message: string }> = [];
+    const summary = await runTransforms(
+      { db: env.db },
+      {
+        workspaceId: env.workspace.id,
+        connectionId: bundle.connection.id,
+        jobId: null,
+        destinationConnector: "destination-postgres",
+        destinationConfig: { url: "postgres://127.0.0.1:1/unreachable", schema: "quality_dest" },
+        streamScope: {
+          allStreams: [{ namespace: "src", stream: "quality_items" }],
+          freshStreams: [],
+        },
+        log: (level, message) => logs.push({ level, message }),
+      },
+    );
+    expect(summary.models).toBe(1);
+    expect(summary.succeeded).toBe(0);
+    expect(summary.failed).toBe(0);
+    expect(summary.skipped).toBe(1);
+    expect(summary.run?.status).toBe("partial");
+    expect(summary.run?.results[0]).toMatchObject({
+      name: "only_stream_mart",
+      status: "skipped",
+    });
+    expect(summary.run?.results[0]?.error).toContain('requires unselected stream "src.quality_items"');
+    expect(logs.some((entry) => entry.message.includes('requires unselected stream "src.quality_items"'))).toBe(
+      true,
+    );
+  }, 30_000);
 
   it("stops an in-flight transform promptly when aborted", async () => {
     await createTransformModel(env.db, env.workspace.id, qualityBundle.connection.id, {

@@ -37,6 +37,9 @@ The core invariants across all phases:
 
 ### Delivered
 
+- Dependency-aware partial-stream SQL transforms: partial syncs run enabled models whose stream
+  inputs were refreshed (including declared upstream model outputs) and skip unselected,
+  unresolved, or unanalyzable dependencies with exact per-model reasons.
 - BigQuery post-load transforms and quality checks: SQL transform models and quality checks run
   against Postgres or BigQuery destinations in the destination dialect, with BigQuery default
   project/dataset resolution, job timeouts, and cancellation.

@@ -7,6 +7,10 @@ import { bindPgAbort, connectPg } from "../connectors/postgres/common.ts";
 import { openBigQueryPostLoadClient } from "../connectors/bigquery/post-load.ts";
 import { emitEventSafe } from "../db/event-repo.ts";
 import { supportsPostLoad } from "./post-load.ts";
+import {
+  checkTransformModelStreamDependencies,
+  type TransformStreamRef,
+} from "./transform-dependencies.ts";
 
 export interface TransformRunInput {
   workspaceId: string;
@@ -14,6 +18,11 @@ export interface TransformRunInput {
   jobId: string | null;
   destinationConnector: string;
   destinationConfig: JsonObject;
+  /** Present for partial-stream syncs; models reading only these fresh streams may run. */
+  streamScope?: {
+    allStreams: TransformStreamRef[];
+    freshStreams: TransformStreamRef[];
+  };
   signal?: AbortSignal;
   log?: (level: "DEBUG" | "INFO" | "WARN" | "ERROR", message: string) => void;
 }
@@ -314,33 +323,79 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
   let failed = 0;
   let skipped = 0;
   let firstError: string | null = null;
+  const plannedSkip = new Map<string, string>();
+  if (input.streamScope) {
+    const checks = checkTransformModelStreamDependencies(
+      models.map((model) => ({
+        name: model.name,
+        sql: model.sql,
+        depends_on: model.depends_on,
+      })),
+      {
+        destinationConnector: input.destinationConnector,
+        destinationConfig: input.destinationConfig,
+        allStreams: input.streamScope.allStreams,
+        freshStreams: input.streamScope.freshStreams,
+      },
+    );
+    for (const model of ordered) {
+      const check = checks.get(model.name);
+      if (check?.skipReason) {
+        plannedSkip.set(model.name, check.skipReason);
+        continue;
+      }
+      const blockedDependency = model.depends_on.find((dependency) => plannedSkip.has(dependency));
+      if (blockedDependency) {
+        plannedSkip.set(model.name, `dependency "${blockedDependency}" skipped`);
+      }
+    }
+  }
+  const runnableModels = ordered.filter((model) => !plannedSkip.has(model.name));
   const configuredTimeout = Number(process.env.GASBYTE_TRANSFORM_STATEMENT_TIMEOUT_MS ?? 300_000);
   const statementTimeoutMs =
     Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? Math.floor(configuredTimeout) : 300_000;
-  const executor = await openTransformExecutor(deps, input, statementTimeoutMs);
+  const executor =
+    runnableModels.length > 0 ? await openTransformExecutor(deps, input, statementTimeoutMs) : null;
   try {
     for (const model of ordered) {
       if (input.signal?.aborted) throw new CancelledError();
-      const dependencyFailure = model.depends_on.find((dependency) => {
-        const result = results.find((entry) => entry.name === dependency);
-        return !result || result.status !== "succeeded";
-      });
-      if (dependencyFailure) {
+      const plannedReason = plannedSkip.get(model.name);
+      if (plannedReason) {
         skipped += 1;
         results.push({
           name: model.name,
           status: "skipped",
           duration_ms: 0,
-          error: `dependency "${dependencyFailure}" did not succeed`,
+          error: plannedReason,
         });
-        input.log?.("WARN", `transform ${model.name}: skipped (${dependencyFailure} failed)`);
+        input.log?.("WARN", `transform ${model.name}: skipped (${plannedReason})`);
+        continue;
+      }
+      const dependencyFailure = model.depends_on.find((dependency) => {
+        const result = results.find((entry) => entry.name === dependency);
+        return !result || result.status !== "succeeded";
+      });
+      if (dependencyFailure) {
+        const dependencyResult = results.find((entry) => entry.name === dependencyFailure);
+        const reason =
+          dependencyResult?.status === "skipped"
+            ? `dependency "${dependencyFailure}" skipped`
+            : `dependency "${dependencyFailure}" did not succeed`;
+        skipped += 1;
+        results.push({
+          name: model.name,
+          status: "skipped",
+          duration_ms: 0,
+          error: reason,
+        });
+        input.log?.("WARN", `transform ${model.name}: skipped (${reason})`);
         continue;
       }
 
       const modelStart = Date.now();
       try {
         assertSingleSqlStatement(model.sql);
-        await executor.run(model.sql);
+        await executor!.run(model.sql);
         if (input.signal?.aborted) throw new CancelledError();
         const durationMs = Date.now() - modelStart;
         succeeded += 1;
@@ -361,11 +416,11 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
     if (input.signal?.aborted) throw new CancelledError();
     throw error;
   } finally {
-    await executor.release().catch(() => undefined);
+    await executor?.release().catch(() => undefined);
   }
 
   const status: TransformRunRow["status"] =
-    failed === 0 && skipped === 0 ? "succeeded" : succeeded > 0 ? "partial" : "failed";
+    failed === 0 ? (skipped === 0 ? "succeeded" : "partial") : succeeded > 0 ? "partial" : "failed";
   const run = await deps.db.transaction(async (client) => {
     const created = await createTransformRun(client, {
       workspaceId: input.workspaceId,
@@ -377,7 +432,7 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
       startedAt,
       durationMs: Date.now() - startedAt.getTime(),
     });
-    if (status !== "succeeded") {
+    if (failed > 0) {
       await emitEventSafe(
         client,
         {
