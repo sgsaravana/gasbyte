@@ -120,6 +120,8 @@ semantics, and first-class operator controls.
 - Execute in topological order against Postgres or BigQuery destinations in the destination SQL
   dialect.
 - Continue independent models after a failure; skip dependents of failed models.
+- On partial-stream syncs, run models whose referenced stream tables were all refreshed; skip
+  models reading unselected, unresolved, or unanalyzable inputs with explicit per-model reasons.
 - Expose manual runs and run after successful syncs.
 - Record per-model status, duration, and failure text.
 
