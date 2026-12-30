@@ -97,9 +97,12 @@ and event triggers.
 - Checks run after a successful sync and on demand, only for the streams selected in that job, and
   follow destination column renames.
 - SQL transform models scoped to a connection, with declared dependencies and topological execution.
-  Transforms run for Postgres and BigQuery destinations. On partial-stream syncs, models whose
+  Transforms run for Postgres and BigQuery destinations. Models can run after successful syncs or
+  independently on per-model interval/cron schedules through queued transform jobs; scheduled runs
+  execute the model and its declared upstream dependencies. On partial-stream syncs, models whose
   referenced stream tables were all refreshed run in dependency order; models reading unselected,
-  unresolved, or unanalyzable tables are skipped with a per-model reason.
+  unresolved, or unanalyzable tables are skipped with a per-model reason. The connection detail UI
+  supports model CRUD, scheduling, post-sync opt-out, run-now, and recent run history.
 - Quality checks and transforms query with statement timeouts and are interrupted on cancel; other
   destination types log an explicit skip instead of failing silently. Transform SQL uses the
   destination dialect; BigQuery jobs run in the configured project and dataset by default.
@@ -578,9 +581,9 @@ production UI build passes. The benchmark harness reports 26k–49k rows/s for 1
 - Change data capture supports Postgres logical replication and MySQL/MariaDB row-based binlog
   replication; additional engines and replay from an arbitrary position remain future work.
 - SQL transforms and quality checks target the Postgres and BigQuery destinations and run after a
-  sync or on demand; other destinations log an explicit skip. Partial-stream syncs run only SQL
-  transforms whose stream dependencies were refreshed and skip others with explicit reasons;
-  quality checks apply only to the streams selected in that job.
+  sync, on demand, or on per-model transform schedules; other destinations log an explicit skip.
+  Partial-stream syncs run only SQL transforms whose stream dependencies were refreshed and skip
+  others with explicit reasons; quality checks apply only to the streams selected in that job.
 - Event-trigger email/SMTP and message-broker sinks are not implemented. Delivery is at least once
   with no strict ordering guarantee; consumers should deduplicate by event ID. Inbound webhooks start
   a sync but do not accept record payloads.

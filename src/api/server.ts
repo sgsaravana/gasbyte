@@ -2142,6 +2142,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         sql: z.string().min(1).max(200_000),
         dependsOn: z.array(z.string().min(1)).default([]),
         enabled: z.boolean().default(true),
+        schedule: z.unknown().optional(),
+        runAfterSync: z.boolean().default(true),
       })
       .refine((value) => new Set(value.dependsOn).size === value.dependsOn.length, "dependsOn contains duplicates")
       .refine((value) => !value.dependsOn.includes(value.name), "a transform cannot depend on itself")
@@ -2149,7 +2151,16 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     assertSingleSqlStatement(body.sql);
     const bundle = await getConnectionBundle(options.db, options.workspaceId, id);
     if (!bundle) throw new ConnectorError("config", "connection not found");
-    const model = await createTransformModel(options.db, options.workspaceId, bundle.connection.id, body);
+    const schedule = parseSchedule(body.schedule ?? { type: "manual" });
+    const model = await createTransformModel(options.db, options.workspaceId, bundle.connection.id, {
+      name: body.name,
+      sql: body.sql,
+      dependsOn: body.dependsOn,
+      enabled: body.enabled,
+      schedule,
+      runAfterSync: body.runAfterSync,
+      nextRunAt: body.enabled ? nextRunAt(schedule) : null,
+    });
     await recordAction(request, {
       workspaceId: options.workspaceId,
       action: "transform.create",
@@ -2168,12 +2179,15 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         sql: z.string().min(1).max(200_000).optional(),
         dependsOn: z.array(z.string().min(1)).optional(),
         enabled: z.boolean().optional(),
+        schedule: z.unknown().optional(),
+        runAfterSync: z.boolean().optional(),
       })
       .refine((value) => value.dependsOn === undefined || new Set(value.dependsOn).size === value.dependsOn.length, "dependsOn contains duplicates")
       .parse(request.body ?? {});
     if (body.sql !== undefined) assertSingleSqlStatement(body.sql);
     const existing = await getTransformModel(options.db, options.workspaceId, id);
     if (!existing) throw new ConnectorError("config", "transform not found");
+    const parsedSchedule = body.schedule === undefined ? undefined : parseSchedule(body.schedule);
     if (body.name !== undefined && body.name !== existing.name) {
       const models = await listTransformModels(options.db, options.workspaceId, existing.connection_id);
       if (models.some((model) => model.depends_on.includes(existing.name))) {
@@ -2183,11 +2197,28 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (body.dependsOn?.includes(body.name ?? existing.name)) {
       throw new ConnectorError("config", "a transform cannot depend on itself");
     }
+    let nextRunAtPatch: Date | null | undefined;
+    if (body.schedule !== undefined || body.enabled !== undefined) {
+      const nextSchedule = parsedSchedule ?? existing.schedule;
+      const nextEnabled = body.enabled ?? existing.enabled;
+      if (!nextEnabled) {
+        nextRunAtPatch = null;
+      } else if (
+        body.schedule !== undefined ||
+        (body.enabled === true && !existing.enabled) ||
+        existing.next_run_at === null
+      ) {
+        nextRunAtPatch = nextRunAt(nextSchedule);
+      }
+    }
     const model = await updateTransformModel(options.db, options.workspaceId, id, {
       ...(body.name === undefined ? {} : { name: body.name }),
       ...(body.sql === undefined ? {} : { sql: body.sql }),
       ...(body.dependsOn === undefined ? {} : { dependsOn: body.dependsOn }),
       ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
+      ...(parsedSchedule === undefined ? {} : { schedule: parsedSchedule }),
+      ...(body.runAfterSync === undefined ? {} : { runAfterSync: body.runAfterSync }),
+      ...(nextRunAtPatch === undefined ? {} : { nextRunAt: nextRunAtPatch }),
     });
     if (!model) throw new ConnectorError("config", "transform not found");
     await recordAction(request, {
@@ -2218,6 +2249,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
           workspaceId: options.workspaceId,
           connectionId: bundle.connection.id,
           jobId: null,
+          trigger: "manual",
           destinationConnector: bundle.destination.connector,
           destinationConfig: resolved.destinationConfig,
           signal,
@@ -2230,6 +2262,44 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       objectType: "connection",
       objectId: bundle.connection.id,
       detail: { models: summary.models, failed: summary.failed, skipped: summary.skipped },
+    });
+    return summary;
+  });
+
+  app.post("/api/transforms/:id/run", async (request) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const existing = await getTransformModel(options.db, options.workspaceId, id);
+    if (!existing) throw new ConnectorError("config", "transform not found");
+    const bundle = await getConnectionBundle(options.db, options.workspaceId, existing.connection_id);
+    if (!bundle) throw new ConnectorError("config", "connection not found");
+    const resolved = await resolveConnectionConfigs({ db: options.db, secretBox: options.secretBox }, bundle);
+    const summary = await inlineWork.run(`transform.run:${bundle.connection.id}:${existing.id}`, (signal) =>
+      runTransforms(
+        { db: options.db },
+        {
+          workspaceId: options.workspaceId,
+          connectionId: bundle.connection.id,
+          jobId: null,
+          trigger: "manual",
+          targets: [existing.name],
+          destinationConnector: bundle.destination.connector,
+          destinationConfig: resolved.destinationConfig,
+          signal,
+        },
+      ),
+    );
+    await recordAction(request, {
+      workspaceId: options.workspaceId,
+      action: "transform.run",
+      objectType: "transform",
+      objectId: existing.id,
+      detail: {
+        connection: bundle.connection.id,
+        model: existing.name,
+        models: summary.models,
+        failed: summary.failed,
+        skipped: summary.skipped,
+      },
     });
     return summary;
   });

@@ -77,11 +77,18 @@ export interface JobStream {
   stream: string;
 }
 
+export type JobTrigger = "manual" | "schedule" | "retry";
+export type JobKind = "sync" | "transform";
+export type TransformRunTrigger = "sync" | "manual" | "schedule";
+
 export interface JobRow {
   id: string;
   workspace_id: string;
   connection_id: string;
-  trigger: "manual" | "schedule" | "retry";
+  kind: JobKind;
+  trigger: JobTrigger;
+  /** Target SQL transform model names for transform jobs; null for sync jobs. */
+  transform_targets: string[] | null;
   status: "pending" | "claimed" | "running" | "succeeded" | "failed" | "cancelled";
   visible_at: Date;
   lease_expires_at: Date | null;

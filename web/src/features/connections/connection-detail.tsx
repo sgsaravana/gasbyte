@@ -26,6 +26,7 @@ import { ScheduleEditor } from "../shared/schedule-editor.tsx";
 import { StatusBadge } from "../shared/status-badge.tsx";
 import AddStreamsPanel from "./add-streams-panel.tsx";
 import ConnectionNotifications from "./connection-notifications.tsx";
+import SqlTransformsSection from "./sql-transforms.tsx";
  import StreamEditorRow from "./stream-editor-row.tsx";
  import { streamDraftKey, type StreamDraft } from "./stream-drafts.ts";
  import { stableJson } from "../../lib/stable-json.ts";
@@ -558,9 +559,15 @@ export default function ConnectionDetail(props: {
           })}
         </TableBody>
       </Table>
-      <ModeGuide includeDelete />
+       <ModeGuide includeDelete />
 
-      <ConnectionNotifications
+       <SqlTransformsSection
+         connectionId={id}
+         canEdit={props.canEdit}
+         onError={reportError}
+       />
+
+       <ConnectionNotifications
         connectionId={id}
         canEdit={props.canEdit}
         onOpenTriggers={props.onOpenTriggers}

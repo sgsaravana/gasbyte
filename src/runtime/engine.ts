@@ -602,6 +602,7 @@ export async function runSync(
             workspaceId: job.workspace_id,
             connectionId: bundle.connection.id,
             jobId: job.id,
+            trigger: "sync",
             destinationConnector: bundle.destination.connector,
             destinationConfig: resolved.destinationConfig,
             ...(partialStreamRun

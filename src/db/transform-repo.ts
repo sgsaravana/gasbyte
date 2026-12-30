@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "./client.ts";
 import type { Queryable } from "./event-repo.ts";
+import type { Schedule } from "../core/schedule.ts";
+import type { TransformRunTrigger } from "./repo.ts";
 
 export interface TransformModelRow {
   id: string;
@@ -10,6 +12,9 @@ export interface TransformModelRow {
   sql: string;
   depends_on: string[];
   enabled: boolean;
+  schedule: Schedule;
+  run_after_sync: boolean;
+  next_run_at: Date | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -26,6 +31,7 @@ export interface TransformRunRow {
   workspace_id: string;
   connection_id: string;
   job_id: string | null;
+  trigger: TransformRunTrigger;
   status: "succeeded" | "partial" | "failed";
   results: TransformResult[];
   error_message: string | null;
@@ -38,11 +44,20 @@ export async function createTransformModel(
   db: Db,
   workspaceId: string,
   connectionId: string,
-  input: { name: string; sql: string; dependsOn?: string[]; enabled?: boolean },
+  input: {
+    name: string;
+    sql: string;
+    dependsOn?: string[];
+    enabled?: boolean;
+    schedule?: Schedule;
+    runAfterSync?: boolean;
+    nextRunAt?: Date | null;
+  },
 ): Promise<TransformModelRow> {
   const row = await db.query<TransformModelRow>(
-    `insert into transform_models (id, workspace_id, connection_id, name, sql, depends_on, enabled)
-     values ($1, $2, $3, $4, $5, $6, $7)
+    `insert into transform_models
+       (id, workspace_id, connection_id, name, sql, depends_on, enabled, schedule, run_after_sync, next_run_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
      returning *`,
     [
       randomUUID(),
@@ -52,6 +67,9 @@ export async function createTransformModel(
       input.sql,
       input.dependsOn ?? [],
       input.enabled ?? true,
+      JSON.stringify(input.schedule ?? { type: "manual" }),
+      input.runAfterSync ?? true,
+      input.nextRunAt ?? null,
     ],
   );
   return row.rows[0]!;
@@ -87,7 +105,15 @@ export async function updateTransformModel(
   db: Db,
   workspaceId: string,
   id: string,
-  patch: { name?: string; sql?: string; dependsOn?: string[]; enabled?: boolean },
+  patch: {
+    name?: string;
+    sql?: string;
+    dependsOn?: string[];
+    enabled?: boolean;
+    schedule?: Schedule;
+    runAfterSync?: boolean;
+    nextRunAt?: Date | null;
+  },
 ): Promise<TransformModelRow | null> {
   const sets: string[] = [];
   const values: unknown[] = [workspaceId, id];
@@ -99,6 +125,9 @@ export async function updateTransformModel(
   if (patch.sql !== undefined) add("sql", patch.sql);
   if (patch.dependsOn !== undefined) add("depends_on", patch.dependsOn);
   if (patch.enabled !== undefined) add("enabled", patch.enabled);
+  if (patch.schedule !== undefined) add("schedule", JSON.stringify(patch.schedule));
+  if (patch.runAfterSync !== undefined) add("run_after_sync", patch.runAfterSync);
+  if (patch.nextRunAt !== undefined) add("next_run_at", patch.nextRunAt);
   if (sets.length === 0) return getTransformModel(db, workspaceId, id);
   add("updated_at", new Date());
   const row = await db.query<TransformModelRow>(
@@ -113,12 +142,45 @@ export async function deleteTransformModel(db: Db, workspaceId: string, id: stri
   return (result.rowCount ?? 0) > 0;
 }
 
+export async function listDueScheduledTransformModels(
+  db: Db,
+  now: Date,
+  limit = 100,
+): Promise<TransformModelRow[]> {
+  return (
+    await db.query<TransformModelRow>(
+      `select tm.*
+       from transform_models tm
+       join connections c on c.id = tm.connection_id
+       where tm.enabled = true
+         and c.status = 'active'
+         and tm.schedule->>'type' <> 'manual'
+         and (tm.next_run_at is null or tm.next_run_at <= $1)
+       order by tm.next_run_at nulls first, tm.id
+       limit $2`,
+      [now, Math.min(Math.max(limit, 1), 500)],
+    )
+  ).rows;
+}
+
+export async function setTransformNextRunAt(
+  db: Db,
+  modelId: string,
+  nextRunAt: Date | null,
+): Promise<void> {
+  await db.query("update transform_models set next_run_at = $2, updated_at = now() where id = $1", [
+    modelId,
+    nextRunAt,
+  ]);
+}
+
 export async function createTransformRun(
   db: Queryable,
   input: {
     workspaceId: string;
     connectionId: string;
     jobId: string | null;
+    trigger: TransformRunTrigger;
     status: TransformRunRow["status"];
     results: TransformResult[];
     errorMessage: string | null;
@@ -128,14 +190,15 @@ export async function createTransformRun(
 ): Promise<TransformRunRow> {
   const row = await db.query<TransformRunRow>(
     `insert into transform_runs
-       (id, workspace_id, connection_id, job_id, status, results, error_message, started_at, finished_at, duration_ms)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, now(), $9)
+       (id, workspace_id, connection_id, job_id, trigger, status, results, error_message, started_at, finished_at, duration_ms)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10)
      returning *`,
     [
       randomUUID(),
       input.workspaceId,
       input.connectionId,
       input.jobId,
+      input.trigger,
       input.status,
       JSON.stringify(input.results),
       input.errorMessage,

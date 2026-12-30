@@ -1,6 +1,7 @@
 import type { Db } from "../db/client.ts";
 import type { TransformModelRow, TransformResult, TransformRunRow } from "../db/transform-repo.ts";
 import { createTransformRun, listEnabledTransformModels } from "../db/transform-repo.ts";
+import type { TransformRunTrigger } from "../db/repo.ts";
 import type { JsonObject } from "../core/types.ts";
 import { CancelledError, ConnectorError, isCancelled, publicError } from "../core/errors.ts";
 import { bindPgAbort, connectPg } from "../connectors/postgres/common.ts";
@@ -16,6 +17,9 @@ export interface TransformRunInput {
   workspaceId: string;
   connectionId: string;
   jobId: string | null;
+  trigger?: TransformRunTrigger;
+  /** Run these model names plus their declared upstream dependency closure. */
+  targets?: string[];
   destinationConnector: string;
   destinationConfig: JsonObject;
   /** Present for partial-stream syncs; models reading only these fresh streams may run. */
@@ -270,9 +274,81 @@ async function openTransformExecutor(
   );
 }
 
+async function recordFailedTransformRun(
+  deps: { db: Db },
+  input: TransformRunInput,
+  trigger: TransformRunTrigger,
+  message: string,
+  results: TransformResult[],
+  failedCount: number,
+): Promise<TransformRunSummary> {
+  const run = await deps.db.transaction(async (client) => {
+    const created = await createTransformRun(client, {
+      workspaceId: input.workspaceId,
+      connectionId: input.connectionId,
+      jobId: input.jobId,
+      trigger,
+      status: "failed",
+      results,
+      errorMessage: message,
+      startedAt: new Date(),
+      durationMs: 0,
+    });
+    await emitEventSafe(
+      client,
+      {
+        type: "transform.run_failed",
+        workspaceId: input.workspaceId,
+        connectionId: input.connectionId,
+        jobId: input.jobId,
+        data: {
+          connection: { id: input.connectionId },
+          run: { id: created.id, status: created.status },
+          error: message,
+          ...(results.length > 0
+            ? {
+                failed: results.map((result) => ({
+                  name: result.name,
+                  status: result.status,
+                  error: result.error ?? null,
+                })),
+              }
+            : {}),
+        },
+      },
+      { savepoint: true },
+    );
+    return created;
+  });
+  return { models: failedCount, succeeded: 0, failed: failedCount, skipped: 0, run };
+}
+
+function dependencyClosure(
+  models: TransformModelRow[],
+  roots: string[],
+): TransformModelRow[] | null {
+  const byName = new Map(models.map((model) => [model.name, model]));
+  const closure = new Set<string>();
+  const include = (name: string): boolean => {
+    const model = byName.get(name);
+    if (!model) return false;
+    if (closure.has(name)) return true;
+    closure.add(name);
+    for (const dependency of model.depends_on) {
+      if (!include(dependency)) return false;
+    }
+    return true;
+  };
+  for (const root of roots) {
+    if (!include(root)) return null;
+  }
+  return models.filter((model) => closure.has(model.name));
+}
+
 export async function runTransforms(deps: { db: Db }, input: TransformRunInput): Promise<TransformRunSummary> {
-  const models = await listEnabledTransformModels(deps.db, input.connectionId);
-  if (models.length === 0) return { models: 0, succeeded: 0, failed: 0, skipped: 0, run: null };
+  const trigger: TransformRunTrigger = input.trigger ?? (input.jobId ? "sync" : "manual");
+  const enabledModels = await listEnabledTransformModels(deps.db, input.connectionId);
+  if (enabledModels.length === 0) return { models: 0, succeeded: 0, failed: 0, skipped: 0, run: null };
   if (input.signal?.aborted) throw new CancelledError();
   if (!supportsPostLoad(input.destinationConnector)) {
     throw new ConnectorError(
@@ -281,40 +357,66 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
     );
   }
 
+  const plannedSkip = new Map<string, string>();
+  let selectedModels: TransformModelRow[];
+  if (input.targets && input.targets.length > 0) {
+    const requested = [...new Set(input.targets)];
+    const missing = requested.filter((name) => !enabledModels.some((model) => model.name === name));
+    if (missing.length > 0) {
+      const results: TransformResult[] = missing.map((name) => ({
+        name,
+        status: "failed",
+        duration_ms: 0,
+        error: `transform "${name}" not found or disabled`,
+      }));
+      return recordFailedTransformRun(
+        deps,
+        input,
+        trigger,
+        results.map((result) => result.error!).join("; "),
+        results,
+        requested.length,
+      );
+    }
+    const closure = dependencyClosure(enabledModels, requested);
+    if (!closure) {
+      // Missing dependencies are resolved below by orderModels with a precise cycle/missing error.
+      selectedModels = enabledModels.filter((model) => requested.includes(model.name));
+    } else {
+      selectedModels = closure;
+    }
+  } else if (trigger === "sync") {
+    const rootModels = enabledModels.filter((model) => model.run_after_sync);
+    if (rootModels.length === 0) {
+      return { models: 0, succeeded: 0, failed: 0, skipped: 0, run: null };
+    }
+    const closure = dependencyClosure(
+      enabledModels,
+      rootModels.map((model) => model.name),
+    );
+    selectedModels = closure ?? rootModels;
+    for (const model of selectedModels) {
+      if (!model.run_after_sync) {
+        plannedSkip.set(model.name, "model is not configured to run after sync");
+      }
+    }
+  } else {
+    selectedModels = enabledModels;
+  }
+
   let ordered: TransformModelRow[];
   try {
-    ordered = orderModels(models);
+    ordered = orderModels(selectedModels);
   } catch (error) {
     const message = publicError(error);
-    const run = await deps.db.transaction(async (client) => {
-      const created = await createTransformRun(client, {
-        workspaceId: input.workspaceId,
-        connectionId: input.connectionId,
-        jobId: input.jobId,
-        status: "failed",
-        results: [],
-        errorMessage: message,
-        startedAt: new Date(),
-        durationMs: 0,
-      });
-      await emitEventSafe(
-        client,
-        {
-          type: "transform.run_failed",
-          workspaceId: input.workspaceId,
-          connectionId: input.connectionId,
-          jobId: input.jobId,
-          data: {
-            connection: { id: input.connectionId },
-            run: { id: created.id, status: created.status },
-            error: message,
-          },
-        },
-        { savepoint: true },
-      );
-      return created;
-    });
-    return { models: models.length, succeeded: 0, failed: models.length, skipped: 0, run };
+    return recordFailedTransformRun(
+      deps,
+      input,
+      trigger,
+      message,
+      [],
+      selectedModels.length,
+    );
   }
 
   const startedAt = new Date();
@@ -323,10 +425,9 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
   let failed = 0;
   let skipped = 0;
   let firstError: string | null = null;
-  const plannedSkip = new Map<string, string>();
   if (input.streamScope) {
     const checks = checkTransformModelStreamDependencies(
-      models.map((model) => ({
+      ordered.map((model) => ({
         name: model.name,
         sql: model.sql,
         depends_on: model.depends_on,
@@ -339,15 +440,18 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
       },
     );
     for (const model of ordered) {
+      if (plannedSkip.has(model.name)) continue;
       const check = checks.get(model.name);
       if (check?.skipReason) {
         plannedSkip.set(model.name, check.skipReason);
-        continue;
       }
-      const blockedDependency = model.depends_on.find((dependency) => plannedSkip.has(dependency));
-      if (blockedDependency) {
-        plannedSkip.set(model.name, `dependency "${blockedDependency}" skipped`);
-      }
+    }
+  }
+  for (const model of ordered) {
+    if (plannedSkip.has(model.name)) continue;
+    const blockedDependency = model.depends_on.find((dependency) => plannedSkip.has(dependency));
+    if (blockedDependency) {
+      plannedSkip.set(model.name, `dependency "${blockedDependency}" skipped`);
     }
   }
   const runnableModels = ordered.filter((model) => !plannedSkip.has(model.name));
@@ -426,6 +530,7 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
       workspaceId: input.workspaceId,
       connectionId: input.connectionId,
       jobId: input.jobId,
+      trigger,
       status,
       results,
       errorMessage: firstError,
@@ -457,5 +562,5 @@ export async function runTransforms(deps: { db: Db }, input: TransformRunInput):
     }
     return created;
   });
-  return { models: models.length, succeeded, failed, skipped, run };
+  return { models: selectedModels.length, succeeded, failed, skipped, run };
 }

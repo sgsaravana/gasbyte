@@ -37,6 +37,11 @@ function jobBucketLabel(start: string, range: JobStatsRange): string {
 }
 
 function jobTriggerLabel(job: Job): string {
+  if (job.kind === "transform") {
+    if (job.trigger === "schedule") return "Transform schedule";
+    if (job.trigger === "retry") return "Transform retry";
+    return "Transform manual";
+  }
   if (job.trigger === "retry") return "Retry";
   if (job.trigger === "schedule") {
     if (job.schedule_type === "cron") return "Cron";

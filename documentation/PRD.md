@@ -122,8 +122,12 @@ semantics, and first-class operator controls.
 - Continue independent models after a failure; skip dependents of failed models.
 - On partial-stream syncs, run models whose referenced stream tables were all refreshed; skip
   models reading unselected, unresolved, or unanalyzable inputs with explicit per-model reasons.
-- Expose manual runs and run after successful syncs.
-- Record per-model status, duration, and failure text.
+- Expose manual runs and per-model control over running after successful syncs.
+- Allow each model to run independently on a manual, interval, or cron schedule with timezone,
+  without syncing source data first; scheduled runs execute the model and declared upstream
+  dependencies in topological order.
+- Record per-model status, duration, and failure text, and attribute runs to sync, manual, or
+  schedule triggers.
 
 ### 6.7 Lineage and usage
 

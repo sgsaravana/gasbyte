@@ -53,7 +53,7 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
 | State storage | Inline JSON under threshold; immutable content-addressed blob offload above it; file, S3, or GCS backend; snapshot backups include offloaded state | `src/db/repo.ts`, `src/runtime/blob-store.ts`, `src/runtime/backup.ts` |
 | Metrics | Prometheus-style exposition derived from jobs, attempts, and connections | `src/runtime/metrics.ts`, `src/api/server.ts` |
 | Data quality | Row count, freshness, null fraction, and duplicate count against Postgres or BigQuery destinations; selected-stream and column-rename mapping, thresholds, samples, last-good time, alerts, cancel/timeout support | `src/db/quality-repo.ts`, `src/runtime/quality.ts` |
-| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync and manual runs, Postgres and BigQuery destination support, dependency-aware partial-run filtering, cancel/timeout support | `src/db/transform-repo.ts`, `src/runtime/transforms.ts`, `src/runtime/transform-dependencies.ts` |
+| SQL transforms | Connection-scoped named models, dependency DAG, topological execution, failure isolation, post-sync opt-out and manual runs, per-model interval/cron schedules, queued transform jobs with target merging, dependency-closure execution, Postgres and BigQuery destination support, dependency-aware partial-run filtering, trigger attribution, cancel/timeout support, and connection UI | `src/db/transform-repo.ts`, `src/runtime/transforms.ts`, `src/runtime/transform-dependencies.ts`, `src/scheduler/scheduler.ts`, `web/src/features/connections/sql-transforms.tsx` |
 | Lineage and usage | Derived graph; optional standard lineage events; records, bytes, runtime, and optional flat-rate cost | `src/runtime/lineage.ts`, `src/api/server.ts` |
 | Event triggers | Durable outbox and single elected dispatcher with notification wakeups; connection bindings and filters; sync/quality/transform/schema/connection/CDC events; HTTP, chat, incident, and object-storage sinks; signatures, retries, dead letters, replay, delivery metrics; hashed-token inbound webhooks with idempotency and rate limits | `src/core/events.ts`, `src/db/event-repo.ts`, `src/db/inbound-repo.ts`, `src/runtime/event-delivery.ts`, `src/runtime/event-dispatcher.ts` |
 | API/UI/CLI | Configuration, operations, quality, transforms, usage, lineage, event triggers, delivery history, batched audit completions, throttled token touch, bounded inline connector work, lazy-loaded feature UI modules, SSE job logs, visibility-aware polling, and administrative surfaces | `src/api/`, `web/`, `src/cli/` |
@@ -238,8 +238,9 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
 - **Refresh.** A per-stream refresh truncates destination stream tables, deletes state, and enqueues a
   job; the next CDC run re-snapshots.
 - **Post-load order.** A successful sync against a Postgres or BigQuery destination runs enabled
-  transform models in dependency order, then enabled quality checks for the streams selected in that
-  job. A transform or quality failure is recorded and alerted but does not roll back loaded data or
+  after-sync transform models in dependency order, then enabled quality checks for the streams
+  selected in that job. Models configured with `run_after_sync = false` are not run by syncs.
+  Transform or quality failures are recorded and alerted but do not roll back loaded data or
   change the job from successful. Other destination connectors log an explicit warning and skip
   post-load SQL; external payload transformations still run per selected stream. On partial-stream
   runs, SQL transform models are filtered by stream dependency: models whose referenced stream
@@ -253,7 +254,12 @@ backed tests are skipped without live MySQL, MariaDB, or BigQuery services and r
   its dependents while independent models continue. Partial-stream runs parse single-statement SQL
   for table references, resolve destination stream tables and upstream model outputs, and skip any
   model that depends on unselected, unresolved, or unanalyzable inputs without opening a transform
-  destination connection. Runs are manual or post-sync; no separate transform scheduler exists yet.
+  destination connection. Independent model schedules (`manual`, `interval`, or `cron` with
+  timezone) arm `next_run_at`; due models within the scheduler grace window merge per connection
+  into one queued `transform` job whose target list expands to each model's declared dependency
+  closure. Late schedules are suppressed with a `transform.schedule.missed` audit entry. Transform
+  and sync jobs share the one-active-per-connection queue constraint and destination transform
+  lock, and runs record their `sync`, `manual`, or `schedule` trigger.
 - **Quality.** Checks query the destination typed table, excluding soft-deleted rows by default.
   Checks are filtered to the job's selected streams, and configured column names follow the
   stream's destination column renames. Thresholds are minimum/maximum row count, maximum age,
@@ -369,7 +375,7 @@ The web UI was checked manually against the local demo app; there is no automate
 | Automatic drop/rename schema evolution | Additive DDL only | Removed columns become null; renames appear as drop plus add and require review |
 | PII column exclusion and encryption | Field hashing only | HMAC hashing is implemented; exclusion and column encryption are future work |
 | External transform runner | Native SQL transforms | No external transform runtime is available; native models cover the tested post-load path |
-| Independent transform scheduling | Post-sync and manual | There is no standalone transform scheduler yet |
+| Independent transform scheduling | Delivered | Per-model interval/cron schedules, post-sync opt-out, queued transform jobs with dependency closure, target merging, missed-schedule audit, run-now API/UI |
 | Post-run job degradation | Separate run status | Data is committed before transforms and quality; failures are recorded and alerted while the data-load job remains successful |
 | Identity federation, declarative reconciliation, agent integration, reverse load, streaming destinations, data contracts, edge packaging | Deferred | These require external providers, services, or packaging not available in this environment |
 | Warehouse credit costing | Usage plus flat rate | Records, bytes, and runtime are attributed per connection; provider credit pricing is not implemented |
@@ -393,8 +399,8 @@ The web UI was checked manually against the local demo app; there is no automate
    recovery) on the first production deployment; add distributed tracing alongside metrics.
 5. Add CDC engines for additional data stores and replay from a chosen position.
 6. Add additional warehouse destinations beyond Postgres, MySQL, BigQuery, S3, and GCS.
-7. Add independent transform schedules, an isolated external transform runtime, declarative
-   reconciliation, agent integration, identity federation, and browser-driven UI tests.
+7. Add an isolated external transform runtime, declarative reconciliation, agent integration,
+   identity federation, and browser-driven UI tests.
 
 See [`PLAN.md`](PLAN.md) for sequencing and risks, [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md)
 for the active release gates, and [`PRD.md`](PRD.md) for requirements and acceptance criteria.
