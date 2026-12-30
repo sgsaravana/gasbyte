@@ -9,6 +9,7 @@ import {
   type TransformAttributeType,
   type TransformAttributeValue,
   type TransformDiagnosticsView,
+  type TransformKind,
   type TransformMode,
   type TransformResponseFormat,
 } from "../core/payload-transforms.ts";
@@ -17,6 +18,10 @@ import { BlockedTargetError, assertSafeOutboundUrl } from "../core/egress.ts";
 import { redact, resolveSecretRefs, type SecretLookup } from "../core/crypto.ts";
 import type { JsonObject, JsonValue, RecordMessage } from "../core/types.ts";
 import { mapLimit } from "./concurrency.ts";
+import {
+  executeInlineTransformScript,
+  InlineScriptExecutionError,
+} from "./inline-transform-sandbox.ts";
 
 export type TransformBindingConfig = Pick<
   StreamTransformationRow,
@@ -75,7 +80,7 @@ export interface TransformTestContext {
 }
 
 export interface TransformTestResult {
-  statusCode: number;
+  statusCode: number | null;
   response: JsonValue;
   durationMs: number;
 }
@@ -86,7 +91,8 @@ export type TransformFailureKind =
   | "network"
   | "invalid_response"
   | "invalid_shape"
-  | "blocked";
+  | "blocked"
+  | "script";
 
 export interface TransformFailureDiagnostics {
   failureKind: TransformFailureKind;
@@ -256,9 +262,10 @@ async function pace(id: string, rateLimitPerMinute: number | null, signal: Abort
 }
 
 export function resolveTransformHeaders(
-  definition: Pick<PayloadTransformRow, "headers" | "name">,
+  definition: Pick<PayloadTransformRow, "headers" | "name"> & { kind?: TransformKind },
   lookup: SecretLookup,
 ): Record<string, string> {
+  if (definition.kind === "inline_ts") return {};
   const resolved = resolveSecretRefs(definition.headers as JsonValue, lookup) as Record<string, JsonValue>;
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(resolved)) {
@@ -297,6 +304,11 @@ function isRetryableStatus(status: number): boolean {
 function failureMessage(error: unknown): string {
   if (error instanceof Error) return `${error.name}: ${error.message}`;
   return String(error);
+}
+
+function definitionEndpoint(definition: Pick<PayloadTransformRow, "kind" | "name" | "url">): string {
+  if (definition.kind === "inline_ts") return `inline:${definition.name}`;
+  return transformEndpoint(definition.url);
 }
 
 function transformEndpoint(rawUrl: string | URL): string {
@@ -536,12 +548,18 @@ async function attemptTransform(
   }
 }
 
+interface TransformCallResult {
+  statusCode: number | null;
+  body: unknown;
+  durationMs: number;
+}
+
 async function postTransform(
   definition: PayloadTransformRow,
   payload: JsonObject | JsonObject[],
   resolvedHeaders: Record<string, string>,
   options: PostOptions,
-): Promise<{ statusCode: number; body: unknown; durationMs: number }> {
+): Promise<TransformCallResult> {
   const started = Date.now();
   const attempts = Math.max(1, options.attempts ?? definition.max_attempts);
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -599,6 +617,74 @@ async function postTransform(
   throw new ConnectorError("transient", `transformation "${definition.name}" request failed`, {
     retryable: true,
   });
+}
+
+async function executeInlineTransform(
+  definition: PayloadTransformRow,
+  payload: JsonObject | JsonObject[],
+  options: PostOptions,
+): Promise<TransformCallResult> {
+  if (options.signal.aborted) throw new CancelledError();
+  if (options.trace) {
+    options.trace.requests += 1;
+    options.trace.attempts += 1;
+  }
+  const started = Date.now();
+  if (!definition.script_source || definition.script_source.trim().length === 0) {
+    throw new ConnectorError("config", `transformation "${definition.name}" has no inline script source`);
+  }
+  try {
+    const body = await executeInlineTransformScript(
+      definition.script_source,
+      payload as JsonValue,
+      definition.timeout_ms,
+      options.signal,
+    );
+    return { statusCode: null, body, durationMs: Date.now() - started };
+  } catch (error) {
+    if (error instanceof CancelledError) throw error;
+    const failureKind = error instanceof InlineScriptExecutionError ? error.failureKind : "script";
+    const cause = error instanceof InlineScriptExecutionError ? error.causeMessage : failureMessage(error);
+    const boundedRequest = truncateText(JSON.stringify(payload) ?? "");
+    const message =
+      failureKind === "timeout"
+        ? `transformation "${definition.name}" inline script timed out after ${definition.timeout_ms} ms`
+        : `transformation "${definition.name}" inline script failed: ${failureMessage(error)}`;
+    throw new TransformRequestError(
+      "config",
+      message,
+      {
+        failureKind,
+        endpoint: definitionEndpoint(definition),
+        requestBody: boundedRequest.text,
+        requestBodyTruncated: boundedRequest.truncated,
+        statusCode: null,
+        statusText: null,
+        contentType: null,
+        responseBody: null,
+        responseBodyTruncated: false,
+        requestId: null,
+        retryAfter: null,
+        retryable: false,
+        attempts: 1,
+        durationMs: Date.now() - started,
+        cause,
+      },
+      { retryable: false },
+    );
+  }
+}
+
+async function callTransform(
+  definition: PayloadTransformRow,
+  payload: JsonObject | JsonObject[],
+  resolvedHeaders: Record<string, string>,
+  options: PostOptions,
+): Promise<TransformCallResult> {
+  if ((definition.kind ?? "http") === "inline_ts") {
+    return executeInlineTransform(definition, payload, options);
+  }
+  return postTransform(definition, payload, resolvedHeaders, options);
 }
 
 type AttributeTypes = Record<string, TransformAttributeType>;
@@ -904,7 +990,7 @@ interface PayloadSlot {
 function responseShapeError(
   definition: PayloadTransformRow,
   request: JsonObject | JsonObject[],
-  result: { statusCode: number; body: unknown; durationMs: number },
+  result: { statusCode: number | null; body: unknown; durationMs: number },
   error: unknown,
 ): TransformRequestError {
   const boundedRequest = truncateText(JSON.stringify(request) ?? "");
@@ -914,7 +1000,7 @@ function responseShapeError(
     error instanceof Error ? error.message : String(error),
     {
       failureKind: "invalid_shape",
-      endpoint: transformEndpoint(definition.url),
+      endpoint: definitionEndpoint(definition),
       requestBody: boundedRequest.text,
       requestBodyTruncated: boundedRequest.truncated,
       statusCode: result.statusCode,
@@ -1044,7 +1130,7 @@ export async function applyRecordTransformation(
         definition.name,
       );
       const request = effectiveFormat === "array" ? [payload] : payload;
-      const result = await postTransform(definition, request, resolvedHeaders, {
+      const result = await callTransform(definition, request, resolvedHeaders, {
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
         ...(ctx.trace ? { trace: ctx.trace } : {}),
@@ -1077,7 +1163,7 @@ export async function applyRecordTransformation(
         : 1;
     await mapLimit(slots, parallelLimit, async (slot) => {
       const request = effectiveFormat === "array" ? [slot.payload] : slot.payload;
-      const result = await postTransform(definition, request, resolvedHeaders, {
+      const result = await callTransform(definition, request, resolvedHeaders, {
         signal: ctx.signal,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
         ...(ctx.trace ? { trace: ctx.trace } : {}),
@@ -1169,7 +1255,7 @@ export async function previewTransformRecord(
     responseItem = {};
   }
   const resolvedHeaders = ctx.resolvedHeaders ?? resolveTransformHeaders(definition, ctx.lookup);
-  const result = await postTransform(definition, request, resolvedHeaders, {
+  const result = await callTransform(definition, request, resolvedHeaders, {
     signal: ctx.signal,
     ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
     attempts: 1,
@@ -1211,7 +1297,7 @@ export async function testTransformPayload(
   const resolvedHeaders = resolveTransformHeaders(definition, ctx.lookup);
   const signal = ctx.signal ?? new AbortController().signal;
   const request = payload as JsonObject | JsonObject[];
-  const result = await postTransform(definition, request, resolvedHeaders, {
+  const result = await callTransform(definition, request, resolvedHeaders, {
     signal,
     ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
     attempts: 1,

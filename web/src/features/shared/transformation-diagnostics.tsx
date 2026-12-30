@@ -16,6 +16,7 @@ const FAILURE_LABELS: Record<string, string> = {
   invalid_response: "Response was not JSON",
   invalid_shape: "Response shape did not match the request",
   blocked: "Blocked outbound target",
+  script: "Inline script failed",
 };
 
 export function TransformationDiagnosticsPanel(props: { diagnostics: TransformationDiagnostics }) {
@@ -30,8 +31,10 @@ export function TransformationDiagnosticsPanel(props: { diagnostics: Transformat
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
         <dt className="text-muted-foreground">Failure</dt>
         <dd>{FAILURE_LABELS[d.failure_kind] ?? d.failure_kind}</dd>
-        <dt className="text-muted-foreground">Endpoint</dt>
-        <dd className="break-all font-mono">POST {d.endpoint}</dd>
+        <dt className="text-muted-foreground">{d.endpoint.startsWith("inline:") ? "Runtime" : "Endpoint"}</dt>
+        <dd className="break-all font-mono">
+          {d.endpoint.startsWith("inline:") ? d.endpoint : `POST ${d.endpoint}`}
+        </dd>
         {status ? (
           <>
             <dt className="text-muted-foreground">Status</dt>

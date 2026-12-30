@@ -5,6 +5,7 @@ import {
   type PayloadTransform,
   type PayloadTransformAttributeType,
   type PayloadTransformFormat,
+  type PayloadTransformKind,
   type PayloadTransformMode,
   type TransformTestResult,
 } from "../../api.ts";
@@ -65,6 +66,11 @@ export function TransformationEditor(props: {
   const transformation = props.transformation;
   const [name, setName] = useState(transformation?.name ?? "");
   const [description, setDescription] = useState(transformation?.description ?? "");
+  const [kind, setKind] = useState<PayloadTransformKind>(transformation?.kind ?? "http");
+  const [scriptSource, setScriptSource] = useState(
+    transformation?.script_source ??
+      "export default function transform(input) {\n  return input;\n}",
+  );
   const [url, setUrl] = useState(transformation?.url ?? "");
   const [headers, setHeaders] = useState(
     transformation ? JSON.stringify(transformation.headers ?? {}, null, 2) : "{}",
@@ -108,12 +114,17 @@ export function TransformationEditor(props: {
     setBusy(true);
     try {
       if (!name.trim()) throw new Error("name is required");
-      if (!url.trim()) throw new Error("url is required");
-      const parsedHeaders = parseObjectField(headers, "headers") ?? {};
-      for (const [header, value] of Object.entries(parsedHeaders)) {
-        if (typeof value !== "string") {
-          throw new Error(`header "${header}" must be a string`);
+      let parsedHeaders: Record<string, unknown> = {};
+      if (kind === "http") {
+        if (!url.trim()) throw new Error("url is required");
+        parsedHeaders = parseObjectField(headers, "headers") ?? {};
+        for (const [header, value] of Object.entries(parsedHeaders)) {
+          if (typeof value !== "string") {
+            throw new Error(`header "${header}" must be a string`);
+          }
         }
+      } else if (!scriptSource.trim()) {
+        throw new Error("script source is required");
       }
       if (attributeList.length === 0) throw new Error("provide at least one input attribute");
       const timeout = Number(timeoutMs);
@@ -122,14 +133,14 @@ export function TransformationEditor(props: {
       if (!Number.isInteger(timeout) || timeout < 1000 || timeout > 30_000) {
         throw new Error("timeout must be 1000-30000 ms");
       }
-      if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10) {
+      if (kind === "http" && (!Number.isInteger(attempts) || attempts < 1 || attempts > 10)) {
         throw new Error("max attempts must be 1-10");
       }
       if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) {
         throw new Error("max concurrency must be 1-32");
       }
       let rateLimitValue: number | null = null;
-      if (rateLimit.trim() !== "") {
+      if (kind === "http" && rateLimit.trim() !== "") {
         rateLimitValue = Number(rateLimit);
         if (!Number.isInteger(rateLimitValue) || rateLimitValue < 1 || rateLimitValue > 10_000) {
           throw new Error("rate limit must be 1-10000 requests per minute");
@@ -138,19 +149,21 @@ export function TransformationEditor(props: {
       const body = {
         name: name.trim(),
         description: description.trim() || null,
-        url: url.trim(),
-        headers: parsedHeaders,
+        kind,
+        url: kind === "http" ? url.trim() : "",
+        headers: kind === "http" ? parsedHeaders : {},
+        script_source: kind === "inline_ts" ? scriptSource : null,
         attributes: attributeList,
         attribute_types: Object.fromEntries(
           attributeList.map((attribute) => [attribute, attributeTypes[attribute] ?? "any"]),
         ),
         payload_format: payloadFormat,
         timeout_ms: timeout,
-        max_attempts: attempts,
+        max_attempts: kind === "http" ? attempts : 1,
         max_concurrency: concurrency,
-        rate_limit_per_minute: rateLimitValue,
-        idempotency_header: idempotencyHeader.trim(),
-        allow_private_network: allowPrivate,
+        rate_limit_per_minute: kind === "http" ? rateLimitValue : null,
+        idempotency_header: kind === "http" ? idempotencyHeader.trim() : "",
+        allow_private_network: kind === "http" ? allowPrivate : false,
         enabled,
       };
       await api(transformation ? `/transformations/${transformation.id}` : "/transformations", {
@@ -211,7 +224,8 @@ export function TransformationEditor(props: {
               {transformation ? "Edit transformation" : "New transformation"}
             </h2>
             <p className="text-xs text-muted-foreground">
-              External API called during sync with mapped column values.
+              External API or sandboxed inline TypeScript executed during sync with mapped column
+              values.
             </p>
           </div>
           <Button variant="ghost" size="icon" aria-label="Close" onClick={props.onClose}>
@@ -229,16 +243,51 @@ export function TransformationEditor(props: {
               <Input value={description} onChange={(event) => setDescription(event.target.value)} />
             </label>
             <label className="config-field sm:col-span-2">
-              <span className="field-label">Endpoint URL</span>
-              <Input
-                value={url}
-                placeholder="https://api.example.com/transform"
-                onChange={(event) => setUrl(event.target.value)}
+              <span className="field-label">Type</span>
+              <SelectField
+                value={kind}
+                onValueChange={(value) => setKind(value as PayloadTransformKind)}
+                options={[
+                  { value: "http", label: "External HTTP API" },
+                  { value: "inline_ts", label: "Inline TypeScript" },
+                ]}
               />
               <span className="field-hint">
-                Requests are POST with the selected JSON payload format. Redirects are not followed.
+                Inline scripts run in an isolated QuickJS sandbox with no filesystem, network,
+                environment, imports, or Node APIs. They receive the JSON payload and must return the
+                transformed JSON synchronously.
               </span>
             </label>
+            {kind === "http" ? (
+              <label className="config-field sm:col-span-2">
+                <span className="field-label">Endpoint URL</span>
+                <Input
+                  value={url}
+                  placeholder="https://api.example.com/transform"
+                  onChange={(event) => setUrl(event.target.value)}
+                />
+                <span className="field-hint">
+                  Requests are POST with the selected JSON payload format. Redirects are not followed.
+                </span>
+              </label>
+            ) : (
+              <label className="config-field sm:col-span-2">
+                <span className="field-label">TypeScript source</span>
+                <Textarea
+                  value={scriptSource}
+                  rows={12}
+                  className="font-mono text-xs"
+                  spellCheck={false}
+                  onChange={(event) => setScriptSource(event.target.value)}
+                />
+                <span className="field-hint">
+                  Default-export a function:{" "}
+                  <code className="font-mono">export default function transform(input) {"{ ... }"}</code>.
+                  Async functions, imports, timers, and host APIs are unavailable. The input and result
+                  follow the configured payload format and stream binding.
+                </span>
+              </label>
+            )}
             <label className="config-field sm:col-span-2">
               <span className="field-label">Input attributes</span>
               <Input
@@ -299,61 +348,71 @@ export function TransformationEditor(props: {
                 override this setting for per-row, parallel, or per-batch modes.
               </span>
             </label>
-            <label className="config-field sm:col-span-2">
-              <span className="field-label">Headers (JSON)</span>
-              <Textarea
-                value={headers}
-                rows={3}
-                onChange={(event) => setHeaders(event.target.value)}
-              />
-              <span className="field-hint">
-                Values may reference secrets as{" "}
-                <code className="font-mono">{`secret://${props.secrets[0]?.key ?? "key"}`}</code>. Content-Type
-                is set automatically. Using workspace secrets or private networks requires admin.
-              </span>
-            </label>
+            {kind === "http" ? (
+              <label className="config-field sm:col-span-2">
+                <span className="field-label">Headers (JSON)</span>
+                <Textarea
+                  value={headers}
+                  rows={3}
+                  onChange={(event) => setHeaders(event.target.value)}
+                />
+                <span className="field-hint">
+                  Values may reference secrets as{" "}
+                  <code className="font-mono">{`secret://${props.secrets[0]?.key ?? "key"}`}</code>. Content-Type
+                  is set automatically. Using workspace secrets or private networks requires admin.
+                </span>
+              </label>
+            ) : null}
             <label className="config-field">
               <span className="field-label">Timeout (ms)</span>
               <Input value={timeoutMs} inputMode="numeric" onChange={(event) => setTimeoutMs(event.target.value)} />
             </label>
-            <label className="config-field">
-              <span className="field-label">Max attempts</span>
-              <Input value={maxAttempts} inputMode="numeric" onChange={(event) => setMaxAttempts(event.target.value)} />
-            </label>
-            <label className="config-field">
-              <span className="field-label">Max concurrency</span>
-              <Input
-                value={maxConcurrency}
-                inputMode="numeric"
-                onChange={(event) => setMaxConcurrency(event.target.value)}
-              />
-              <span className="field-hint">Shared by this worker process across streams and jobs.</span>
-            </label>
-            <label className="config-field">
-              <span className="field-label">Rate limit (requests/minute)</span>
-              <Input
-                value={rateLimit}
-                inputMode="numeric"
-                placeholder="unlimited"
-                onChange={(event) => setRateLimit(event.target.value)}
-              />
-            </label>
-            <label className="config-field sm:col-span-2">
-              <span className="field-label">Idempotency header</span>
-              <Input
-                value={idempotencyHeader}
-                placeholder="Idempotency-Key"
-                onChange={(event) => setIdempotencyHeader(event.target.value)}
-              />
-              <span className="field-hint">
-                Header receiving a deterministic hash of the request payload for safe retries. Leave empty to
-                disable.
-              </span>
-            </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox checked={allowPrivate} onCheckedChange={(value) => setAllowPrivate(value === true)} />
-              Allow private-network endpoints (admin only)
-            </label>
+            {kind === "http" ? (
+              <label className="config-field">
+                <span className="field-label">Max attempts</span>
+                <Input value={maxAttempts} inputMode="numeric" onChange={(event) => setMaxAttempts(event.target.value)} />
+              </label>
+            ) : null}
+            {kind === "http" ? (
+              <label className="config-field">
+                <span className="field-label">Max concurrency</span>
+                <Input
+                  value={maxConcurrency}
+                  inputMode="numeric"
+                  onChange={(event) => setMaxConcurrency(event.target.value)}
+                />
+                <span className="field-hint">Shared by this worker process across streams and jobs.</span>
+              </label>
+            ) : null}
+            {kind === "http" ? (
+              <>
+                <label className="config-field">
+                  <span className="field-label">Rate limit (requests/minute)</span>
+                  <Input
+                    value={rateLimit}
+                    inputMode="numeric"
+                    placeholder="unlimited"
+                    onChange={(event) => setRateLimit(event.target.value)}
+                  />
+                </label>
+                <label className="config-field sm:col-span-2">
+                  <span className="field-label">Idempotency header</span>
+                  <Input
+                    value={idempotencyHeader}
+                    placeholder="Idempotency-Key"
+                    onChange={(event) => setIdempotencyHeader(event.target.value)}
+                  />
+                  <span className="field-hint">
+                    Header receiving a deterministic hash of the request payload for safe retries. Leave empty to
+                    disable.
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={allowPrivate} onCheckedChange={(value) => setAllowPrivate(value === true)} />
+                  Allow private-network endpoints (admin only)
+                </label>
+              </>
+            ) : null}
             <label className="flex items-center gap-2 text-sm">
               <Checkbox checked={enabled} onCheckedChange={(value) => setEnabled(value === true)} />
               Enabled
@@ -364,8 +423,8 @@ export function TransformationEditor(props: {
             <div className="mt-6 rounded-lg border p-4">
               <div className="mb-2 text-sm font-medium">Test transformation</div>
               <p className="mb-3 text-xs text-muted-foreground">
-                Sends one synchronous request (no retries, no rate limit) with sample values matching the
-                declared attributes.
+                Calls the endpoint or runs the sandboxed script once (no retries, no rate limit) with
+                sample values matching the declared attributes.
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="config-field">
@@ -400,7 +459,9 @@ export function TransformationEditor(props: {
                   {testResult.ok ? (
                     <>
                       <div className="mb-1 font-medium text-foreground">
-                        HTTP {testResult.status_code} · {testResult.duration_ms} ms
+                        {kind === "inline_ts"
+                          ? `Script completed · ${testResult.duration_ms} ms`
+                          : `HTTP ${testResult.status_code} · ${testResult.duration_ms} ms`}
                       </div>
                       <pre className="overflow-auto whitespace-pre-wrap font-mono">
                         {JSON.stringify(testResult.response, null, 2)}

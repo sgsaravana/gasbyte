@@ -603,7 +603,13 @@ export function ColumnConfigDialog(props: {
                     { value: "", label: "None" },
                     ...transformations
                       .filter((entry) => entry.enabled || entry.id === transformId)
-                      .map((entry) => ({ value: entry.id, label: entry.name })),
+                      .map((entry) => ({
+                        value: entry.id,
+                        label:
+                          entry.kind === "inline_ts"
+                            ? `${entry.name} (Inline TypeScript)`
+                            : entry.name,
+                      })),
                   ]}
                 />
               </label>
@@ -868,7 +874,7 @@ export function ColumnConfigDialog(props: {
               <div className="mt-3 border-t pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs leading-5 text-muted-foreground">
-                    Fetches a random record from the source, calls the transformation API once, and shows
+                    Fetches a random record from the source, runs the transformation once, and shows
                     the row that would be sent to the destination. Nothing is written.
                   </p>
                   <Button
@@ -893,7 +899,9 @@ export function ColumnConfigDialog(props: {
                         <div className="font-medium">Preview result</div>
                         {previewResult.skipped ? null : (
                           <div className="mt-0.5 text-success">
-                            HTTP {previewResult.status_code} · {previewResult.duration_ms} ms
+                            {selectedTransform.kind === "inline_ts"
+                              ? `Script completed · ${previewResult.duration_ms} ms`
+                              : `HTTP ${previewResult.status_code} · ${previewResult.duration_ms} ms`}
                           </div>
                         )}
                       </div>
@@ -929,7 +937,7 @@ export function ColumnConfigDialog(props: {
                       ) : null}
                       {previewResult.response !== null && previewResult.response !== undefined ? (
                         <details>
-                          <summary className="cursor-pointer text-muted-foreground">API response</summary>
+                          <summary className="cursor-pointer text-muted-foreground">Transformation response</summary>
                           <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-background p-2 font-mono">
                             {JSON.stringify(previewResult.response, null, 2)}
                           </pre>

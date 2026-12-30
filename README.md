@@ -103,6 +103,11 @@ and event triggers.
   destination dialect; BigQuery jobs run in the configured project and dataset by default.
 - Independent models continue after failure; dependents are skipped.
 - Transform and quality failures are recorded separately and do not roll back committed data.
+- Pre-load payload transformations: reusable external HTTP API or sandboxed inline TypeScript
+  definitions run per row, per row in parallel, or per batch before destination writes, with
+  attribute bindings, payload/response format controls, preview, fail-closed behavior, and
+  redacted execution history. Inline scripts use an isolated QuickJS/WASM runtime without host
+  filesystem, network, environment, imports, or Node APIs, enforced memory/time limits.
 
 ### Lineage and usage
 

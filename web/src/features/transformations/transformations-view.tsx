@@ -74,8 +74,8 @@ export default function TransformationsView(props: {
         <div>
           <h2>Transformations</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            External API calls that transform row payloads during sync. Bind one to a stream and map
-            each declared attribute to a destination column.
+            External API calls or sandboxed inline TypeScript scripts that transform row payloads
+            during sync. Bind one to a stream and configure each declared attribute.
           </p>
         </div>
         <Button disabled={!props.canEdit} onClick={() => setEditor({ transformation: null })}>
@@ -119,7 +119,11 @@ export default function TransformationsView(props: {
                   ) : null}
                 </TableCell>
                 <TableCell className="max-w-[260px] truncate font-mono text-xs">
-                  {transformation.url}
+                  {transformation.kind === "inline_ts" ? (
+                    <span>Inline TypeScript</span>
+                  ) : (
+                    transformation.url
+                  )}
                 </TableCell>
                 <TableCell className="font-mono text-xs">
                   {transformation.attributes.join(", ")}

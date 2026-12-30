@@ -165,15 +165,18 @@ semantics, and first-class operator controls.
   per-minute rate limit, enabled state, and audit trail.
 - Preserve the legacy alerts API, CLI, and workspace-wide alert-channel behavior until migrated.
 
-### 6.11 Pre-load payload transformations (beta)
+### 6.11 Pre-load payload transformations
 
-- Define reusable external API transformations with a name, endpoint, payload format (JSON object,
-  JSON array; legacy auto normalizes to object), typed input attribute names, secret-referenced
-  headers, timeout, retry
-  count, process-wide concurrency cap, optional per-minute rate limit, idempotency header, and
-  private-network policy. Each stream binding may override the payload format independently of the
-  execution mode, expected response format (`same`, object, or array), and optional response
-  attribute that supplies the transformed row/batch while other response fields are ignored.
+- Define reusable external HTTP API or inline TypeScript transformations with a name, payload
+  format (JSON object, JSON array; legacy auto normalizes to object), and typed input attribute
+  names. External HTTP definitions add an endpoint, secret-referenced headers, timeout, retry count,
+  process-wide concurrency cap, optional per-minute rate limit, idempotency header, and
+  private-network policy. Inline TypeScript definitions store source that runs in an isolated
+  QuickJS/WASM sandbox with no filesystem, network, environment, imports, or Node APIs, memory and
+  stack limits, and a timeout; scripts default-export a synchronous function receiving and returning
+  JSON. Each stream binding may override the payload format independently of the execution mode,
+  expected response format (`same`, object, or array), and optional response attribute that supplies
+  the transformed row/batch while other response fields are ignored.
 - Bind at most one transformation per stream from the column configuration. Every declared input
   attribute is configured independently as the entire row (per-row modes), the entire batch
   (per-batch mode), a dynamic destination column (duplicates allowed), or a typed manual value;
@@ -183,7 +186,7 @@ semantics, and first-class operator controls.
   validate the configured response format and either mirror wrapper keys, nested row keys, and row
   count or extract the selected response attribute; write returned values back to bound destination
   columns or replace the destination row before PII hashing and destination writes.
-- Provide a draft transformation preview that reads one random source record, runs the external API
+- Provide a draft transformation preview that reads one random source record, runs the transformation
   once, and shows the request payload and destination row without writing to the destination.
 - Fail closed on transform errors, never falling back to untransformed row data; skip delete markers
   and rows with no non-null mapped values.
@@ -194,8 +197,8 @@ semantics, and first-class operator controls.
 - Retry retryable HTTP statuses and timeouts with backoff and `Retry-After`, fail fast on
   non-retryable errors, send deterministic idempotency keys, and never log request or response bodies.
 - Provide a synchronous test endpoint with sample payloads and a dedicated web navigation section;
-  failures include redacted outgoing request and incoming response diagnostics in the UI. Inline
-  TypeScript script transformations are deferred to phase 2.
+  failures include redacted outgoing request and incoming response or script execution diagnostics
+  in the UI.
 
 ## 7. Non-functional requirements
 
@@ -237,7 +240,7 @@ The current `1.5.2-beta.1` build adds BigQuery post-load transforms and quality 
 connection recovery after dropped connections between batches, and Typeform admin URL and
 form-not-found diagnostics. It implements batch and CDC ingestion for the relational path,
 per-stream column selection and destination renaming, quality checks, SQL transforms, lineage,
-usage reporting, and event triggers with inbound webhooks. The feature branch adds phase 1 pre-load
-external API payload transformations in beta (inline scripts remain deferred). Verification is pending on tag
+usage reporting, and event triggers with inbound webhooks. The feature branch adds pre-load payload
+transformations for external HTTP APIs and sandboxed inline TypeScript scripts. Verification is pending on tag
 `v1.4.3`; the remaining scope is tracked in [`PLAN.md`](PLAN.md) and the active gates in
 [`RELEASE_CHECKLIST.md`](RELEASE_CHECKLIST.md).

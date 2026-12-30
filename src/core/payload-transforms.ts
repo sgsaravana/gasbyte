@@ -4,6 +4,9 @@ import type { JsonValue } from "./types.ts";
 export const TRANSFORM_MODES = ["row", "row_parallel", "batch"] as const;
 export type TransformMode = (typeof TRANSFORM_MODES)[number];
 
+export const TRANSFORM_KINDS = ["http", "inline_ts"] as const;
+export type TransformKind = (typeof TRANSFORM_KINDS)[number];
+
 export const TRANSFORM_PAYLOAD_FORMATS = ["auto", "object", "array"] as const;
 export type TransformPayloadFormat = (typeof TRANSFORM_PAYLOAD_FORMATS)[number];
 export type EffectiveTransformPayloadFormat = "object" | "array";

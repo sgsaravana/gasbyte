@@ -124,6 +124,7 @@ import {
   MAX_TRANSFORM_BATCH_SIZE,
   MAX_TRANSFORM_BODY_BYTES,
   TRANSFORM_ATTRIBUTE_TYPES,
+  TRANSFORM_KINDS,
   TRANSFORM_MODES,
   TRANSFORM_PAYLOAD_FORMATS,
   destinationColumnNames,
@@ -133,10 +134,12 @@ import {
   validateTransformHeaders,
   type TransformAttributeType,
   type TransformAttributeValue,
+  type TransformKind,
   type TransformMode,
 } from "../core/payload-transforms.ts";
 import { serializeTransformDiagnostics, testTransformPayload } from "../runtime/payload-transforms.ts";
 import { previewStreamTransformation } from "../runtime/payload-transform-preview.ts";
+import { validateInlineTransformScript } from "../runtime/inline-transform-sandbox.ts";
 import { runQualityChecks } from "../runtime/quality.ts";
 import { assertSingleSqlStatement, runTransforms } from "../runtime/transforms.ts";
 import { buildLineageGraph } from "../runtime/lineage.ts";
@@ -490,8 +493,10 @@ const transformAttributeTypeBody = z.enum(TRANSFORM_ATTRIBUTE_TYPES);
 const payloadTransformBody = z.object({
   name: z.string().min(1).max(120),
   description: z.string().max(1000).nullable().optional(),
-  url: z.string().min(1).max(2000),
+  kind: z.enum(TRANSFORM_KINDS).default("http"),
+  url: z.string().max(2000).optional(),
   headers: z.record(z.string().min(1).max(128), z.string().max(4000)).default({}),
+  script_source: z.string().max(100_000).nullable().optional(),
   attributes: z.array(z.string().min(1).max(128)).min(1).max(100),
   attribute_types: z.record(z.string().min(1).max(128), transformAttributeTypeBody).default({}),
   payload_format: z.enum(TRANSFORM_PAYLOAD_FORMATS).default("object"),
@@ -507,8 +512,10 @@ const payloadTransformBody = z.object({
 const payloadTransformPatchBody = z.object({
   name: z.string().min(1).max(120).optional(),
   description: z.string().max(1000).nullable().optional(),
-  url: z.string().min(1).max(2000).optional(),
+  kind: z.enum(TRANSFORM_KINDS).optional(),
+  url: z.string().max(2000).optional(),
   headers: z.record(z.string().min(1).max(128), z.string().max(4000)).optional(),
+  script_source: z.string().max(100_000).nullable().optional(),
   attributes: z.array(z.string().min(1).max(128)).min(1).max(100).optional(),
   attribute_types: z.record(z.string().min(1).max(128), transformAttributeTypeBody).optional(),
   payload_format: z.enum(TRANSFORM_PAYLOAD_FORMATS).optional(),
@@ -669,13 +676,20 @@ async function validatePayloadTransformInput(
   db: Db,
   workspaceId: string,
   input: {
+    kind: TransformKind;
     url: string;
     headers: Record<string, string>;
+    script_source: string | null;
     attributes: string[];
     attribute_types?: Record<string, TransformAttributeType>;
     idempotency_header: string;
   },
 ): Promise<void> {
+  if (input.kind === "inline_ts") {
+    validateTransformAttributes(input.attributes, input.attribute_types ?? {});
+    await validateInlineTransformScript(input.script_source ?? "");
+    return;
+  }
   let url: URL;
   try {
     url = new URL(input.url);
@@ -832,6 +846,7 @@ async function runStreamTransformationPreview(
     throw new ConnectorError("config", `transformation "${definition.name}" is disabled`);
   }
   if (
+    (definition.kind ?? "http") === "http" &&
     input.role !== "admin" &&
     (definition.allow_private_network || transformUsesWorkspaceSecrets(definition.headers))
   ) {
@@ -2643,7 +2658,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.post("/api/transformations", async (request, reply) => {
     const body = payloadTransformBody.parse(request.body);
+    const kind = body.kind ?? "http";
     if (
+      kind === "http" &&
       request.auth?.role !== "admin" &&
       (body.allow_private_network || transformUsesWorkspaceSecrets(body.headers))
     ) {
@@ -2653,27 +2670,35 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
           : "using workspace secrets requires admin role",
       });
     }
+    const url = kind === "http" ? body.url ?? "" : "";
+    const headers = kind === "http" ? body.headers : {};
+    const scriptSource = kind === "inline_ts" ? body.script_source ?? null : null;
+    const idempotencyHeader = kind === "http" ? body.idempotency_header : "";
     await validatePayloadTransformInput(options.db, options.workspaceId, {
-      url: body.url,
-      headers: body.headers,
+      kind,
+      url,
+      headers,
+      script_source: scriptSource,
       attributes: body.attributes,
       attribute_types: body.attribute_types,
-      idempotency_header: body.idempotency_header,
+      idempotency_header: idempotencyHeader,
     });
     const row = await createPayloadTransform(options.db, options.workspaceId, {
       name: body.name,
       description: body.description ?? null,
-      url: body.url,
-      headers: body.headers,
+      kind,
+      url,
+      headers,
+      script_source: scriptSource,
       attributes: body.attributes,
       attribute_types: body.attribute_types,
       payload_format: body.payload_format,
       timeout_ms: body.timeout_ms,
-      max_attempts: body.max_attempts,
+      max_attempts: kind === "http" ? body.max_attempts : 1,
       max_concurrency: body.max_concurrency,
-      rate_limit_per_minute: body.rate_limit_per_minute ?? null,
-      idempotency_header: body.idempotency_header,
-      allow_private_network: body.allow_private_network,
+      rate_limit_per_minute: kind === "http" ? body.rate_limit_per_minute ?? null : null,
+      idempotency_header: idempotencyHeader,
+      allow_private_network: kind === "http" ? body.allow_private_network : false,
       enabled: body.enabled,
       created_by: request.auth?.actor ?? null,
     });
@@ -2733,20 +2758,37 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const body = payloadTransformPatchBody.parse(request.body ?? {});
     const existing = await getPayloadTransform(options.db, options.workspaceId, id);
     if (!existing) return reply.code(404).send({ error: "transformation not found" });
-    const nextUrl = body.url ?? existing.url;
-    const nextHeaders = body.headers ?? existing.headers;
+    const existingKind = existing.kind ?? "http";
+    const nextKind = body.kind ?? existingKind;
+    const nextUrl = nextKind === "http" ? body.url ?? existing.url : "";
+    const nextHeaders = nextKind === "http" ? body.headers ?? existing.headers : {};
+    const nextScriptSource =
+      nextKind === "inline_ts"
+        ? body.script_source === undefined
+          ? existing.script_source
+          : body.script_source
+        : null;
     const nextAttributes = body.attributes ?? existing.attributes;
     const nextAttributeTypes = body.attribute_types ?? existing.attribute_types ?? {};
     const nextPayloadFormat = body.payload_format ?? existing.payload_format ?? "object";
-    const nextIdempotencyHeader = body.idempotency_header ?? existing.idempotency_header;
-    const nextPrivate = body.allow_private_network ?? existing.allow_private_network;
+    const nextIdempotencyHeader = nextKind === "http" ? body.idempotency_header ?? existing.idempotency_header : "";
+    const nextPrivate = nextKind === "http" ? body.allow_private_network ?? existing.allow_private_network : false;
+    const nextMaxAttempts = nextKind === "http" ? body.max_attempts ?? existing.max_attempts : 1;
+    const nextRateLimit =
+      nextKind === "http"
+        ? body.rate_limit_per_minute === undefined
+          ? existing.rate_limit_per_minute
+          : body.rate_limit_per_minute
+        : null;
     if (
+      nextKind === "http" &&
       request.auth?.role !== "admin" &&
       (nextPrivate || transformUsesWorkspaceSecrets(existing.headers) || transformUsesWorkspaceSecrets(nextHeaders))
     ) {
       return reply.code(403).send({ error: "this transformation requires admin role" });
     }
     const schemaChanged =
+      (body.kind !== undefined && nextKind !== existingKind) ||
       (body.attributes !== undefined &&
         JSON.stringify(body.attributes) !== JSON.stringify(existing.attributes)) ||
       (body.attribute_types !== undefined &&
@@ -2758,11 +2800,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         return reply.code(409).send({
           error: body.enabled === false
             ? `transformation is bound to ${usage.length} stream(s); remove those bindings before disabling it`
-            : `transformation is bound to ${usage.length} stream(s); remove those bindings before changing its input attributes, types, or payload format`,
+            : `transformation is bound to ${usage.length} stream(s); remove those bindings before changing its type, input attributes, types, or payload format`,
         });
       }
     }
     if (
+      body.kind !== undefined ||
+      body.script_source !== undefined ||
       body.url !== undefined ||
       body.headers !== undefined ||
       body.attributes !== undefined ||
@@ -2770,8 +2814,10 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       body.idempotency_header !== undefined
     ) {
       await validatePayloadTransformInput(options.db, options.workspaceId, {
+        kind: nextKind,
         url: nextUrl,
         headers: nextHeaders,
+        script_source: nextScriptSource,
         attributes: nextAttributes,
         attribute_types: nextAttributeTypes,
         idempotency_header: nextIdempotencyHeader,
@@ -2780,21 +2826,27 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const row = await updatePayloadTransform(options.db, options.workspaceId, id, {
       ...(body.name === undefined ? {} : { name: body.name }),
       ...(body.description === undefined ? {} : { description: body.description }),
-      ...(body.url === undefined ? {} : { url: body.url }),
-      ...(body.headers === undefined ? {} : { headers: body.headers }),
+      ...(body.kind === undefined ? {} : { kind: nextKind }),
+      ...(body.url === undefined && body.kind === undefined ? {} : { url: nextUrl }),
+      ...(body.headers === undefined && body.kind === undefined ? {} : { headers: nextHeaders }),
+      ...(body.script_source === undefined && body.kind === undefined
+        ? {}
+        : { script_source: nextScriptSource }),
       ...(body.attributes === undefined ? {} : { attributes: body.attributes }),
       ...(body.attribute_types === undefined ? {} : { attribute_types: body.attribute_types }),
       ...(body.payload_format === undefined ? {} : { payload_format: nextPayloadFormat }),
       ...(body.timeout_ms === undefined ? {} : { timeout_ms: body.timeout_ms }),
-      ...(body.max_attempts === undefined ? {} : { max_attempts: body.max_attempts }),
+      ...(body.max_attempts === undefined && body.kind === undefined ? {} : { max_attempts: nextMaxAttempts }),
       ...(body.max_concurrency === undefined ? {} : { max_concurrency: body.max_concurrency }),
-      ...(body.rate_limit_per_minute === undefined
+      ...(body.rate_limit_per_minute === undefined && body.kind === undefined
         ? {}
-        : { rate_limit_per_minute: body.rate_limit_per_minute }),
-      ...(body.idempotency_header === undefined ? {} : { idempotency_header: body.idempotency_header }),
-      ...(body.allow_private_network === undefined
+        : { rate_limit_per_minute: nextRateLimit }),
+      ...(body.idempotency_header === undefined && body.kind === undefined
         ? {}
-        : { allow_private_network: body.allow_private_network }),
+        : { idempotency_header: nextIdempotencyHeader }),
+      ...(body.allow_private_network === undefined && body.kind === undefined
+        ? {}
+        : { allow_private_network: nextPrivate }),
       ...(body.enabled === undefined ? {} : { enabled: body.enabled }),
     });
     if (!row) return reply.code(404).send({ error: "transformation not found" });
@@ -2838,6 +2890,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const row = await getPayloadTransform(options.db, options.workspaceId, id);
     if (!row) return reply.code(404).send({ error: "transformation not found" });
     if (
+      (row.kind ?? "http") === "http" &&
       request.auth?.role !== "admin" &&
       (row.allow_private_network || transformUsesWorkspaceSecrets(row.headers))
     ) {

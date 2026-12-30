@@ -4,6 +4,7 @@ import type {
   EffectiveTransformPayloadFormat,
   TransformAttributeType,
   TransformAttributeValue,
+  TransformKind,
   TransformMode,
   TransformPayloadFormat,
   TransformResponseFormat,
@@ -20,8 +21,10 @@ export interface PayloadTransformRow {
   workspace_id: string;
   name: string;
   description: string | null;
+  kind: TransformKind;
   url: string;
   headers: Record<string, string>;
+  script_source: string | null;
   attributes: string[];
   attribute_types: Record<string, TransformAttributeType>;
   payload_format: TransformPayloadFormat;
@@ -95,8 +98,10 @@ export interface TransformUsage {
 export interface CreatePayloadTransformInput {
   name: string;
   description?: string | null;
+  kind?: TransformKind;
   url: string;
   headers?: Record<string, string>;
+  script_source?: string | null;
   attributes: string[];
   attribute_types?: Record<string, TransformAttributeType>;
   payload_format?: TransformPayloadFormat;
@@ -113,8 +118,10 @@ export interface CreatePayloadTransformInput {
 export interface UpdatePayloadTransformInput {
   name?: string;
   description?: string | null;
+  kind?: TransformKind;
   url?: string;
   headers?: Record<string, string>;
+  script_source?: string | null;
   attributes?: string[];
   attribute_types?: Record<string, TransformAttributeType>;
   payload_format?: TransformPayloadFormat;
@@ -134,18 +141,20 @@ export async function createPayloadTransform(
 ): Promise<PayloadTransformRow> {
   const row = await db.query<PayloadTransformRow>(
     `insert into payload_transforms
-       (id, workspace_id, name, description, url, headers, attributes, attribute_types, payload_format,
-        timeout_ms, max_attempts, max_concurrency, rate_limit_per_minute, idempotency_header,
-        allow_private_network, enabled, created_by)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+       (id, workspace_id, name, description, kind, url, headers, script_source, attributes,
+        attribute_types, payload_format, timeout_ms, max_attempts, max_concurrency,
+        rate_limit_per_minute, idempotency_header, allow_private_network, enabled, created_by)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
      returning *`,
     [
       randomUUID(),
       workspaceId,
       input.name,
       input.description ?? null,
+      input.kind ?? "http",
       input.url,
       input.headers ?? {},
+      input.script_source ?? null,
       JSON.stringify(input.attributes),
       JSON.stringify(input.attribute_types ?? {}),
       input.payload_format ?? "object",
@@ -204,8 +213,10 @@ export async function updatePayloadTransform(
   };
   if (patch.name !== undefined) add("name", patch.name);
   if (patch.description !== undefined) add("description", patch.description);
+  if (patch.kind !== undefined) add("kind", patch.kind);
   if (patch.url !== undefined) add("url", patch.url);
   if (patch.headers !== undefined) add("headers", patch.headers);
+  if (patch.script_source !== undefined) add("script_source", patch.script_source);
   if (patch.attributes !== undefined) add("attributes", JSON.stringify(patch.attributes));
   if (patch.attribute_types !== undefined) add("attribute_types", JSON.stringify(patch.attribute_types));
   if (patch.payload_format !== undefined) add("payload_format", patch.payload_format);

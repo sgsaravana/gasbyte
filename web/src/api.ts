@@ -419,13 +419,17 @@ export type PayloadTransformAttributeType =
   | "object"
   | "array";
 
+export type PayloadTransformKind = "http" | "inline_ts";
+
 export interface PayloadTransform {
   id: string;
   workspace_id: string;
   name: string;
   description: string | null;
+  kind: PayloadTransformKind;
   url: string;
   headers: Record<string, string>;
+  script_source: string | null;
   attributes: string[];
   attribute_types: Record<string, PayloadTransformAttributeType>;
   payload_format: PayloadTransformFormat;
@@ -475,7 +479,14 @@ export interface StreamTransformationBinding {
 }
 
 export interface TransformationDiagnostics {
-  failure_kind: "http" | "timeout" | "network" | "invalid_response" | "invalid_shape" | "blocked";
+  failure_kind:
+    | "http"
+    | "timeout"
+    | "network"
+    | "invalid_response"
+    | "invalid_shape"
+    | "blocked"
+    | "script";
   endpoint: string;
   request_body: string | null;
   request_body_truncated: boolean;
